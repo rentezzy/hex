@@ -15,13 +15,10 @@ use super::{
     WrongVocabularySize, render,
 };
 
-const VOCABULARY: &str =
-    include_str!("../../../ios/HEXKeyboard/CleanupTagger/HexCleanupTaggerVocab.txt");
-const TOKENIZER: &str = include_str!("../../../ios/HEXMobileTests/Fixtures/cleanup-tokenizer.json");
-const RECONSTRUCT: &str =
-    include_str!("../../../ios/HEXMobileTests/Fixtures/cleanup-reconstruct.json");
-const HANDWRITTEN: &str =
-    include_str!("../../../ios/HEXMobileTests/Fixtures/cleanup-tagger-handwritten.json");
+const VOCABULARY: &str = include_str!("tagger-vocab.txt");
+const TOKENIZER: &str = include_str!("fixtures/cleanup-tokenizer.json");
+const RECONSTRUCT: &str = include_str!("fixtures/cleanup-reconstruct.json");
+const HANDWRITTEN: &str = include_str!("fixtures/cleanup-tagger-handwritten.json");
 const GUARD: &str = include_str!("fixtures/guard-reference.json");
 
 #[derive(Deserialize)]

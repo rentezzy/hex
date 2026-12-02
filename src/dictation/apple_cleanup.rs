@@ -1110,43 +1110,6 @@ mod tests {
         assert!(is_acceptable("meet at 3:30", "Meet at 3:30."));
     }
 
-    /// The iOS cleaner's instructions are the same text here and in Swift, so
-    /// the two apps ask the model for the same thing.
-    #[test]
-    fn the_instructions_are_the_ios_cleaners_word_for_word() {
-        assert_eq!(swift_instructions(), INSTRUCTIONS);
-    }
-
-    /// The Swift instructions literal, with its line continuations joined the
-    /// way Swift joins them.
-    fn swift_instructions() -> String {
-        const SWIFT: &str = include_str!("../../ios/HEXMobile/TranscriptCleanup.swift");
-        // A Windows checkout writes the file with CRLF; Swift's literal is
-        // the same text either way.
-        let swift = SWIFT.replace("\r\n", "\n");
-        let literal = swift
-            .split("static let instructions = \"\"\"")
-            .nth(1)
-            .expect("the iOS cleaner keeps its instructions");
-        let body = literal
-            .split("\n        \"\"\"")
-            .next()
-            .expect("the iOS cleaner closes its instructions")
-            .trim_start_matches('\n');
-        let mut text = String::new();
-        for line in body.lines() {
-            let line = line.strip_prefix("        ").unwrap_or(line);
-            match line.strip_suffix('\\') {
-                Some(line) => text.push_str(line),
-                None => {
-                    text.push_str(line);
-                    text.push('\n');
-                }
-            }
-        }
-        text.trim_end_matches('\n').to_owned()
-    }
-
     /// The stage runs only where it can do something: the lab off, numbers
     /// only, a cancelled job, and silence all skip it.
     #[test]

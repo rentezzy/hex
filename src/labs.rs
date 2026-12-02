@@ -28,8 +28,6 @@ mod description;
 mod feature;
 mod gates;
 mod group;
-#[cfg(test)]
-mod web;
 
 pub use self::cli::{LabsCommand, run, run_retired_experiments};
 pub use self::feature::Feature;

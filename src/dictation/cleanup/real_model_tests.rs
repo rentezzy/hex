@@ -18,8 +18,7 @@ use super::stage::{Skip, TIME_BUDGET, clean_with, tokenizer};
 use super::tagger::{Loaded, Runtime, Tagger, compile, load, run};
 use super::{Words, model};
 
-const HANDWRITTEN: &str =
-    include_str!("../../../ios/HEXMobileTests/Fixtures/cleanup-tagger-handwritten.json");
+const HANDWRITTEN: &str = include_str!("fixtures/cleanup-tagger-handwritten.json");
 
 #[derive(Deserialize)]
 struct Cases {

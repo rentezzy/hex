@@ -220,11 +220,9 @@ pub(crate) fn stand_in(tagger: Option<Result<&'static [&'static str], Skip>>) {
     tests::STAND_IN.with(|current| *current.borrow_mut() = tagger);
 }
 
-/// The tagger's vocabulary: `bert-base-uncased`'s, the file the iPhone app
-/// ships beside the model.
+/// The tagger's vocabulary: `bert-base-uncased`'s.
 #[cfg(any(target_os = "macos", test))]
-const VOCABULARY: &str =
-    include_str!("../../../ios/HEXKeyboard/CleanupTagger/HexCleanupTaggerVocab.txt");
+const VOCABULARY: &str = include_str!("tagger-vocab.txt");
 
 /// The tokenizer, built the first time it is asked for.
 #[cfg(any(target_os = "macos", test))]

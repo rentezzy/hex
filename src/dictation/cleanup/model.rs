@@ -290,16 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pin_names_the_release_asset_the_iphone_app_ships() {
-        let script = include_str!("../../../ios/scripts/fetch-cleanup-model.sh");
-        for line in [
-            format!("tag={}", TAGGER.tag),
-            format!("asset={}", TAGGER.asset),
-            format!("sha256={}", TAGGER.sha256),
-        ] {
-            assert!(script.lines().any(|found| found == line), "{line}");
-        }
-        assert!(script.contains(&format!("$destination/{}", TAGGER.root)));
+    fn the_pin_names_the_release_asset() {
         assert_eq!(
             TAGGER.url(),
             "https://github.com/anomalyco/hex/releases/download/ios-model-cleanup-tagger-1/HexCleanupTagger-1.mlpackage.zip"
