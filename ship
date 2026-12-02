@@ -1,0 +1,5 @@
+#!/bin/sh
+# Builds Hex.app, signs it with the owner's Apple Development certificate,
+# replaces /Applications/Hex.app and relaunches it. No setup or variables.
+set -eu
+exec "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/scripts/install-app.sh"

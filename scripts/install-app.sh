@@ -3,6 +3,14 @@ set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 source_bundle=$("$root/scripts/build-app.sh")
+# A bundle signed by anyone but the expected Apple Development certificate
+# would lose Hex's Microphone and Accessibility grants, so refuse it.
+. "$root/scripts/macos-signing.sh"
+identity=$(hex_codesign_identity)
+if ! codesign -d -r- "$source_bundle" 2>&1 | grep -qF "certificate leaf[subject.CN] = \"$identity\""; then
+  echo "Refusing to install $source_bundle: it is not signed by $identity." >&2
+  exit 1
+fi
 install_dir="/Applications"
 installed_bundle="$install_dir/$(basename "$source_bundle")"
 
