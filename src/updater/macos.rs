@@ -25,7 +25,7 @@ use super::staging::{self, PREFIX};
 pub const TARGET: &str = "macos-arm64";
 pub const DOWNLOAD_TARGET: &str = "macos-arm64-dmg";
 const BUNDLE_ID: &str = "anomaly.hex";
-/// An Apple Development signature from this fork's team (23WMCLM286),
+/// An Apple Development signature from this fork's team (AP27Y5739T),
 /// identified as `anomaly.hex`. Upstream's Developer ID releases never satisfy
 /// it, so even a build with updates on cannot replace this fork with them.
 const REQUIREMENT: &str = include_str!("../../app/update-requirement.txt");

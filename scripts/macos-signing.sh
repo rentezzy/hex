@@ -8,16 +8,17 @@
 # across rebuilds, so macOS keeps Hex's Microphone and Accessibility grants.
 #
 # HEX_SIGNING_ID names the certificate by the ID in its common name
-# ("Apple Development: Name (WRP87667YA)"). HEX_CODESIGN_IDENTITY overrides the
+# ("Apple Development: Name (72VZDQC3WF)"). HEX_CODESIGN_IDENTITY overrides the
 # lookup with any identity codesign accepts.
-HEX_SIGNING_ID=${HEX_SIGNING_ID:-WRP87667YA}
+HEX_SIGNING_ID=${HEX_SIGNING_ID:-72VZDQC3WF}
 
 # Print only the selected identity so callers can capture it without mixing
-# diagnostics into codesign arguments.
+# diagnostics into codesign arguments. `find-identity -v` still lists revoked
+# certificates (flagged CSSMERR_TP_CERT_REVOKED), so skip any flagged line.
 hex_codesign_identity() {
   identity=${HEX_CODESIGN_IDENTITY:-}
   if [ -z "$identity" ]; then
-    identity=$(security find-identity -v -p codesigning | sed -n "s/.*\"\(Apple Development:.*($HEX_SIGNING_ID)\)\"/\1/p" | head -1)
+    identity=$(security find-identity -v -p codesigning | grep -v CSSMERR_ | sed -n "s/.*\"\(Apple Development:.*($HEX_SIGNING_ID)\)\"/\1/p" | head -1)
   fi
   if [ -z "$identity" ]; then
     echo "No \"Apple Development: … ($HEX_SIGNING_ID)\" signing identity in the keychain. Set HEX_CODESIGN_IDENTITY." >&2

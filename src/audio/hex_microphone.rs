@@ -545,7 +545,7 @@ impl LinearResampler {
 
 const INSTALLED_DRIVER_PATH: &str = "/Library/Audio/Plug-Ins/HAL/HexMicrophone.driver";
 const EXPECTED_DRIVER_BUNDLE_ID: &str = "anomaly.hex.microphone.driver";
-/// An Apple Development signature from this fork's team (`23WMCLM286`) named
+/// An Apple Development signature from this fork's team (`AP27Y5739T`) named
 /// `anomaly.hex.microphone.driver`: what `app/update-requirement.txt`
 /// requires of `Hex.app`. `scripts/build-app.sh` signs the driver with the
 /// same identity it signs `Hex.app` with.
@@ -1945,7 +1945,7 @@ mod tests {
         );
         let update = include_str!("../../app/update-requirement.txt");
         assert_eq!(team_id(DRIVER_REQUIREMENT), team_id(update));
-        assert_eq!(team_id(DRIVER_REQUIREMENT), Some("23WMCLM286"));
+        assert_eq!(team_id(DRIVER_REQUIREMENT), Some("AP27Y5739T"));
     }
 
     #[cfg(target_os = "macos")]
