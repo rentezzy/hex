@@ -11,6 +11,12 @@ if ! codesign -d -r- "$source_bundle" 2>&1 | grep -qF "certificate leaf[subject.
   echo "Refusing to install $source_bundle: it is not signed by $identity." >&2
   exit 1
 fi
+# macOS kills code signed by a revoked or untrusted certificate at launch, so
+# prove the signed binary starts before it replaces a working Hex.
+if ! "$source_bundle/Contents/MacOS/hex" --version >/dev/null 2>&1; then
+  echo "Refusing to install $source_bundle: the signed app does not start. Check that \"$identity\" is not revoked (security verify-cert -p codeSign -R ocsp)." >&2
+  exit 1
+fi
 install_dir="/Applications"
 installed_bundle="$install_dir/$(basename "$source_bundle")"
 
