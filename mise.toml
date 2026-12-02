@@ -1,0 +1,5 @@
+# Native build tools for this checkout: transcribe.cpp builds with CMake, and
+# scripts/check runs tests through cargo-nextest.
+[tools]
+cmake = "4.5.1"
+"github:nextest-rs/nextest" = "0.9.152"

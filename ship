@@ -2,4 +2,9 @@
 # Builds Hex.app, signs it with the owner's Apple Development certificate,
 # replaces /Applications/Hex.app and relaunches it. No setup or variables.
 set -eu
-exec "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/scripts/install-app.sh"
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+# mise.toml pins cmake and cargo-nextest; its shims resolve them even when
+# this runs from a shell without mise activated.
+[ -d "$HOME/.local/share/mise/shims" ] && PATH="$HOME/.local/share/mise/shims:$PATH"
+cd "$root"
+exec "$root/scripts/install-app.sh"
