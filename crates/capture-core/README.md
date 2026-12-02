@@ -7,7 +7,7 @@ it writes on one clock (Mach host time in nanoseconds), and describes the result
 
 The crate compiles only on macOS. In this repository it sits outside the workspace and is built
 when `build.rs` enables `cfg(hex_capture)` (`scripts/check` lints and tests it as `-p capture-core`).
-Linux, Windows, Nix and release builds never compile it.
+Linux, Windows and release builds never compile it.
 
 ## API
 

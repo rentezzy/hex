@@ -76,7 +76,7 @@ and the shortcut is not registered; `hex typed-text` runs the same job from a
 desktop keybinding, and refuses clearly when the lab is off, Terminal paste
 shortcut is on, or Hex isn't listening.
 
-For Nix/NixOS, use the [Nix guide](nix.md). Nix owns updates to that installation;
+Package managers own updates to their installations;
 Hex's signed updater owns only the direct-install layout below.
 
 ## One Hex Process
