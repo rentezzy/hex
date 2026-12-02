@@ -23,13 +23,9 @@ clang -std=c11 -O2 -Wall -Wextra -Werror \
   "$SRC_DIR/HexMicrophoneDriver.c" \
   -o "$BUNDLE_DIR/Contents/MacOS/HexMicrophoneDriver"
 
-# build-app.sh passes its identity ("-" for ad-hoc); run alone, this signs
-# with the owner's Apple Development certificate when the keychain has it.
-SIGN_ID="${HEX_CODESIGN_IDENTITY:-}"
-if [[ -z "$SIGN_ID" ]]; then
-  . "$ROOT_DIR/scripts/macos-signing.sh"
-  SIGN_ID="$(hex_codesign_identity 2>/dev/null || printf -)"
-fi
+# build-app.sh passes the app's identity. Run alone (tests, the dev cache),
+# the driver is ad-hoc signed, which local builds install without a check.
+SIGN_ID="${HEX_CODESIGN_IDENTITY:--}"
 if [[ "$SIGN_ID" == - ]]; then
   codesign --force --sign - "$BUNDLE_DIR"
 else
