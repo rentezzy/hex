@@ -3,31 +3,26 @@ set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$root/scripts/macos-signing.sh"
-# HEX_TEST_BUILD=1 builds the CI test app: ad-hoc signed, under its own
-# name and bundle ID so it installs beside the released Hex and never
-# touches its permissions; it never checks for updates.
-# HEX_LOCAL_BUILD=1 marks a build made from a checkout for its owner's own
-# machine (Developer ID signed as usual): it shows "Local build · updates off"
-# with its commit and never checks for or offers updates.
-# HEX_RELEASE_UNSIGNED=1 builds the release app (Hex, anomaly.hex) ad-hoc
-# signed: the Release workflow's build job, which holds no credentials. Its
-# sign-macos job signs it with the Developer ID (.github/release/sign-macos.sh).
-if [ "${HEX_RELEASE_UNSIGNED:-}" = 1 ]; then
-  team_id=
-  identity=-
-  app_name=Hex
-  bundle_id=anomaly.hex
-elif [ "${HEX_TEST_BUILD:-}" = 1 ]; then
-  team_id=
+# Builds target/app/Hex.app (anomaly.hex), signed with the owner's Apple
+# Development certificate (scripts/macos-signing.sh).
+#
+# Every build is a local build (HEX_LOCAL_BUILD=1): this fork has no release
+# channel, so Hex shows "Local build · updates off" with its commit and never
+# checks for or offers updates. HEX_LOCAL_BUILD=0 opts out.
+# HEX_TEST_BUILD=1 builds an ad-hoc signed "Hex Test" (anomaly.hex.test) that
+# installs beside Hex and never touches its permissions or data.
+: "${HEX_LOCAL_BUILD:=1}"
+if [ "${HEX_TEST_BUILD:-}" = 1 ]; then
   identity=-
   app_name="Hex Test"
   bundle_id=anomaly.hex.test
+  HEX_LOCAL_BUILD=
 else
-  team_id=${HEX_TEAM_ID:?Set HEX_TEAM_ID to the Apple Developer signing team}
-  identity=$(hex_codesign_identity "$team_id")
+  identity=$(hex_codesign_identity)
   app_name=Hex
   bundle_id=anomaly.hex
 fi
+[ "$HEX_LOCAL_BUILD" = 1 ] || HEX_LOCAL_BUILD=
 # Every build carries the `capture` experiment (dormant until enabled), with
 # Scrawl's `scrawl-helper` beside `hex`, where the engine looks for it.
 # crates/capture/build.rs compiles the helper from crates/capture/helper into
@@ -46,7 +41,7 @@ sign() {
   if [ "$identity" = - ]; then
     codesign --force --sign - "$@"
   else
-    codesign --force --timestamp --options runtime --sign "$identity" "$@"
+    codesign --force --timestamp=none --options runtime --sign "$identity" "$@"
   fi
 }
 
@@ -77,7 +72,7 @@ cp "$root/target/release/hex" "$executable"
 cp "$root/target/release/scrawl-helper" "$bundle/Contents/MacOS/scrawl-helper"
 cp "$root/app/Info.plist" "$bundle/Contents/Info.plist"
 cp "$root/LICENSE" "$root/THIRD_PARTY_NOTICES.md" "$bundle/Contents/Resources/"
-HEX_VERSION="$version" HEX_BUILD_NUMBER="$build_number" HEX_TEAM_ID="$team_id" HEX_CODESIGN_IDENTITY="${identity#-}" HEX_SKIP_INSTALL_SCRIPT=1 \
+HEX_VERSION="$version" HEX_BUILD_NUMBER="$build_number" HEX_CODESIGN_IDENTITY="$identity" HEX_SKIP_INSTALL_SCRIPT=1 \
   "$root/scripts/build-hex-microphone-driver.sh" "$bundle/Contents/Library" >&2
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$bundle/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build_number" "$bundle/Contents/Info.plist"

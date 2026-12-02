@@ -1,7 +1,7 @@
 //! macOS installs: a `Hex.app` this user can replace updates itself. The
 //! update ZIP is unpacked beside the installed bundle (same volume), its code
-//! signature must satisfy Anomaly's Developer ID requirement for
-//! `anomaly.hex` and be notarized, and on "Restart to update" (or quit) the
+//! signature must satisfy `app/update-requirement.txt` for `anomaly.hex`,
+//! and on "Restart to update" (or quit) the
 //! two bundles swap atomically (`renamex_np` with `RENAME_SWAP`). The old
 //! bundle stays beside it until the new version launches and removes it; a
 //! newer release staged while one waits removes the folder of the one it
@@ -25,9 +25,9 @@ use super::staging::{self, PREFIX};
 pub const TARGET: &str = "macos-arm64";
 pub const DOWNLOAD_TARGET: &str = "macos-arm64-dmg";
 const BUNDLE_ID: &str = "anomaly.hex";
-/// A Developer ID application from Anomaly's team (5NZ4Q7NXJ4), identified
-/// as `anomaly.hex`, and notarized. The release build checks its artifacts
-/// against the same file.
+/// An Apple Development signature from this fork's team (23WMCLM286),
+/// identified as `anomaly.hex`. Upstream's Developer ID releases never satisfy
+/// it, so even a build with updates on cannot replace this fork with them.
 const REQUIREMENT: &str = include_str!("../../app/update-requirement.txt");
 
 /// An unpacked, verified bundle and the installed bundle it replaces.
@@ -317,7 +317,7 @@ mod tests {
         let app = bundle(&root, BUNDLE_ID, "9.9.9");
         // An ad-hoc signature satisfies a plain identifier requirement…
         verify_bundle(&app, "9.9.9", "identifier \"anomaly.hex\"").unwrap();
-        // …but never Anomaly's Developer ID requirement.
+        // …but never the signing team's requirement.
         let error = verify_bundle(&app, "9.9.9", REQUIREMENT).unwrap_err();
         assert!(error.to_string().contains("code signature"), "{error}");
         assert!(verify_bundle(&app, "9.9.8", "identifier \"anomaly.hex\"").is_err());

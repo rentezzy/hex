@@ -545,11 +545,10 @@ impl LinearResampler {
 
 const INSTALLED_DRIVER_PATH: &str = "/Library/Audio/Plug-Ins/HAL/HexMicrophone.driver";
 const EXPECTED_DRIVER_BUNDLE_ID: &str = "anomaly.hex.microphone.driver";
-/// A Developer ID application from Anomaly's team (`5NZ4Q7NXJ4`) named
+/// An Apple Development signature from this fork's team (`23WMCLM286`) named
 /// `anomaly.hex.microphone.driver`: what `app/update-requirement.txt`
-/// requires of `Hex.app`, minus `notarized`, since notarization is the
-/// app's and a nested plug-in has no ticket of its own. The release build
-/// signs the driver with the same identity it signs `Hex.app` with.
+/// requires of `Hex.app`. `scripts/build-app.sh` signs the driver with the
+/// same identity it signs `Hex.app` with.
 const DRIVER_REQUIREMENT: &str = include_str!("../../app/driver-requirement.txt");
 
 /// Fixed AppleScript for driver installation. Nothing from the machine is
@@ -1932,7 +1931,7 @@ mod tests {
     }
 
     #[test]
-    fn the_driver_requirement_pins_anomalys_team_and_the_driver_identifier() {
+    fn the_driver_requirement_pins_the_forks_team_and_the_driver_identifier() {
         fn team_id(requirement: &str) -> Option<&str> {
             let marker = "leaf[subject.OU] = \"";
             let start = requirement.find(marker)? + marker.len();
@@ -1946,7 +1945,7 @@ mod tests {
         );
         let update = include_str!("../../app/update-requirement.txt");
         assert_eq!(team_id(DRIVER_REQUIREMENT), team_id(update));
-        assert_eq!(team_id(DRIVER_REQUIREMENT), Some("5NZ4Q7NXJ4"));
+        assert_eq!(team_id(DRIVER_REQUIREMENT), Some("23WMCLM286"));
     }
 
     #[cfg(target_os = "macos")]

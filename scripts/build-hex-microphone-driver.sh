@@ -23,14 +23,17 @@ clang -std=c11 -O2 -Wall -Wextra -Werror \
   "$SRC_DIR/HexMicrophoneDriver.c" \
   -o "$BUNDLE_DIR/Contents/MacOS/HexMicrophoneDriver"
 
+# build-app.sh passes its identity ("-" for ad-hoc); run alone, this signs
+# with the owner's Apple Development certificate when the keychain has it.
 SIGN_ID="${HEX_CODESIGN_IDENTITY:-}"
-if [[ -z "$SIGN_ID" && -n "${HEX_TEAM_ID:-}" ]]; then
-  SIGN_ID="$(security find-identity -v -p codesigning | awk -F'"' -v team="$HEX_TEAM_ID" '$2 ~ "^Developer ID Application: .*\\(" team "\\)$" { print $2; exit }')"
+if [[ -z "$SIGN_ID" ]]; then
+  . "$ROOT_DIR/scripts/macos-signing.sh"
+  SIGN_ID="$(hex_codesign_identity 2>/dev/null || printf -)"
 fi
-if [[ -n "$SIGN_ID" ]]; then
-  codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$BUNDLE_DIR"
-else
+if [[ "$SIGN_ID" == - ]]; then
   codesign --force --sign - "$BUNDLE_DIR"
+else
+  codesign --force --options runtime --timestamp=none --sign "$SIGN_ID" "$BUNDLE_DIR"
 fi
 
 if [[ "${HEX_SKIP_INSTALL_SCRIPT:-0}" != "1" ]]; then
