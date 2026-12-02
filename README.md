@@ -2,8 +2,10 @@
 
 <a href="https://opencode.ai"><picture><source media="(prefers-color-scheme: dark)" srcset="https://opencode.ai/brand/badges/opencode-built-with-g-dark-20.svg"><img alt="Built with OpenCode" src="https://opencode.ai/brand/badges/opencode-built-with-g-light-20.svg" height="20" /></picture></a>
 
-Hex is local voice dictation for Mac, Windows and Linux. Hold a key, speak, and
-it pastes.
+Hex is local voice dictation for the Mac. Hold a key, speak, and it pastes.
+
+This is a personal, macOS-only fork of [anomalyco/hex](https://github.com/anomalyco/hex).
+It has no releases or auto-updates: build it from this checkout with `./ship`.
 
 ## How it works
 
@@ -17,7 +19,7 @@ it pastes.
 - hold the shortcut to dictate, or set Shortcut mode to Tap to start and stop
   with a press
 - the text lands at the cursor in whatever app you're in
-- Option-Shift-V pastes the last dictation again (Ctrl-Alt-V on Windows and Linux)
+- Option-Shift-V pastes the last dictation again
 - History keeps your dictations, searchable, for 7 days by default
 - Output runs every dictation through steps you choose (word replacements,
   built-in cleanups, your own scripts, an optional OpenCode rewrite), with
@@ -25,11 +27,9 @@ it pastes.
 - Vocabulary is one list of names Hex should know; Whisper and Qwen3-ASR read
   it while transcribing, Parakeet models read it with Labs › Vocabulary help
   on, and the OpenCode rewrite uses it
-- Annotate records the screen while you draw and talk, on macOS, Linux and
-  Windows (GNOME Wayland needs Labs › Annotate on GNOME)
-- an authenticated local API and the [TypeScript SDK](sdk/typescript/README.md)
-  transcribe with the same model, for your own tools
-- Meetings records a call and writes the transcript on macOS, Windows and Linux (off by default)
+- Annotate records the screen while you draw and talk
+- an authenticated local API transcribes with the same model, for your own tools
+- Meetings records a call and writes the transcript (off by default)
 
 Output and History:
 
@@ -61,29 +61,19 @@ Settings' picker offers more, among others:
 
 Add a GGUF model of your own with "Add model file…" in the picker.
 
-## Downloads
+## Build and install
 
-Stable is the current release. Dev is the newest build of `dev` and updates
-itself from the dev channel. The [changelog](https://anoma.ly/hex/changelog)
-says what each release changed.
+Needs Xcode's command line tools, Rust, `cmake`, and an "Apple Development"
+signing certificate in the login keychain.
 
-| Platform | Stable | Dev |
-| --- | --- | --- |
-| macOS (Apple silicon) | [DMG](https://anoma.ly/hex/download/macos-arm64-dmg) | [DMG](https://anoma.ly/hex/download/dev/macos-arm64-dmg) |
-| Windows x64 | [Installer](https://anoma.ly/hex/download/windows-x64-setup) | [Installer](https://anoma.ly/hex/download/dev/windows-x64-setup) |
-| Windows ARM64 | [Installer](https://anoma.ly/hex/download/windows-arm64-setup) | [Installer](https://anoma.ly/hex/download/dev/windows-arm64-setup) |
-| Linux x86_64 | [Executable](https://anoma.ly/hex/download/linux-x64) | [Executable](https://anoma.ly/hex/download/dev/linux-x64) |
-| Linux x86_64 (Debian, Ubuntu) | [.deb](https://anoma.ly/hex/download/linux-x64-deb) | [.deb](https://anoma.ly/hex/download/dev/linux-x64-deb) |
-| Linux x86_64 (Fedora, openSUSE) | [.rpm](https://anoma.ly/hex/download/linux-x64-rpm) | [.rpm](https://anoma.ly/hex/download/dev/linux-x64-rpm) |
-| Linux ARM64 | [Executable](https://anoma.ly/hex/download/linux-arm64) | [Executable](https://anoma.ly/hex/download/dev/linux-arm64) |
-| Linux ARM64 (Debian, Ubuntu) | [.deb](https://anoma.ly/hex/download/linux-arm64-deb) | [.deb](https://anoma.ly/hex/download/dev/linux-arm64-deb) |
-| Linux ARM64 (Fedora, openSUSE) | [.rpm](https://anoma.ly/hex/download/linux-arm64-rpm) | [.rpm](https://anoma.ly/hex/download/dev/linux-arm64-rpm) |
+```sh
+./ship   # build, sign, replace /Applications/Hex.app, relaunch
+```
 
-Or install with:
-
-- Homebrew: `brew install --cask anomalyco/tap/hex`
-- AUR: `yay -S hex-bin`
-- install script (Linux): `curl -fsSL https://anoma.ly/hex/install-linux.sh | sh`
+`./ship` signs with the same Apple Development certificate every time, so
+macOS keeps Hex's Microphone and Accessibility permissions across rebuilds.
+`scripts/build-app.sh` alone builds and signs `target/app/Hex.app` without
+installing it.
 
 ## Command line
 
@@ -93,14 +83,11 @@ MP4/M4A/MOV, including a video's soundtrack. The same `hex` controls the
 running app (`hex status`, `hex dictation`, `hex settings`); see
 [`docs/cli.md`](docs/cli.md).
 
-On macOS the CLI is inside the app. Homebrew links it for you; otherwise link
-it somewhere on your `PATH` that you own:
+The CLI is inside the app. Link it somewhere on your `PATH` that you own:
 
 ```sh
 ln -s /Applications/Hex.app/Contents/MacOS/hex ~/.local/bin/hex
 ```
-
-Linux and Windows installs put `hex` on your `PATH`.
 
 ## MCP server
 
@@ -131,12 +118,5 @@ The tools share their queries with `hex meetings`; see
 [anoma.ly/hex/mcp](https://anoma.ly/hex/mcp).
 
 More docs are in [`docs/`](docs/README.md).
-
-## Contributing
-
-We don't take pull requests. [Open an issue](https://github.com/anomalyco/hex/issues/new/choose)
-describing the bug or idea, and our agents usually turn it around fast.
-Diagnoses, redacted logs, or diff snippets are welcome in the issue; if your
-analysis shapes the fix, we credit you in the pull request that lands it.
 
 MIT licensed.
