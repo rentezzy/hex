@@ -1,12 +1,12 @@
 //! Output › Post-processing: Built-in or Custom. Custom shows the endpoint,
-//! model, and prompt, with Ollama and OpenAI to fill them from, and keeps the
+//! model, and prompt, and keeps the
 //! API key, thinking, temperature, token cap, and timeout behind Advanced.
 //!
 //! Text fields are drafts saved when typing pauses (`Ui::save_drafts`), each
 //! only once it is valid, so a half-typed URL never reaches a dictation; the
 //! switches and the slider save at once.
 
-use rune::{El, TextEdit, col, el, row, text};
+use rune::{El, TextEdit, col, el, text};
 use rune_kit::{TextArea, TextInput};
 
 use super::Ui;
@@ -14,11 +14,11 @@ use super::controls::{
     CardRow, METRICS, Paint, described_row, folding, section_with, segmented, setting_row,
 };
 use super::general::{advanced_open, advanced_toggle};
-use super::lists::{inline_slider, small_button};
+use super::lists::inline_slider;
 use super::sidebar::Pane;
 use crate::app_settings::{
     AppSettings, POST_PROCESS_MAX_TEMPERATURE, POST_PROCESS_MAX_TOKENS, POST_PROCESS_TIMEOUT_MS,
-    PostProcessBackend, PostProcessSettings, Preset, Thinking,
+    PostProcessBackend, PostProcessSettings, Thinking,
 };
 use crate::desktop::i18n::tr;
 use crate::dictation::post_process::{allows_api_key, chat_url, validate_api_key};
@@ -59,8 +59,6 @@ fn texts(settings: &PostProcessSettings) -> [String; 6] {
 
 /// The API key's field, which never shows its text.
 const API_KEY: usize = 2;
-/// The fields a preset fills: endpoint, model, and prompt.
-const PRESET_FIELDS: [usize; 3] = [0, 1, 3];
 
 impl PostProcessFields {
     pub(super) fn of(settings: &PostProcessSettings) -> Self {
@@ -197,18 +195,6 @@ fn save(ui: &mut Ui, change: impl FnOnce(&mut PostProcessSettings)) {
     ui.update(|settings| change(&mut settings.dictation_processing.post_process));
 }
 
-/// Fills the endpoint, model, prompt, and thinking from `preset`. Those
-/// fields drop their drafts first, so the save carries the preset and, once
-/// it lands, `follow` shows it; a failed save leaves them showing what is
-/// saved.
-fn fill(ui: &mut Ui, preset: Preset) {
-    let saved = ui.post_process.base.clone();
-    for index in PRESET_FIELDS {
-        ui.post_process.load(index, &saved);
-    }
-    save(ui, |settings| preset.apply(settings));
-}
-
 /// The Post-processing section of Output.
 pub(super) fn section(ui: &Ui, p: Paint) -> El {
     let saved = &ui.settings.dictation_processing.post_process;
@@ -261,21 +247,10 @@ pub(super) fn section(ui: &Ui, p: Paint) -> El {
     section_with(p, "post-processing", tr("Post-processing"), accessory, rows)
 }
 
-/// The presets, endpoint, model, and prompt.
+/// The endpoint, model, and prompt.
 fn essentials(ui: &Ui, p: Paint) -> Vec<CardRow> {
     let fields = &ui.post_process;
     let endpoint_problem = chat_url(&fields.endpoint.text).is_err();
-    let presets = row()
-        .key("presets")
-        .gap(8.0)
-        .children(Preset::ALL.map(|preset| {
-            small_button(
-                p,
-                &format!("preset-{}", preset.name().to_lowercase()),
-                preset.name(),
-                move |ui: &mut Ui, _| fill(ui, preset),
-            )
-        }));
     let prompt_hint = tr("${output} marks where your words go");
     let prompt = col()
         .key("prompt")
@@ -314,7 +289,6 @@ fn essentials(ui: &Ui, p: Paint) -> Vec<CardRow> {
                 .key("prompt-field"),
         );
     vec![
-        setting_row(p, "post-process-presets", tr("Fill in from"), None, presets).into(),
         described_row(
             p,
             "endpoint",
@@ -572,23 +546,5 @@ mod tests {
         assert!(fields.api_key.text.is_empty());
         assert_eq!(fields.max_tokens.text, "256");
         assert_eq!(fields.timeout.text, "9");
-    }
-
-    #[test]
-    fn a_preset_fills_its_fields_and_keeps_the_api_key() {
-        let mut ui = Ui::with(
-            AppSettings::default(),
-            super::super::Service::Fixture(Vec::new()),
-        );
-        fixture(&mut ui, true);
-        ui.update(|settings| settings.dictation_processing.post_process.api_key = "sk-keep".into());
-        ui.post_process.endpoint = TextEdit::new("half typed");
-        fill(&mut ui, Preset::OpenAi);
-        let saved = &ui.settings.dictation_processing.post_process;
-        assert_eq!(saved.endpoint, "https://api.openai.com/v1");
-        assert_eq!(saved.model, "gpt-4.1-mini");
-        assert_eq!(saved.api_key, "sk-keep");
-        assert!(saved.custom());
-        assert_eq!(ui.post_process.endpoint.text, "https://api.openai.com/v1");
     }
 }

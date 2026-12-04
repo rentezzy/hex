@@ -17,22 +17,6 @@ pub const TRANSCRIPT_PLACEHOLDER: &str = "${output}";
 pub const S1_MINI_PROMPT: &str =
     "[Styling: casual] [Structure: prose] [Context: general]\n${output}";
 
-/// A general cleanup prompt for chat models that take instructions (Handy's
-/// "Improve Transcriptions").
-pub const CLEAN_UP_PROMPT: &str = "Clean this transcript:\n\
-1. Fix spelling, capitalization, and punctuation errors\n\
-2. Convert number words to digits (twenty-five → 25, ten percent → 10%, five dollars → $5)\n\
-3. Replace spoken punctuation with symbols (period → ., comma → ,, question mark → ?)\n\
-4. Remove filler words (um, uh, like as filler)\n\
-5. Keep the language in the original version (if it was french, keep it in french for example)\n\
-\n\
-Preserve exact meaning and word order. Do not paraphrase or reorder content.\n\
-\n\
-Return only the cleaned transcript.\n\
-\n\
-Transcript:\n\
-${output}";
-
 /// The shortest and longest wait Hex gives the endpoint before it pastes the
 /// transcript as it was.
 pub const POST_PROCESS_TIMEOUT_MS: (u32, u32) = (500, 60_000);
@@ -212,52 +196,6 @@ impl PostProcessSettings {
     }
 }
 
-/// A starting point Custom's fields can be filled from. Hex serves neither;
-/// they fill the endpoint, model, prompt, and thinking for a server you run
-/// or an account you have.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Preset {
-    /// Ollama's OpenAI-compatible endpoint on this Mac.
-    Ollama,
-    /// OpenAI's API, with an API key.
-    OpenAi,
-}
-
-impl Preset {
-    pub const ALL: [Self; 2] = [Self::Ollama, Self::OpenAi];
-
-    /// The English label the window shows.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Ollama => "Ollama",
-            Self::OpenAi => "OpenAI",
-        }
-    }
-
-    /// `settings` with this preset's endpoint, model, prompt, and thinking,
-    /// keeping the backend, API key, and every other knob.
-    pub fn apply(self, settings: &mut PostProcessSettings) {
-        let (endpoint, model, prompt, thinking) = match self {
-            Self::Ollama => (
-                "http://127.0.0.1:11434/v1",
-                "llama3.2",
-                CLEAN_UP_PROMPT,
-                Thinking::ServerDefault,
-            ),
-            Self::OpenAi => (
-                "https://api.openai.com/v1",
-                "gpt-4.1-mini",
-                CLEAN_UP_PROMPT,
-                Thinking::ServerDefault,
-            ),
-        };
-        settings.endpoint = endpoint.to_owned();
-        settings.model = model.to_owned();
-        settings.prompt = prompt.to_owned();
-        settings.thinking = thinking;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,22 +240,6 @@ mod tests {
         assert_eq!(saved["backend"], "built_in");
         assert_eq!(saved["thinking"], "off");
         assert_eq!(saved["temperature"], 0.0);
-    }
-
-    #[test]
-    fn a_preset_fills_the_request_and_keeps_the_rest() {
-        let mut settings = PostProcessSettings {
-            backend: PostProcessBackend::Custom,
-            api_key: "sk-test".into(),
-            timeout_ms: 3_000,
-            ..Default::default()
-        };
-        Preset::OpenAi.apply(&mut settings);
-        assert_eq!(settings.endpoint, "https://api.openai.com/v1");
-        assert_eq!(settings.thinking, Thinking::ServerDefault);
-        assert_eq!(settings.api_key, "sk-test");
-        assert_eq!(settings.timeout_ms, 3_000);
-        assert!(settings.custom());
     }
 
     #[test]
