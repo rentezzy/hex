@@ -40,6 +40,8 @@ pub(crate) mod stereo_hfp;
 mod stream;
 pub(crate) mod system_idle;
 mod transport;
+#[cfg(target_os = "macos")]
+pub(crate) mod user_idle;
 #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(dead_code))]
 pub(crate) mod voice_filter;
 #[cfg(target_os = "macos")]

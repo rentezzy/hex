@@ -7,7 +7,10 @@
 //! The switch is BTAudioHALPlugin's private `btfo` property, which Airband
 //! (tangled.org/kaeden.codes/airband) also drives. The plugin's rules:
 //! `btfo = 1` while the headset's output runs lands in 24 kHz Low Stereo, so
-//! an engage first waits briefly for output to go idle. It is ignored while
+//! an engage waits for playback to pause, and settle, before it writes. A
+//! dictation that cannot wait records without the switch, and the headset is
+//! switched at the next pause instead; one that still settles in 24 kHz is
+//! cycled `1 -> 0 -> 1` at the next pause too. `btfo = 1` is ignored while
 //! the headset is already in call audio for another app, so Hex leaves that
 //! call alone. `btfo = 0` is ignored while any input IO runs, so a release
 //! waits for the microphone to stop, and retries while another app holds it.
@@ -17,7 +20,10 @@
 //! the headset between profiles.
 
 mod hardware;
+mod status;
 mod volume;
+
+pub(crate) use status::{Status, status};
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -27,10 +33,27 @@ use std::time::{Duration, Instant};
 
 use objc2_core_audio::AudioObjectID;
 
-use hardware::{A2DP, Format, SCO};
+use hardware::{A2DP, Format, SCO, uid_of};
+use status::set_status;
+use volume::HeadsetVolumes;
 
-/// How long an engage waits for the headset's output to go idle first.
-const OUTPUT_IDLE_WAIT: Duration = Duration::from_millis(300);
+/// How long an engage outside a dictation, such as the warm hold opening,
+/// waits for playback on the headset to pause before it opens the
+/// microphone without the switch. A dictation never waits: Pause media only
+/// pauses the player once the microphone is open.
+const OUTPUT_IDLE_WAIT: Duration = Duration::from_millis(1500);
+/// How long output must stay idle before `btfo = 1`, as Airband rechecks.
+const OUTPUT_IDLE_SETTLE: Duration = Duration::from_millis(120);
+/// When the settled sample rate is read after the switch: the link reports
+/// its final rate a moment after `avcp` reads call audio.
+const RATE_CHECKS: [Duration; 2] = [Duration::from_millis(350), Duration::from_millis(1050)];
+/// How often a headset waiting for a pause, or stuck in 24 kHz, is looked at.
+const WATCH: Duration = Duration::from_millis(100);
+/// The least time between two reopens Hex asks for on one headset.
+const REOPEN_SPACING: Duration = Duration::from_secs(5);
+/// How many times a headset that settles in 24 kHz is switched again before
+/// Hex leaves it there, as Airband tries its recovery once.
+const LOW_STEREO_RECOVERIES: u32 = 1;
 /// How long the plugin may take to report call audio after `btfo = 1`.
 const SCO_WAIT: Duration = Duration::from_millis(1500);
 const SETTLE: Duration = Duration::from_millis(60);
@@ -51,6 +74,9 @@ const LAB_OFF_SETTLE: Duration = Duration::from_millis(1500);
 /// How long an open waits for its engage before opening anyway.
 const ENGAGE_TIMEOUT: Duration = SCO_WAIT
     .saturating_add(OUTPUT_IDLE_WAIT)
+    .saturating_add(OUTPUT_IDLE_SETTLE)
+    .saturating_add(INPUT_IDLE_WAIT)
+    .saturating_add(A2DP_WAIT)
     .saturating_add(INPUT_IDLE_WAIT)
     .saturating_add(A2DP_WAIT)
     .saturating_add(Duration::from_millis(500));
@@ -63,7 +89,19 @@ enum Request {
         reply: SyncSender<Option<Engagement>>,
     },
     Release(AudioObjectID),
+    /// An input that opened without the switch closed.
+    Unwatch(AudioObjectID),
     Flush(SyncSender<()>),
+}
+
+/// What an engage did.
+enum Outcome {
+    /// The headset is in Stereo HFP for this input.
+    Held,
+    /// Playback kept the headset busy; the input opens without the switch,
+    /// and the headset is switched at the next pause.
+    Waiting,
+    Refused,
 }
 
 /// Open inputs holding each headset in Stereo HFP.
@@ -100,20 +138,42 @@ fn send(request: Request) -> bool {
 }
 
 /// An open input's hold on its headset's Stereo HFP. Dropping the last hold
-/// on a headset, after its stream stopped, switches it back to A2DP.
+/// on a headset, after its stream stopped, switches it back to A2DP. An
+/// input that opened while playback kept the headset busy carries a waiting
+/// one instead, which only keeps the headset watched for the next pause.
 pub(crate) struct Engagement {
     output: AudioObjectID,
+    waiting: bool,
 }
 
 impl Engagement {
     fn hold(output: AudioObjectID) -> Self {
         *holds().entry(output).or_insert(0) += 1;
-        Self { output }
+        Self {
+            output,
+            waiting: false,
+        }
+    }
+
+    fn waiting(output: AudioObjectID) -> Self {
+        Self {
+            output,
+            waiting: true,
+        }
+    }
+
+    /// Whether this input holds its headset in Stereo HFP.
+    pub(crate) fn holds(&self) -> bool {
+        !self.waiting
     }
 }
 
 impl Drop for Engagement {
     fn drop(&mut self) {
+        if self.waiting {
+            send(Request::Unwatch(self.output));
+            return;
+        }
         let last = {
             let mut holds = holds();
             let count = holds.entry(self.output).or_insert(1);
@@ -158,7 +218,10 @@ pub(super) fn engage(input_uid: &str) -> Option<Engagement> {
             && *count > 0
         {
             *count += 1;
-            return Some(Engagement { output });
+            return Some(Engagement {
+                output,
+                waiting: false,
+            });
         }
     }
     let (reply, engaged) = mpsc::sync_channel(1);
@@ -192,10 +255,21 @@ pub(super) fn engage(input_uid: &str) -> Option<Engagement> {
 pub(crate) fn stale(input_uid: Option<&str>, holds: bool) -> bool {
     let lab = crate::app_settings::airpods_high_quality();
     if holds {
-        return !lab;
+        return !lab
+            || input_uid.and_then(capable).is_some_and(|(_, output)| {
+                LOW_STEREO
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(&output)
+            });
     }
     lab && input_uid.is_some_and(|uid| capable(uid).is_some())
 }
+
+/// Headsets the worker found settled in 24 kHz, whose holding inputs reopen
+/// at the next pause.
+static LOW_STEREO: LazyLock<Mutex<std::collections::HashSet<AudioObjectID>>> =
+    LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
 
 /// Whether the system default input is a headset this lab keeps in Stereo
 /// HFP, so System default records from it instead of passing it over.
@@ -219,58 +293,6 @@ pub(crate) fn settle(deadline: Duration) {
     }
 }
 
-fn uid_of(device: AudioObjectID) -> Option<String> {
-    use objc2_core_audio::{
-        AudioObjectGetPropertyData, AudioObjectPropertyAddress, kAudioDevicePropertyDeviceUID,
-        kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
-    };
-    use objc2_core_foundation::{CFRetained, CFString};
-    use std::ptr::NonNull;
-
-    let mut address = AudioObjectPropertyAddress {
-        mSelector: kAudioDevicePropertyDeviceUID,
-        mScope: kAudioObjectPropertyScopeGlobal,
-        mElement: kAudioObjectPropertyElementMain,
-    };
-    let mut uid: *const CFString = std::ptr::null();
-    let mut size = std::mem::size_of::<*const CFString>() as u32;
-    // SAFETY: CoreAudio writes one retained CFStringRef into `uid`.
-    let status = unsafe {
-        AudioObjectGetPropertyData(
-            device,
-            NonNull::from(&mut address),
-            0,
-            std::ptr::null(),
-            NonNull::from(&mut size),
-            NonNull::from(&mut uid).cast(),
-        )
-    };
-    let uid = NonNull::new(uid.cast_mut()).filter(|_| status == 0)?;
-    // SAFETY: the property hands over a +1 reference.
-    let uid = unsafe { CFRetained::from_raw(uid) };
-    Some(uid.to_string())
-}
-
-struct HeadsetVolumes;
-
-impl volume::Volumes for HeadsetVolumes {
-    fn held_by_hex(&self) -> bool {
-        crate::audio::recording_environment::output_level_held()
-    }
-    fn elements(&self, output: AudioObjectID) -> Vec<u32> {
-        hardware::volume_elements(output)
-    }
-    fn get(&self, output: AudioObjectID, element: u32) -> Option<f32> {
-        hardware::channel_volume(output, element)
-    }
-    fn set(&self, output: AudioObjectID, element: u32, volume: f32) {
-        hardware::set_channel_volume(output, element, volume);
-    }
-    fn profile(&self, output: AudioObjectID) -> Option<u32> {
-        hardware::profile(output)
-    }
-}
-
 /// A headset Hex sent `btfo = 1` and has not switched back yet.
 struct Engaged {
     input: AudioObjectID,
@@ -278,13 +300,46 @@ struct Engaged {
     retry_at: Option<Instant>,
     /// Releases the plugin refused or that left the headset in call audio.
     failed_releases: u32,
+    /// When to read the settled sample rate.
+    rate_checks: VecDeque<Instant>,
+    /// The headset settled in 24 kHz Low Stereo, so it is switched again at
+    /// the next pause in playback.
+    low_stereo: bool,
+}
+
+/// A headset whose switch waits for a pause in playback: one a dictation
+/// opened without the switch, or one stuck in 24 kHz.
+#[derive(Default)]
+struct Watched {
+    idle_since: Option<Instant>,
+    last_reopen: Option<Instant>,
+    /// Open inputs using the headset without the switch.
+    inputs: usize,
 }
 
 #[derive(Default)]
 struct Worker {
     engaged: HashMap<AudioObjectID, Engaged>,
+    /// Headsets an open input uses without the switch, waiting for a pause.
+    waiting: HashMap<AudioObjectID, Watched>,
+    /// Reopen bookkeeping for headsets stuck in 24 kHz.
+    low_stereo: HashMap<AudioObjectID, Watched>,
+    /// How often each headset was switched again for settling in 24 kHz.
+    recoveries: HashMap<AudioObjectID, u32>,
     volume: volume::Guard,
     queued: VecDeque<Request>,
+}
+
+/// Low Stereo is call audio's 24 kHz mode; 16 kHz is mono, which macOS
+/// picks while it has Stereo HFP turned off, and a new switch won't help.
+fn is_low_stereo(rate: f64) -> bool {
+    rate > 16_000.0 && rate < 44_100.0
+}
+
+/// Whether nothing else would be disturbed by reopening a headset now: no
+/// dictation is capturing and no meeting is recording.
+fn may_reopen() -> bool {
+    !crate::audio::recording_environment::capture_active() && !crate::meeting::recording()
 }
 
 fn poll(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
@@ -300,6 +355,38 @@ fn poll(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
     }
 }
 
+/// Whether the headset's output is idle enough for `btfo = 1`. Idle output
+/// passes at once. Output that plays fails at once while a dictation starts,
+/// and otherwise waits up to [`OUTPUT_IDLE_WAIT`] for it to stop and stay
+/// stopped for [`OUTPUT_IDLE_SETTLE`], as Airband rechecks after a pause.
+fn output_idle(output: AudioObjectID, cancelled: &AtomicBool) -> bool {
+    if !hardware::is_running(output) {
+        return true;
+    }
+    if crate::audio::recording_environment::capture_active() {
+        return false;
+    }
+    let deadline = Instant::now() + OUTPUT_IDLE_WAIT;
+    let mut idle_since: Option<Instant> = None;
+    loop {
+        if cancelled.load(Ordering::Acquire) {
+            return false;
+        }
+        let now = Instant::now();
+        if hardware::is_running(output) {
+            idle_since = None;
+        } else if now.saturating_duration_since(*idle_since.get_or_insert(now))
+            >= OUTPUT_IDLE_SETTLE
+        {
+            return true;
+        }
+        if now >= deadline {
+            return false;
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
 impl Worker {
     fn run(mut self, requests: Receiver<Request>) {
         loop {
@@ -309,8 +396,17 @@ impl Worker {
                     let next = self
                         .engaged
                         .values()
-                        .filter_map(|engaged| engaged.retry_at)
+                        .flat_map(|engaged| {
+                            engaged
+                                .retry_at
+                                .into_iter()
+                                .chain(engaged.rate_checks.front().copied())
+                        })
                         .chain(self.volume.next_tick())
+                        .chain(
+                            (!self.waiting.is_empty() || !self.low_stereo.is_empty())
+                                .then(|| Instant::now() + WATCH),
+                        )
                         .min();
                     let received = match next {
                         Some(at) => {
@@ -329,6 +425,7 @@ impl Worker {
                 }
             };
             self.handle(request, &requests);
+            self.publish_status();
         }
     }
 
@@ -349,6 +446,108 @@ impl Worker {
                 self.release(output);
             }
         }
+        self.check_rates(now);
+        self.watch(now);
+        self.publish_status();
+    }
+
+    /// Reads the settled sample rate of each headset whose check is due.
+    fn check_rates(&mut self, now: Instant) {
+        for (&output, engaged) in &mut self.engaged {
+            while engaged.rate_checks.front().is_some_and(|&at| at <= now) {
+                engaged.rate_checks.pop_front();
+                if hardware::profile(output) != Some(SCO) {
+                    continue;
+                }
+                let rate = hardware::sample_rate(output).unwrap_or_default();
+                let mut low = is_low_stereo(rate);
+                let tried = self.recoveries.get(&output).copied().unwrap_or(0);
+                if !low {
+                    self.recoveries.remove(&output);
+                } else if tried >= LOW_STEREO_RECOVERIES {
+                    tracing::info!(
+                        sample_rate = rate,
+                        "the headset settled in 24 kHz again; leaving it there"
+                    );
+                    low = false;
+                } else if !engaged.low_stereo {
+                    tracing::info!(
+                        sample_rate = rate,
+                        "the headset settled in 24 kHz; switching it again at the next pause"
+                    );
+                }
+                engaged.low_stereo = low;
+                if low {
+                    self.low_stereo.entry(output).or_default();
+                } else {
+                    self.low_stereo.remove(&output);
+                }
+            }
+        }
+    }
+
+    /// Asks open inputs to reopen once a watched headset's playback has
+    /// paused long enough, so the next engage writes `btfo = 1` on idle
+    /// output: for a headset waiting for a pause, the first switch; for one
+    /// stuck in 24 kHz, `0 -> 1` again.
+    fn watch(&mut self, now: Instant) {
+        if !crate::app_settings::airpods_high_quality() {
+            self.waiting.clear();
+            for engaged in self.engaged.values_mut() {
+                engaged.low_stereo = false;
+            }
+        }
+        let engaged = &self.engaged;
+        self.low_stereo.retain(|output, _| {
+            engaged
+                .get(output)
+                .is_some_and(|engaged| engaged.low_stereo)
+        });
+        let mut reopen = false;
+        let mut asked = Vec::new();
+        for (&output, watched) in self.waiting.iter_mut().chain(self.low_stereo.iter_mut()) {
+            if !hardware::is_alive(output) || hardware::is_running(output) {
+                watched.idle_since = None;
+                continue;
+            }
+            let idle_since = *watched.idle_since.get_or_insert(now);
+            if now.saturating_duration_since(idle_since) >= OUTPUT_IDLE_SETTLE
+                && watched
+                    .last_reopen
+                    .is_none_or(|at| now.saturating_duration_since(at) >= REOPEN_SPACING)
+                && may_reopen()
+            {
+                watched.last_reopen = Some(now);
+                asked.push(output);
+                reopen = true;
+            }
+        }
+        // A waiting headset is asked once: an input that reopens on it and
+        // still can't switch waits again, and one that closed meanwhile
+        // needs nothing.
+        self.waiting
+            .retain(|&output, _| hardware::is_alive(output) && !asked.contains(&output));
+        for output in asked {
+            if self.low_stereo.contains_key(&output) {
+                *self.recoveries.entry(output).or_insert(0) += 1;
+            }
+        }
+        if reopen {
+            tracing::info!("playback paused; reopening the headset to switch it to 48 kHz");
+            crate::audio::notify_input_route_changed();
+        }
+    }
+
+    fn publish_status(&self) {
+        *LOW_STEREO.lock().unwrap_or_else(|error| error.into_inner()) =
+            self.low_stereo.keys().copied().collect();
+        set_status(if !self.low_stereo.is_empty() {
+            Status::LowStereo
+        } else if !self.waiting.is_empty() {
+            Status::WaitingForPlayback
+        } else {
+            Status::Quiet
+        });
     }
 
     fn handle(&mut self, request: Request, requests: &Receiver<Request>) {
@@ -362,9 +561,14 @@ impl Worker {
                 if cancelled.load(Ordering::Acquire) {
                     return;
                 }
-                let engagement = self
-                    .engage(output, input, &cancelled)
-                    .then(|| Engagement::hold(output));
+                let engagement = match self.engage(output, input, &cancelled) {
+                    Outcome::Held => Some(Engagement::hold(output)),
+                    Outcome::Waiting => {
+                        self.waiting.entry(output).or_default().inputs += 1;
+                        Some(Engagement::waiting(output))
+                    }
+                    Outcome::Refused => None,
+                };
                 // A caller that gave up waiting drops the hold here, which
                 // queues its release.
                 drop(reply.send(engagement));
@@ -381,8 +585,23 @@ impl Worker {
                         } if *next == output && !cancelled.load(Ordering::Acquire)
                     )
                 });
-                if !reengaging && !held(output) {
+                // A headset stuck in 24 kHz must leave call audio before
+                // the engage queued behind this, which is the point of its
+                // reopen.
+                let cycling = self
+                    .engaged
+                    .get(&output)
+                    .is_some_and(|engaged| engaged.low_stereo);
+                if (cycling || !reengaging) && !held(output) {
                     self.release(output);
+                }
+            }
+            Request::Unwatch(output) => {
+                if let Some(watched) = self.waiting.get_mut(&output) {
+                    watched.inputs = watched.inputs.saturating_sub(1);
+                    if watched.inputs == 0 {
+                        self.waiting.remove(&output);
+                    }
                 }
             }
             Request::Flush(reply) => {
@@ -405,37 +624,46 @@ impl Worker {
         output: AudioObjectID,
         input: AudioObjectID,
         cancelled: &AtomicBool,
-    ) -> bool {
+    ) -> Outcome {
         if !hardware::is_alive(output) {
             self.forget(output);
-            return false;
+            return Outcome::Refused;
+        }
+        if self
+            .engaged
+            .get(&output)
+            .is_some_and(|engaged| engaged.low_stereo)
+            && !held(output)
+        {
+            // Its reopen: `0` first, so the `1` below lands on idle output.
+            self.release(output);
         }
         if let Some(engaged) = self.engaged.get_mut(&output) {
             engaged.retry_at = None;
             if hardware::profile(output) == Some(SCO) {
-                return true;
+                return Outcome::Held;
             }
-        } else if hardware::profile(output) == Some(SCO) {
+        } else if hardware::profile(output) == Some(SCO) && !self.left_call_audio(output, input) {
             tracing::info!(
                 "the headset is already in call audio for another app; leaving its format alone"
             );
-            return false;
+            return Outcome::Refused;
         }
-        if !poll(OUTPUT_IDLE_WAIT, || {
-            cancelled.load(Ordering::Acquire) || !hardware::is_running(output)
-        }) {
-            tracing::info!(
-                "the headset is playing; Stereo HFP may settle at 24 kHz until it is idle"
-            );
-        }
+        let idle = output_idle(output, cancelled);
         if cancelled.load(Ordering::Acquire) {
-            return false;
+            return Outcome::Refused;
+        }
+        if !idle {
+            tracing::info!(
+                "the headset is playing; recording without the switch and switching at the next pause"
+            );
+            return Outcome::Waiting;
         }
         self.volume.before_entry(&HeadsetVolumes, output);
         let status = hardware::set_format(output, Format::StereoHfp);
         if status != 0 {
             tracing::warn!(status, "the headset refused Stereo HFP");
-            return false;
+            return Outcome::Refused;
         }
         if self
             .engaged
@@ -445,6 +673,8 @@ impl Worker {
                     input,
                     retry_at: None,
                     failed_releases: 0,
+                    rate_checks: VecDeque::new(),
+                    low_stereo: false,
                 },
             )
             .is_none()
@@ -452,8 +682,11 @@ impl Worker {
             ENGAGED.fetch_add(1, Ordering::AcqRel);
         }
         if poll(SCO_WAIT, || hardware::profile(output) == Some(SCO)) {
-            self.volume
-                .after_entry(&HeadsetVolumes, output, Instant::now());
+            let now = Instant::now();
+            self.volume.after_entry(&HeadsetVolumes, output, now);
+            if let Some(engaged) = self.engaged.get_mut(&output) {
+                engaged.rate_checks = RATE_CHECKS.iter().map(|&after| now + after).collect();
+            }
             std::thread::sleep(SETTLE);
             tracing::info!(
                 sample_rate = hardware::sample_rate(output).unwrap_or_default(),
@@ -465,7 +698,17 @@ impl Worker {
                 "the headset did not report Stereo HFP; opening its microphone anyway"
             );
         }
-        true
+        Outcome::Held
+    }
+
+    /// Whether a headset in call audio Hex didn't switch leaves it once its
+    /// input stops: Hex's own stream that just closed lets it go a moment
+    /// later, while another app's call keeps its input running.
+    fn left_call_audio(&self, output: AudioObjectID, input: AudioObjectID) -> bool {
+        if hardware::has_input(input) && !poll(INPUT_IDLE_WAIT, || !hardware::is_running(input)) {
+            return false;
+        }
+        poll(A2DP_WAIT, || hardware::profile(output) != Some(SCO))
     }
 
     fn release(&mut self, output: AudioObjectID) {
@@ -540,10 +783,12 @@ impl Worker {
         if self.engaged.remove(&output).is_some() {
             ENGAGED.fetch_sub(1, Ordering::AcqRel);
         }
+        self.low_stereo.remove(&output);
     }
 
     fn forget(&mut self, output: AudioObjectID) {
         self.remove(output);
+        self.recoveries.remove(&output);
         self.volume.forget(output);
     }
 }

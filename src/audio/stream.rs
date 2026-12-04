@@ -392,7 +392,10 @@ impl AudioInput {
     /// Whether this stream holds its headset in Stereo HFP.
     pub(crate) fn holds_stereo_hfp(&self) -> bool {
         #[cfg(target_os = "macos")]
-        return self._stereo_hfp.is_some();
+        return self
+            ._stereo_hfp
+            .as_ref()
+            .is_some_and(super::stereo_hfp::Engagement::holds);
         #[cfg(not(target_os = "macos"))]
         false
     }

@@ -13,9 +13,10 @@ use objc2_core_audio::{
     kAudioDevicePropertyRelatedDevices, kAudioDevicePropertyStreams,
     kAudioDevicePropertyTransportType, kAudioDevicePropertyVolumeScalar,
     kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE,
-    kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyTranslateUIDToDevice,
-    kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
-    kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
+    kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDevices,
+    kAudioHardwarePropertyTranslateUIDToDevice, kAudioObjectPropertyElementMain,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
+    kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
 };
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString};
 
@@ -268,6 +269,66 @@ pub(super) fn supports_stereo_hfp(output: AudioObjectID) -> bool {
     status == 0 && settable != 0
 }
 
+/// `'shal'`: Stereo HFP is allowed for the headset right now (UInt32 0 or
+/// 1). bluetoothd clears it, with `'shen'`, while a Bluetooth LE device it
+/// can't share the radio with is connected.
+const STEREO_HFP_ALLOWED: AudioObjectPropertySelector = u32::from_be_bytes(*b"shal");
+
+/// Whether a connected headset supports Stereo HFP but macOS has turned it
+/// off (`'shen'` or `'shal'` reads 0).
+pub(super) fn stereo_hfp_blocked() -> bool {
+    all_devices().into_iter().any(|device| {
+        is_bluetooth(device)
+            && stream_count(device, kAudioObjectPropertyScopeOutput) > 0
+            && read_u32(device, STEREO_HFP_SUPPORTED) == Some(1)
+            && (read_u32(device, STEREO_HFP_ENABLED) == Some(0)
+                || read_u32(device, STEREO_HFP_ALLOWED) == Some(0))
+    })
+}
+
+fn all_devices() -> Vec<AudioObjectID> {
+    let system = kAudioObjectSystemObject as AudioObjectID;
+    let mut address = address(
+        kAudioHardwarePropertyDevices,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain,
+    );
+    let mut size = 0_u32;
+    // SAFETY: `address` and `size` outlive the call.
+    let status = unsafe {
+        AudioObjectGetPropertyDataSize(
+            system,
+            NonNull::from(&mut address),
+            0,
+            std::ptr::null(),
+            NonNull::from(&mut size),
+        )
+    };
+    let count = size as usize / std::mem::size_of::<AudioObjectID>();
+    if status != 0 || count == 0 {
+        return Vec::new();
+    }
+    let mut devices = vec![0 as AudioObjectID; count];
+    let mut size = (count * std::mem::size_of::<AudioObjectID>()) as u32;
+    // SAFETY: `devices` holds exactly `size` bytes, and `address` and `size`
+    // outlive the call.
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            system,
+            NonNull::from(&mut address),
+            0,
+            std::ptr::null(),
+            NonNull::from(&mut size),
+            NonNull::from(devices.as_mut_slice()).cast(),
+        )
+    };
+    if status != 0 {
+        return Vec::new();
+    }
+    devices.truncate(size as usize / std::mem::size_of::<AudioObjectID>());
+    devices
+}
+
 /// Whether an input device has input streams; a headset's input twin does.
 pub(super) fn has_input(device: AudioObjectID) -> bool {
     stream_count(device, kAudioObjectPropertyScopeInput) > 0
@@ -386,4 +447,37 @@ pub(super) fn set_channel_volume(output: AudioObjectID, element: u32, volume: f3
     if status != 0 {
         tracing::debug!(status, element, "could not set a headset channel's volume");
     }
+}
+
+/// The CoreAudio UID of a device.
+pub(super) fn uid_of(device: AudioObjectID) -> Option<String> {
+    use objc2_core_audio::{
+        AudioObjectGetPropertyData, AudioObjectPropertyAddress, kAudioDevicePropertyDeviceUID,
+        kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
+    };
+    use objc2_core_foundation::{CFRetained, CFString};
+    use std::ptr::NonNull;
+
+    let mut address = AudioObjectPropertyAddress {
+        mSelector: kAudioDevicePropertyDeviceUID,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain,
+    };
+    let mut uid: *const CFString = std::ptr::null();
+    let mut size = std::mem::size_of::<*const CFString>() as u32;
+    // SAFETY: CoreAudio writes one retained CFStringRef into `uid`.
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            device,
+            NonNull::from(&mut address),
+            0,
+            std::ptr::null(),
+            NonNull::from(&mut size),
+            NonNull::from(&mut uid).cast(),
+        )
+    };
+    let uid = NonNull::new(uid.cast_mut()).filter(|_| status == 0)?;
+    // SAFETY: the property hands over a +1 reference.
+    let uid = unsafe { CFRetained::from_raw(uid) };
+    Some(uid.to_string())
 }

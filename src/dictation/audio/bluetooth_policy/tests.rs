@@ -819,3 +819,66 @@ fn a_headset_hex_has_not_switched_keeps_the_twenty_second_burst() {
     owner.reconcile_input_at(Instant::now());
     assert!(owner.input.is_open());
 }
+
+#[test]
+fn warm_headset_parks_after_the_warm_timeout_away_and_reopens_on_return() {
+    let away = Arc::new(AtomicBool::new(false));
+    let probe_away = away.clone();
+    let (mut owner, audio) = owner_with_transport(
+        Transport::Bluetooth,
+        true,
+        RecordingEnvironmentController::for_test(),
+    );
+    owner.bluetooth_policy.set_keep_warm_for_test(Some(true));
+    owner
+        .bluetooth_policy
+        .set_output_probe_for_test(|| Some(false));
+    owner.bluetooth_policy.set_warm_probe_for_test(move || {
+        let idle = if probe_away.load(Ordering::Acquire) {
+            Duration::from_secs(3600)
+        } else {
+            Duration::from_secs(1)
+        };
+        (idle, false)
+    });
+
+    let now = Instant::now();
+    owner.reconcile_input_at(now);
+    assert!(
+        owner.input.is_open(),
+        "an active person keeps the headset warm"
+    );
+
+    away.store(true, Ordering::Release);
+    owner.reconcile_input_at(now + Duration::from_secs(2));
+    assert!(
+        !owner.input.is_open(),
+        "away past the warm timeout with nothing playing lets the headset go"
+    );
+    assert!(!audio.is_open());
+
+    away.store(false, Ordering::Release);
+    owner.reconcile_input_at(now + Duration::from_secs(4));
+    assert!(
+        owner.input.is_opening() || owner.input.is_open(),
+        "coming back reopens the warm headset"
+    );
+}
+
+#[test]
+fn playback_keeps_a_warm_headset_open_however_long_the_person_is_away() {
+    let (mut owner, _audio) = owner_with_transport(
+        Transport::Bluetooth,
+        true,
+        RecordingEnvironmentController::for_test(),
+    );
+    owner.bluetooth_policy.set_keep_warm_for_test(Some(true));
+    owner
+        .bluetooth_policy
+        .set_output_probe_for_test(|| Some(true));
+    owner
+        .bluetooth_policy
+        .set_warm_probe_for_test(|| (Duration::from_secs(3600), true));
+    owner.reconcile_input_at(Instant::now());
+    assert!(owner.input.is_open());
+}

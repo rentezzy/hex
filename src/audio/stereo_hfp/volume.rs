@@ -332,6 +332,27 @@ fn reassert(restore: &mut Restore, volumes: &impl Volumes, now: Instant) -> bool
     false
 }
 
+/// The headset's real output volume, through CoreAudio.
+pub(super) struct HeadsetVolumes;
+
+impl Volumes for HeadsetVolumes {
+    fn held_by_hex(&self) -> bool {
+        crate::audio::recording_environment::output_level_held()
+    }
+    fn elements(&self, output: AudioObjectID) -> Vec<u32> {
+        super::hardware::volume_elements(output)
+    }
+    fn get(&self, output: AudioObjectID, element: u32) -> Option<f32> {
+        super::hardware::channel_volume(output, element)
+    }
+    fn set(&self, output: AudioObjectID, element: u32, volume: f32) {
+        super::hardware::set_channel_volume(output, element, volume);
+    }
+    fn profile(&self, output: AudioObjectID) -> Option<u32> {
+        super::hardware::profile(output)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
