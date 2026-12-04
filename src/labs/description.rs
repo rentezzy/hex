@@ -315,6 +315,9 @@ impl Feature {
             Self::KeepBluetoothMicWarm => {
                 "Keep a Bluetooth headset's microphone open between dictations on macOS so recording starts right away without profile switching; headset audio quality stays active while the microphone is open"
             }
+            Self::AirpodsHighQuality => {
+                "Keep AirPods Pro 2, AirPods 4, and later in 48 kHz Stereo HFP instead of call audio while Hex records from their microphone on macOS 26, and switch them back to A2DP once it closes; System default records from them instead of passing them over, and Keep Bluetooth microphone warm off ends the switch with each dictation"
+            }
             Self::AirPodsDirectCapture => {
                 "Capture dictation audio directly from connected AirPods over Bluetooth L2CAP/DoAP on Linux, keeping stereo A2DP playback active, preserving pre-press speech from AirPods hardware memory, and restoring stem media controls after release; off, zero background sockets or threads run (Linux)"
             }

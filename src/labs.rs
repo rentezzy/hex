@@ -814,6 +814,25 @@ mod tests {
     }
 
     #[test]
+    fn the_airpods_high_quality_lab_is_a_macos_dictation_lab_off_by_default() {
+        let feature = Feature::AirpodsHighQuality;
+        assert_eq!(feature.name(), "airpods-high-quality");
+        assert_eq!(feature.settings_key(), "labs.airpods_high_quality");
+        assert_eq!(feature.title(), "High-quality AirPods audio");
+        assert_eq!(feature.group(), Group::Dictation);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.added(), 20261204);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
+        assert_eq!(Feature::from_name("airpods-high-quality"), Some(feature));
+        assert_eq!(
+            Feature::for_settings_key("labs.airpods_high_quality"),
+            Some(feature)
+        );
+    }
+
+    #[test]
     fn the_meet_app_speaker_names_lab_is_a_windows_meetings_lab_off_by_default() {
         let feature = Feature::MeetAppSpeakerNames;
         assert_eq!(feature.name(), "meet-app-speaker-names");

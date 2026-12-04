@@ -944,6 +944,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
     // Bluetooth dictation microphone warm across dictations.
     if caps.os == super::platform::Os::Macos {
         rows.push(row(Feature::KeepBluetoothMicWarm, Some(&MIC)));
+        rows.push(row(Feature::AirpodsHighQuality, Some(&MIC)));
         rows.push(row(Feature::VoiceIsolation, Some(&MIC)));
     }
     if caps.airpods_direct_capture {
@@ -1172,6 +1173,7 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::ClassicIndicator => "lab-classic-indicator",
         Feature::MeetAppSpeakerNames => "lab-meet-app-speaker-names",
         Feature::KeepBluetoothMicWarm => "lab-keep-bluetooth-mic-warm",
+        Feature::AirpodsHighQuality => "lab-airpods-high-quality",
         Feature::AirPodsDirectCapture => "lab-airpods-direct-capture",
     }
 }

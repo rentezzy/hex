@@ -410,6 +410,22 @@ fn keep_bluetooth_mic_warm_lab_switch_is_off_by_default_and_flips_through_access
 }
 
 #[test]
+fn airpods_high_quality_lab_switch_is_off_by_default_and_flips_through_accessibility() {
+    let mut rt = runtime("mac-labs");
+    assert!(!rt.state.settings.labs.airpods_high_quality);
+    let row = node(&rt, "lab-airpods-high-quality");
+    assert_eq!(row["role"], "switch");
+    assert_eq!(name(&row), "High-quality AirPods audio");
+    assert!(!states(&row).contains(&"checked"));
+
+    assert!(rt.accessibility_action("lab-airpods-high-quality", Action::Click, None));
+    settle(&mut rt);
+    assert!(rt.state.settings.labs.airpods_high_quality);
+    assert!(states(&node(&rt, "lab-airpods-high-quality")).contains(&"checked"));
+    assert!(!rt.state.settings.labs.keep_bluetooth_mic_warm);
+}
+
+#[test]
 fn classic_indicator_lab_switch_is_off_by_default_and_flips_through_accessibility() {
     let mut rt = runtime("mac-labs");
     assert!(!rt.state.settings.labs.classic_indicator);

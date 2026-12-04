@@ -454,6 +454,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: capture dictation audio directly from connected AirPods over Bluetooth L2CAP/DoAP without switching stereo A2DP playback into hands-free call audio (Linux)",
     ),
     key(
+        "labs.airpods_high_quality",
+        Kind::Bool,
+        "Labs: keep AirPods Pro 2, AirPods 4, and later in 48 kHz stereo instead of call audio while Hex records from their microphone, and back in A2DP music audio once it closes (macOS 26)",
+    ),
+    key(
         "labs.keep_on_clipboard",
         Kind::Bool,
         "Labs: leave the dictation on the clipboard after pasting instead of restoring what was there",
