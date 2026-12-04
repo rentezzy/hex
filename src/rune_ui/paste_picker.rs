@@ -156,9 +156,7 @@ fn copy_capture(bundle: PathBuf) {
     let spawned = std::thread::Builder::new()
         .name("hex-paste-copy".into())
         .spawn(move || {
-            let copied = objc2::rc::autoreleasepool(|_| {
-                scrawl_capture::handoff::copy_bundle_to_clipboard(&bundle)
-            });
+            let copied = crate::capture_host::copy_to_clipboard(&bundle);
             if let Err(error) = copied {
                 tracing::warn!(error = format!("{error:#}"), "could not copy the capture");
                 crate::feedback::play(crate::feedback::Tone::Error);

@@ -1171,6 +1171,8 @@ impl Ui {
         models::close(self);
         self.close_dialogs();
         self.output.prompt_copied = false;
+        #[cfg(hex_capture)]
+        self.annotate_clipboard.reset_copied();
         if self.pane == Pane::HudLab {
             self.ask(platform::PlatformRequest::EndHudDemo);
         }

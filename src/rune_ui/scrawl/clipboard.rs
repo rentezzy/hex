@@ -22,15 +22,25 @@ pub(in crate::rune_ui) struct TemplateDraft {
 
 impl TemplateDraft {
     pub(in crate::rune_ui) fn sync(&mut self, saved: &str) {
+        if self.synced && self.edit.text == saved {
+            return;
+        }
         self.edit = TextEdit::new(saved.to_owned());
         self.synced = true;
     }
 
     /// Adopts a template saved elsewhere unless the field holds typing.
     pub(in crate::rune_ui) fn rebase(&mut self, before: &str, after: &str) {
+        if self.synced && self.edit.text == after {
+            return;
+        }
         if !self.synced || self.edit.text == before {
             self.sync(after);
         }
+    }
+
+    pub(in crate::rune_ui) fn reset_copied(&mut self) {
+        self.skill_copied = false;
     }
 
     pub(in crate::rune_ui) fn project(&self) -> Option<String> {
@@ -111,5 +121,17 @@ mod tests {
         assert!(draft.dirty("b {url}"));
         draft.rebase("b {url}", "c");
         assert_eq!(draft.project().as_deref(), Some("typed"));
+    }
+
+    #[test]
+    fn self_save_rebase_keeps_cursor_position() {
+        let mut draft = TemplateDraft::default();
+        draft.sync("hello {path}");
+        draft.edit.anchor = 5;
+        draft.edit.focus = 5;
+        draft.rebase("hello {path}", "hello {path}");
+        assert_eq!((draft.edit.anchor, draft.edit.focus), (5, 5));
+        draft.sync("hello {path}");
+        assert_eq!((draft.edit.anchor, draft.edit.focus), (5, 5));
     }
 }

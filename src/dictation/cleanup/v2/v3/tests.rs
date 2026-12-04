@@ -135,12 +135,11 @@ fn pure_v2_bypasses_stutter_and_punctuation_rescue() {
 fn core_ml_cleanup_loads_are_cpu_locked_on_both_platforms() {
     // Source-level ABI guard covers all loaders without requiring model assets
     // or Core ML hardware. Accelerator correctness needs the real-model fixture.
-    for source in [include_str!("../../../../cleanup_tagger.swift")] {
-        let loads = source.matches("configuration.computeUnits =").count();
-        assert_eq!(loads, 1);
-        assert!(source.contains("configuration.computeUnits = .cpuOnly"));
-        assert!(!source.contains("configuration.computeUnits = computeUnits"));
-    }
+    let source = include_str!("../../../../cleanup_tagger.swift");
+    let loads = source.matches("configuration.computeUnits =").count();
+    assert_eq!(loads, 1);
+    assert!(source.contains("configuration.computeUnits = .cpuOnly"));
+    assert!(!source.contains("configuration.computeUnits = computeUnits"));
 }
 
 #[test]
