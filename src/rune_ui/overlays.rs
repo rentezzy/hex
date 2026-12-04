@@ -9,7 +9,6 @@ pub(crate) enum Modal {
     Vocabulary,
     Calls,
     HistoryStats,
-    PostProcess,
     #[cfg(hex_capture)]
     RoutingRules,
 }

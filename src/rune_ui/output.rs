@@ -210,6 +210,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, reduced: bool, layer: &mut Vec<El>) -> El 
         content = content.child(dictation_style(ui, p, layer));
     }
     content = content.child(clean_up_what_i_say(ui, p));
+    content = content.child(super::post_process::section(ui, p));
     if super::general::chinese::shown(ui) {
         content = content.child(chinese_spacing(ui, p));
     }

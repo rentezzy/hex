@@ -258,6 +258,16 @@ pub(super) const SCENES: &[Scene] = &[
         *ui = portal_fixture();
         ui.pane = Pane::Output;
     }),
+    // Output › Post-processing with Custom chosen, its Advanced fold
+    // closed, then open.
+    ("output-post-process", |ui| {
+        *ui = portal_fixture();
+        post_process::fixture(ui, false);
+    }),
+    ("output-post-process-advanced", |ui| {
+        *ui = portal_fixture();
+        post_process::fixture(ui, true);
+    }),
     // Labs › Dictation style on: its row sits above Every dictation.
     ("output-style", |ui| {
         *ui = portal_fixture();
@@ -530,18 +540,6 @@ pub(super) const SCENES: &[Scene] = &[
     ("sound-sets", |ui| {
         *ui = mac_fixture();
         sound_sets::fixture(ui, None);
-    }),
-    // Labs › Post-process with your own model's sheet with the s1-mini
-    // preset.
-    ("post-process", |ui| {
-        *ui = mac_fixture();
-        post_process::fixture(ui);
-    }),
-    // The same sheet with a half-typed endpoint and out-of-range numbers:
-    // each field says what it needs, and Save waits.
-    ("post-process-invalid", |ui| {
-        *ui = mac_fixture();
-        post_process::fixture_invalid(ui);
     }),
     ("sound-sets-playing", |ui| {
         *ui = mac_fixture();
@@ -981,13 +979,6 @@ pub(super) const SCENES: &[Scene] = &[
         ui.settings.labs.yolo_mode_apps = vec!["Messages".into(), "Slack".into()];
         crate::labs::apply(&ui.settings.labs);
         ui.lab_store.search = rune::TextEdit::new("YOLO".to_owned());
-    }),
-    // Labs › Post-process with your own model's card while on.
-    ("mac-labs-post-process", |ui| {
-        labs_with_some_on(ui);
-        ui.settings.labs.post_process = true;
-        crate::labs::apply(&ui.settings.labs);
-        ui.lab_store.search = rune::TextEdit::new("own model".to_owned());
     }),
     // The same card with its Only in picker open over the cards below.
     ("mac-labs-yolo-mode-picker", |ui| {

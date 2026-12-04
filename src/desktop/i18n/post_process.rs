@@ -1,4 +1,4 @@
-//! Labs › Post-process with your own model's strings, kept beside the main
+//! Output › Post-processing's strings, kept beside the main
 //! tables so those stay under the source cap. Not yet reviewed by native
 //! speakers, like their neighbouring tables.
 
@@ -6,20 +6,13 @@
 /// Ukrainian.
 #[rustfmt::skip]
 pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
-    ("Post-process with your own model", ["Przetwarzaj własnym modelem", "用你自己的模型后处理", "自分のモデルで後処理", "Mit eigenem Modell nachbearbeiten", "Posprocesar con tu propio modelo", "Обробляти власною моделлю"]),
-    (
-        "Send each dictation to a chat model you run, such as s1-mini in llama-server or Ollama, with your own prompt. If it fails or runs late, Hex pastes what you said.",
-        [
-            "Wysyłaj każde dyktowanie do własnego modelu czatu, np. s1-mini w llama-server lub Ollama, z własnym promptem. Jeśli zawiedzie lub się spóźni, Hex wklei to, co powiedziałeś.",
-            "将每次听写发送到你运行的聊天模型，例如 llama-server 或 Ollama 中的 s1-mini，并使用你自己的提示词。如果失败或超时，Hex 会粘贴你说的原话。",
-            "各音声入力を、llama-server や Ollama の s1-mini など自分で動かすチャットモデルに独自のプロンプトで送ります。失敗したり遅れたりした場合は、話した内容をそのまま貼り付けます。",
-            "Sende jedes Diktat mit deinem eigenen Prompt an ein Chatmodell, das du betreibst, etwa s1-mini in llama-server oder Ollama. Schlägt es fehl oder dauert es zu lange, fügt Hex ein, was du gesagt hast.",
-            "Envía cada dictado a un modelo de chat que ejecutas, como s1-mini en llama-server u Ollama, con tu propio prompt. Si falla o tarda demasiado, Hex pega lo que dijiste.",
-            "Надсилайте кожне диктування до власної чат-моделі, як-от s1-mini у llama-server чи Ollama, з власним промптом. Якщо вона не відповість вчасно, Hex вставить сказане.",
-        ],
-    ),
-    ("Set up…", ["Skonfiguruj…", "设置…", "設定…", "Einrichten…", "Configurar…", "Налаштувати…"]),
-    ("Preset", ["Ustawienie wstępne", "预设", "プリセット", "Vorlage", "Preajuste", "Шаблон"]),
+    ("Post-processing", ["Przetwarzanie końcowe", "后处理", "後処理", "Nachbearbeitung", "Posprocesado", "Постобробка"]),
+    ("Backend", ["Silnik", "后端", "バックエンド", "Backend", "Motor", "Рушій"]),
+    ("Built-in", ["Wbudowany", "内置", "内蔵", "Integriert", "Integrado", "Вбудований"]),
+    ("Custom", ["Własny", "自定义", "カスタム", "Eigener", "Personalizado", "Власний"]),
+    ("Hex's own cleanup on this Mac", ["Własne porządkowanie Hex na tym Macu", "Hex 在这台 Mac 上自带的清理", "この Mac での Hex 自身の整形", "Die eigene Bereinigung von Hex auf diesem Mac", "La limpieza propia de Hex en este Mac", "Власне очищення Hex на цьому Mac"]),
+    ("Your OpenAI-compatible endpoint, such as Ollama or llama-server", ["Twój punkt końcowy zgodny z OpenAI, np. Ollama lub llama-server", "你的兼容 OpenAI 的端点，例如 Ollama 或 llama-server", "Ollama や llama-server など、OpenAI 互換のエンドポイント", "Dein OpenAI-kompatibler Endpunkt, etwa Ollama oder llama-server", "Tu endpoint compatible con OpenAI, como Ollama o llama-server", "Ваша OpenAI-сумісна кінцева точка, як-от Ollama чи llama-server"]),
+    ("Fill in from", ["Wypełnij z", "从以下填写", "入力元", "Ausfüllen aus", "Rellenar desde", "Заповнити з"]),
     ("Endpoint", ["Punkt końcowy", "端点", "エンドポイント", "Endpunkt", "Endpoint", "Кінцева точка"]),
     ("Enter an http or https URL", ["Wpisz adres URL http lub https", "请输入 http 或 https 网址", "http または https の URL を入力してください", "Gib eine http- oder https-URL ein", "Escribe una URL http o https", "Введіть URL http або https"]),
     ("OpenAI-compatible base URL", ["Bazowy adres URL zgodny z OpenAI", "兼容 OpenAI 的基础网址", "OpenAI 互換のベース URL", "OpenAI-kompatible Basis-URL", "URL base compatible con OpenAI", "Базовий URL, сумісний з OpenAI"]),
@@ -43,10 +36,13 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
 
 #[rustfmt::skip]
 pub(super) const FRENCH: &[(&str, &str)] = &[
-    ("Post-process with your own model", "Post-traiter avec votre propre modèle"),
-    ("Send each dictation to a chat model you run, such as s1-mini in llama-server or Ollama, with your own prompt. If it fails or runs late, Hex pastes what you said.", "Envoie chaque dictée à un modèle de chat que vous exécutez, comme s1-mini dans llama-server ou Ollama, avec votre propre prompt. En cas d'échec ou de retard, Hex colle ce que vous avez dit."),
-    ("Set up…", "Configurer…"),
-    ("Preset", "Préréglage"),
+    ("Post-processing", "Post-traitement"),
+    ("Backend", "Moteur"),
+    ("Built-in", "Intégré"),
+    ("Custom", "Personnalisé"),
+    ("Hex's own cleanup on this Mac", "Le nettoyage propre à Hex sur ce Mac"),
+    ("Your OpenAI-compatible endpoint, such as Ollama or llama-server", "Votre point de terminaison compatible OpenAI, comme Ollama ou llama-server"),
+    ("Fill in from", "Remplir depuis"),
     ("Endpoint", "Point de terminaison"),
     ("Enter an http or https URL", "Saisissez une URL http ou https"),
     ("OpenAI-compatible base URL", "URL de base compatible OpenAI"),
@@ -70,10 +66,13 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const PORTUGUESE: &[(&str, &str)] = &[
-    ("Post-process with your own model", "Pós-processar com seu próprio modelo"),
-    ("Send each dictation to a chat model you run, such as s1-mini in llama-server or Ollama, with your own prompt. If it fails or runs late, Hex pastes what you said.", "Envia cada ditado a um modelo de chat que você executa, como o s1-mini no llama-server ou Ollama, com seu próprio prompt. Se falhar ou demorar, o Hex cola o que você disse."),
-    ("Set up…", "Configurar…"),
-    ("Preset", "Predefinição"),
+    ("Post-processing", "Pós-processamento"),
+    ("Backend", "Motor"),
+    ("Built-in", "Integrado"),
+    ("Custom", "Personalizado"),
+    ("Hex's own cleanup on this Mac", "A limpeza do próprio Hex neste Mac"),
+    ("Your OpenAI-compatible endpoint, such as Ollama or llama-server", "Seu endpoint compatível com OpenAI, como Ollama ou llama-server"),
+    ("Fill in from", "Preencher com"),
     ("Endpoint", "Endpoint"),
     ("Enter an http or https URL", "Digite uma URL http ou https"),
     ("OpenAI-compatible base URL", "URL base compatível com OpenAI"),
@@ -97,10 +96,13 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
-    ("Post-process with your own model", "Обрабатывать своей моделью"),
-    ("Send each dictation to a chat model you run, such as s1-mini in llama-server or Ollama, with your own prompt. If it fails or runs late, Hex pastes what you said.", "Отправляет каждую диктовку в вашу чат-модель, например s1-mini в llama-server или Ollama, с вашим промптом. Если она не ответит вовремя, Hex вставит сказанное."),
-    ("Set up…", "Настроить…"),
-    ("Preset", "Шаблон"),
+    ("Post-processing", "Постобработка"),
+    ("Backend", "Движок"),
+    ("Built-in", "Встроенный"),
+    ("Custom", "Свой"),
+    ("Hex's own cleanup on this Mac", "Собственная очистка Hex на этом Mac"),
+    ("Your OpenAI-compatible endpoint, such as Ollama or llama-server", "Ваша OpenAI-совместимая конечная точка, например Ollama или llama-server"),
+    ("Fill in from", "Заполнить из"),
     ("Endpoint", "Конечная точка"),
     ("Enter an http or https URL", "Введите URL http или https"),
     ("OpenAI-compatible base URL", "Базовый URL, совместимый с OpenAI"),
@@ -125,10 +127,13 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
 /// Hungarian, for the strings above.
 #[rustfmt::skip]
 pub(super) const HUNGARIAN: &[(&str, &str)] = &[
-    ("Post-process with your own model", "Utófeldolgozás saját modellel"),
-    ("Send each dictation to a chat model you run, such as s1-mini in llama-server or Ollama, with your own prompt. If it fails or runs late, Hex pastes what you said.", "Minden diktálást elküld egy saját futtatott csevegőmodellnek, például az s1-mininek a llama-serverben vagy az Ollamában, saját prompttal. Ha hibázik vagy késik, a Hex azt illeszti be, amit mondott."),
-    ("Set up…", "Beállítás…"),
-    ("Preset", "Előbeállítás"),
+    ("Post-processing", "Utófeldolgozás"),
+    ("Backend", "Háttérrendszer"),
+    ("Built-in", "Beépített"),
+    ("Custom", "Egyéni"),
+    ("Hex's own cleanup on this Mac", "A Hex saját tisztítása ezen a Macen"),
+    ("Your OpenAI-compatible endpoint, such as Ollama or llama-server", "Saját OpenAI-kompatibilis végpont, például Ollama vagy llama-server"),
+    ("Fill in from", "Kitöltés innen"),
     ("Endpoint", "Végpont"),
     ("Enter an http or https URL", "Adjon meg egy http vagy https URL-t"),
     ("OpenAI-compatible base URL", "OpenAI-kompatibilis alap-URL"),
@@ -152,10 +157,13 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const TURKISH: &[(&str, &str)] = &[
-    ("Post-process with your own model", "Kendi modelinizle son işleme"),
-    ("Send each dictation to a chat model you run, such as s1-mini in llama-server or Ollama, with your own prompt. If it fails or runs late, Hex pastes what you said.", "Her dikteyi, llama-server veya Ollama'daki s1-mini gibi çalıştırdığınız bir sohbet modeline kendi isteminizle gönderin. Başarısız olur ya da gecikirse Hex söylediğinizi yapıştırır."),
-    ("Set up…", "Ayarla…"),
-    ("Preset", "Hazır ayar"),
+    ("Post-processing", "Son işleme"),
+    ("Backend", "Arka uç"),
+    ("Built-in", "Yerleşik"),
+    ("Custom", "Özel"),
+    ("Hex's own cleanup on this Mac", "Hex'in bu Mac'teki kendi temizliği"),
+    ("Your OpenAI-compatible endpoint, such as Ollama or llama-server", "Ollama veya llama-server gibi OpenAI uyumlu uç noktanız"),
+    ("Fill in from", "Şuradan doldur"),
     ("Endpoint", "Uç nokta"),
     ("Enter an http or https URL", "Bir http veya https URL'si girin"),
     ("OpenAI-compatible base URL", "OpenAI uyumlu temel URL"),

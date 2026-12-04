@@ -752,7 +752,6 @@ mod tests {
         include_str!("../rune_ui/drop_transcribe.rs"),
         include_str!("../rune_ui/explainer.rs"),
         include_str!("../rune_ui/post_process.rs"),
-        include_str!("../rune_ui/labs/post_process.rs"),
         include_str!("../rune_ui/fun.rs"),
         include_str!("../rune_ui/general.rs"),
         include_str!("../rune_ui/general/chinese.rs"),
