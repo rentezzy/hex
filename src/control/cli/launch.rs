@@ -29,8 +29,9 @@ const START_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 #[cfg(not(target_os = "macos"))]
 const STILL_STARTING: &str = "Started Hex; it isn't answering yet (it may be loading its model)";
 
-/// `hex start` on macOS: `open`s the Hex.app this `hex` belongs to, then
-/// waits until it answers.
+/// `hex start` on macOS: `open -g`s the Hex.app this `hex` belongs to, so
+/// it starts in the background without taking focus, then waits until it
+/// answers.
 #[cfg(target_os = "macos")]
 pub(super) fn start(output: Output) -> u8 {
     use std::time::{Duration, Instant};
@@ -273,7 +274,8 @@ fn open_arguments(
     test_build: bool,
     vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
 ) -> Vec<std::ffi::OsString> {
-    let mut arguments = crate::desktop::onboarding::open_env_arguments(vars);
+    let mut arguments = vec!["-g".into()];
+    arguments.extend(crate::desktop::onboarding::open_env_arguments(vars));
     match bundle {
         Some(bundle) => arguments.push(bundle.into()),
         None => arguments.extend([
@@ -329,15 +331,15 @@ mod tests {
         let bundle = std::path::Path::new("/Applications/Hex.app");
         assert_eq!(
             strings(open_arguments(Some(bundle), false, vars())),
-            [&env[..], &["/Applications/Hex.app"]].concat()
+            [&["-g"], &env[..], &["/Applications/Hex.app"]].concat()
         );
         assert_eq!(
             strings(open_arguments(None, false, vars())),
-            [&env[..], &["-b", "anomaly.hex"]].concat()
+            [&["-g"], &env[..], &["-b", "anomaly.hex"]].concat()
         );
         assert_eq!(
             strings(open_arguments(None, true, [])),
-            ["-b", "anomaly.hex.test"]
+            ["-g", "-b", "anomaly.hex.test"]
         );
     }
 }

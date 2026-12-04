@@ -4,7 +4,7 @@
 ## Workflow
 
 - This is a personal, macOS-only fork of `anomalyco/hex`. `dev` is the only branch; commit directly on it and push to `origin`. There is no CI, release channel, or outside contribution flow.
-- `./ship` builds `Hex.app`, signs it with the owner's Apple Development certificate (`scripts/macos-signing.sh`), and replaces `/Applications/Hex.app`. Every build is a local build (`HEX_LOCAL_BUILD=1`), so the updater is off; `app/{update,driver}-requirement.txt` pin the fork's signing team.
+- `./ship` builds `Hex.app`, signs it with the owner's Apple Development certificate (`scripts/macos-signing.sh`), and replaces `/Applications/Hex.app`, relaunching it with `open -g` so a build never steals focus. Launch Hex the same way (`open -g`, `hex start`) and never with a bare `open`. Every build is a local build (`HEX_LOCAL_BUILD=1`), so the updater is off; `app/{update,driver}-requirement.txt` pin the fork's signing team.
 - Any change to what the window draws must update goldens in the same commit (see [`docs/design-system.md`](docs/design-system.md) §Verification).
 - Bump Hex's Rune pin (`rune`, `rune-kit`, `rune-theme-opencode`, `rune-motion` in `Cargo.toml` and `Cargo.lock`) only in a dedicated commit or when a task needs a Rune fix: adapt to Rune's `CHANGELOG.md`, keep `windows` at `0.62.2` for `gpu-allocator` in `Cargo.lock`, and run `scripts/check rune_ui`. Report Rune bugs upstream rather than working around them. Never run `cargo publish`.
 

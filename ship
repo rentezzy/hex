@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds Hex.app, signs it with the owner's Apple Development certificate,
-# replaces /Applications/Hex.app and relaunches it. No setup or variables.
+# replaces /Applications/Hex.app and relaunches it in the background without
+# taking focus. No setup or variables.
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 # mise.toml pins cmake and cargo-nextest; its shims resolve them even when

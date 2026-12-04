@@ -58,5 +58,7 @@ rm -rf "$staged_bundle"
 stop_bundle "$installed_bundle"
 rm -rf "$installed_bundle"
 mv "$staged_bundle" "$installed_bundle"
-/usr/bin/open "$installed_bundle"
+# -g launches Hex in the background so a rebuild never takes focus from
+# whatever the owner is typing into.
+/usr/bin/open -g "$installed_bundle"
 echo "$installed_bundle"
