@@ -12,8 +12,11 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use strings::TRANSLATIONS;
 
 mod agents;
+mod airpods_direct;
+mod bluetooth_warm;
 mod calls;
 mod chinese_output;
+mod classic_indicator;
 mod cleanup;
 mod clipboard_phrase;
 mod clock;
@@ -26,10 +29,12 @@ mod hud_height;
 mod hungarian;
 mod labs;
 mod last_session;
+mod meet_app;
 mod meeting_audio_source;
 mod meeting_menu_bar_timer;
 mod meeting_mute;
 mod meeting_radar;
+mod meeting_shortcut;
 mod meetings;
 mod menu;
 mod middle_mouse;
@@ -49,6 +54,7 @@ mod text_language;
 mod traditional_chinese;
 mod transcript_edits;
 mod turkish;
+mod unified_capture;
 mod voice_isolation;
 mod voice_remote;
 
@@ -426,6 +432,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(dictation_menu::TRANSLATIONS)
         .chain(meeting_mute::TRANSLATIONS)
         .chain(meeting_radar::TRANSLATIONS)
+        .chain(meeting_shortcut::TRANSLATIONS)
         .chain(confirm_cancel::TRANSLATIONS)
         .chain(middle_mouse::TRANSLATIONS)
         .chain(shortcut_paste::TRANSLATIONS)
@@ -440,8 +447,13 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(menu::TRANSLATIONS)
         .chain(history::TRANSLATIONS)
         .chain(screenshots::TRANSLATIONS)
+        .chain(unified_capture::TRANSLATIONS)
         .chain(routing::TRANSLATIONS)
         .chain(chinese_output::TRANSLATIONS)
+        .chain(classic_indicator::TRANSLATIONS)
+        .chain(meet_app::TRANSLATIONS)
+        .chain(bluetooth_warm::TRANSLATIONS)
+        .chain(airpods_direct::TRANSLATIONS)
         .chain(voice_remote::TRANSLATIONS)
 }
 
@@ -795,6 +807,8 @@ mod tests {
         #[cfg(hex_capture)]
         include_str!("../rune_ui/screenshot_thumbnail/card.rs"),
         #[cfg(hex_capture)]
+        include_str!("../rune_ui/screenshot_thumbnail/trash_zone.rs"),
+        #[cfg(hex_capture)]
         include_str!("../rune_ui/captures.rs"),
         #[cfg(hex_capture)]
         include_str!("../rune_ui/screenshot_thumbnail/editor.rs"),
@@ -803,6 +817,10 @@ mod tests {
         #[cfg(hex_capture)]
         include_str!("../rune_ui/screenshot_thumbnail/editor/view.rs"),
         include_str!("../screenshots.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../screenshots/toolbar.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../screenshots/unified.rs"),
         include_str!("../rune_ui/picker.rs"),
         include_str!("../rune_ui/picker/compare.rs"),
         include_str!("../rune_ui/picker/facts.rs"),
@@ -832,6 +850,12 @@ mod tests {
         include_str!("../rune_ui/capture_capsule/undo_ring.rs"),
         #[cfg(hex_capture)]
         include_str!("../rune_ui/capture_capsule/view.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/picker.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/picker/unified.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/toolbar.rs"),
         include_str!("../rune_ui/settings.rs"),
         include_str!("../rune_ui/shortcut_mode.rs"),
         include_str!("../rune_ui/sound_sets.rs"),

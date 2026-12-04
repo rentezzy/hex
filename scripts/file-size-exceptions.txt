@@ -9,5 +9,4 @@ crates/router/src/routing/jev.rs 2211
 crates/router/src/routing/router.rs 2345
 src/capture_host.rs 2271
 src/meeting/query.rs 2365
-src/meeting/transcript.rs 1795
 src/rune_ui/onboarding_kit/game.rs 2080

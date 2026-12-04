@@ -46,6 +46,8 @@ mod evidence;
 mod fbank;
 mod floor;
 mod handoff;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod meet;
 mod model;
 mod names;
 mod naming;
@@ -58,12 +60,12 @@ mod resolve;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod slack;
 mod voiceprints;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod watch;
 
 pub(super) use naming::{LiveNames, LiveTable, name_transcript_timed};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) use watch::SpeakerReader;
+pub(super) use watch::floor_transitions;
 
 /// The longest name the table keeps, in characters.
 const NAME_CHARS: usize = 64;
