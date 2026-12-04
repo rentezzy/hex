@@ -17,6 +17,9 @@ const MASK_INSET: f32 = 4.0;
 /// Rings per corner-to-corner run, and how fast they travel out, per s.
 const RINGS: f32 = 3.0;
 const RING_SPEED: f32 = 1.1;
+/// One ring's travel, s: the clock wraps on it, so a long recording keeps
+/// its phase exact in `f32`.
+pub(super) const PERIOD: f64 = 1.0 / RING_SPEED as f64;
 /// The brightness a full dot reaches, before its dither.
 const GAIN: f32 = 1.35;
 
@@ -64,19 +67,19 @@ pub(super) fn shade(u: f32, v: f32, aspect: f32, t: f32, level: f32) -> (f32, f3
 /// Rewrites `frame` to cover a pill `w` × `h` points with the bloom at `t`
 /// seconds, lit by the frame's own voice level.
 pub(super) fn fill(frame: &mut DotFrame, w: f32, h: f32, t: f32) {
-    let pitch = frame.tuning.spacing.max(1.0);
+    let spacing = frame.tuning.spacing.max(1.0);
     // A pill caught mid-entry can be almost nothing; the field keeps a
     // couple of dots' room so its shape never divides by zero.
-    let (w, h) = (
-        w.max(4.0 * pitch + 2.0 * MASK_INSET),
-        h.max(4.0 * pitch + 2.0 * MASK_INSET),
-    );
+    let floor = 4.0 * spacing + 2.0 * MASK_INSET;
+    let (w, h) = (w.max(floor), h.max(floor));
     let (field_w, field_h) = (w - 2.0 * INSET_X, h - 2.0 * INSET_Y);
-    let mut columns = (field_w / pitch).floor().max(2.0) as usize;
-    let rows = (field_h / pitch).floor().max(2.0) as usize;
-    while columns * rows > MAX_DOTS {
-        columns -= 1;
-    }
+    // A wide pill (the source chips, a long Keep / Discard) spreads its dots
+    // rather than cropping the field, so the bloom still starts in its
+    // corner.
+    let pitch = spacing.max((field_w * field_h / MAX_DOTS as f32).sqrt());
+    let rows = ((field_h / pitch).floor() as usize).clamp(2, MAX_DOTS / 2);
+    let columns = ((field_w / pitch).floor() as usize).clamp(2, MAX_DOTS / rows);
+    frame.tuning.spacing = pitch;
     frame.columns = columns;
     frame.rows = rows;
     frame.tuning.columns = columns as f32;
@@ -91,7 +94,7 @@ pub(super) fn fill(frame: &mut DotFrame, w: f32, h: f32, t: f32) {
     frame.pose.grid = -1.0;
     let level = frame.pose.level;
     let (half_w, half_h) = (w * 0.5 - MASK_INSET, h * 0.5 - MASK_INSET);
-    let radius = half_h;
+    let radius = half_h.min(half_w);
     let aspect = half_w / half_h;
     frame.dots.clear();
     frame.dots.reserve(columns * rows);
@@ -134,6 +137,21 @@ mod tests {
             .fold(0.0_f32, f32::max);
         assert!(on_curve(0.1, 0.0) > 4.0 * off_curve);
         assert!(on_curve(0.9, 1.0) > 1.5 * on_curve(0.9, 0.0));
+    }
+
+    /// A pill as wide as the source chips keeps the whole field within the
+    /// dots the shader holds, at a wider pitch.
+    #[test]
+    fn a_wide_pill_spreads_its_dots_instead_of_cropping() {
+        let mut frame = super::super::scope::heard(vec![0.1; 30], 120.0)
+            .take()
+            .expect("a field that heard a voice has a frame");
+        let spacing = frame.tuning.spacing;
+        fill(&mut frame, 380.0, 40.0, 1.0);
+        assert!(frame.columns * frame.rows <= MAX_DOTS);
+        assert!(frame.tuning.spacing > spacing);
+        let span = (frame.columns - 1) as f32 * frame.tuning.spacing;
+        assert!(span > 380.0 - 2.0 * INSET_X - 2.0 * frame.tuning.spacing);
     }
 
     /// A pill caught at almost no size still fills a small, finite field.

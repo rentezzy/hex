@@ -8,9 +8,10 @@
 //! piece rests and which spring moves it; the view below only draws that,
 //! and Rune's springs animate between commits. The red dot, the spinner,
 //! the shimmer on "Processing…", and the edge glow animate through `Live`
-//! values a meter thread publishes, and the timer through a `LiveText`,
-//! without re-running the view. A recording that hears a microphone shows
-//! the dictation HUD's Dot scope after its timer ([`scope`]). It rests under
+//! values a meter thread publishes, without re-running the view. A
+//! recording that hears a microphone draws as the dictation HUD's dark
+//! plate, the HUD's dots blooming out of its corner behind the controls
+//! ([`scope`], [`bloom`]). It rests under
 //! the menu bar, or over the Dock where the dictation HUD does ([`edge`]).
 //!
 //! Ported from Scrawl's Rune capsule (`scrawl-pill-lab`, `rune_pill`); its
@@ -320,7 +321,9 @@ impl Animated {
     /// re-run to bind its new tweens, or it keeps drawing the old ones.
     fn sync(&mut self, surface: &Surface, now: f64) -> bool {
         let activity = match surface.pres {
-            Pres::Recording { .. } => 1,
+            // The red dot breathes only while it shows: a metered recording's
+            // bloom draws itself.
+            Pres::Recording { chips, .. } if !surface.metered || chips => 1,
             Pres::Processing => 2,
             _ => 0,
         };
@@ -412,6 +415,9 @@ pub(crate) struct CapsuleState {
     now: f64,
     /// Reduce Motion, as the view last saw it.
     reduced: Cell<bool>,
+    /// The capsule wears the dictation HUD's dark plate: from the moment it
+    /// records until it leaves, its finished line and exit fade included.
+    plate: Cell<bool>,
     act: Option<Act>,
     overlay: Option<OverlayHandle<CapsuleState>>,
     /// Overlay visibility and pointer-follow state.
@@ -462,6 +468,7 @@ impl CapsuleState {
             inbox: Vec::new(),
             now: 0.0,
             reduced: Cell::new(false),
+            plate: Cell::new(false),
             act: None,
             overlay: None,
             presence: Presence::Down,

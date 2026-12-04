@@ -17,9 +17,16 @@ pub(super) fn tone(cue: Cue) -> crate::feedback::Tone {
 pub(super) fn view(s: &CapsuleState, cx: &mut Cx<CapsuleState>) -> El {
     s.reduced.set(cx.is_reduced_motion());
     let system = glass::paint(cx.system_dark(), cx.env().scale);
-    // Recording and processing, the capsule is the dictation HUD's dark
-    // plate on any desktop, its corner bloom behind bright controls.
-    let plate = matches!(s.surface.pres, Pres::Recording { .. } | Pres::Processing);
+    // From recording until it leaves, the capsule is the dictation HUD's
+    // dark plate on any desktop, its corner bloom behind bright controls; it
+    // keeps it through the finished line and the exit fade, so a light
+    // desktop never sees it flash white on the way out.
+    let plate = match s.surface.pres {
+        Pres::Recording { .. } | Pres::Processing => true,
+        Pres::Done(_) | Pres::Hidden => s.plate.get(),
+        Pres::Selecting { .. } => false,
+    };
+    s.plate.set(plate);
     let p = if plate {
         glass::paint(true, cx.env().scale)
     } else {

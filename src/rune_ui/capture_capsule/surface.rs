@@ -575,7 +575,7 @@ pub(crate) fn layout(pres: &Pres, clock: &str) -> ([f32; 4], Vec<Item>) {
     layout_at(pres, clock, false, false)
 }
 
-/// A `metered` recording shows its microphone's field after the timer; with
+/// A `metered` recording's corner bloom replaces its red dot; with
 /// `badge` an Annotate recording's pen is the pill that names its mode
 /// ([`super::badge`]).
 pub(crate) fn layout_at(
@@ -771,7 +771,8 @@ impl Shown {
 pub(crate) struct Surface {
     pub(crate) pres: Pres,
     pub(crate) clock: String,
-    /// A recording shows its microphone's field after the timer.
+    /// A recording hears its microphone: its corner bloom shows instead of
+    /// the red dot.
     pub(crate) metered: bool,
     /// It rests on the display's bottom edge, over the Dock, as the
     /// dictation HUD does: the view draws the pill at the panel's bottom

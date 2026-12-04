@@ -166,7 +166,8 @@ pub(super) fn render_frame(backdrop: &mut Backdrop, f: &mut Frame<'_, CapsuleSta
             .since
             .get_or_insert_with(Instant::now)
             .elapsed()
-            .as_secs_f32()
+            .as_secs_f64()
+            .rem_euclid(super::bloom::PERIOD) as f32
     };
     let mut drew = false;
     let clear = f.rt.clear_color();
