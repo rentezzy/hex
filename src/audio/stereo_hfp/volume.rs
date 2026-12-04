@@ -7,9 +7,11 @@
 //! re-asserted for a moment, as long as only bluetoothd moved it: a change
 //! outside the first [`SPIKE_WINDOW`] that is neither near silent nor a level
 //! bluetoothd already pushed is the user's, and stops the re-asserting. A
-//! level the user set in call audio carries over to A2DP on release.
+//! level the user set in call audio carries over to A2DP on release, even
+//! silence. While Hex's own Mute or Lower audio holds the output, the guard
+//! neither writes nor reads that level as the user's.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use objc2_core_audio::AudioObjectID;
@@ -30,7 +32,8 @@ const RELEASE_TICKS: [Duration; 4] = [
 ];
 /// Any change this soon after the first look at the new profile is bluetoothd.
 const SPIKE_WINDOW: Duration = Duration::from_millis(400);
-/// Levels at or below this are bluetoothd's stale cache, never the user's.
+/// Levels at or below this while entering call audio are bluetoothd's
+/// stale cache, never the user's.
 const STALE_CEILING: f32 = 0.06;
 /// A level quieter than this is left over from a switch and never saved.
 const MINIMUM_RESTORABLE: f32 = 0.02;
@@ -41,6 +44,8 @@ const USER_CHANGE: f32 = 0.025;
 /// The headset's output volume, behind a seam so the guard can be tested
 /// without hardware.
 pub(super) trait Volumes {
+    /// Whether Hex's own Mute or Lower audio holds the output's level.
+    fn held_by_hex(&self) -> bool;
     fn elements(&self, output: AudioObjectID) -> Vec<u32>;
     fn get(&self, output: AudioObjectID, element: u32) -> Option<f32>;
     fn set(&self, output: AudioObjectID, element: u32, volume: f32);
@@ -111,9 +116,9 @@ struct Restore {
 #[derive(Default)]
 pub(super) struct Guard {
     /// The last audible A2DP level, by headset.
-    saved: Option<(AudioObjectID, Levels)>,
-    /// The Stereo HFP level once an entry settled.
-    settled: Option<Levels>,
+    saved: HashMap<AudioObjectID, Levels>,
+    /// The Stereo HFP level once an entry settled, by headset.
+    settled: HashMap<AudioObjectID, Levels>,
     restore: Option<Restore>,
 }
 
@@ -121,15 +126,15 @@ impl Guard {
     /// Before `btfo = 1`: saves the A2DP level, unless it is a near-silent
     /// leftover.
     pub(super) fn before_entry(&mut self, volumes: &impl Volumes, output: AudioObjectID) {
-        self.restore = None;
-        self.settled = None;
-        if volumes.profile(output) != Some(super::hardware::A2DP) {
+        self.restore.take_if(|restore| restore.output == output);
+        self.settled.remove(&output);
+        if volumes.held_by_hex() || volumes.profile(output) != Some(super::hardware::A2DP) {
             return;
         }
         if let Some(levels) = Levels::read(volumes, output)
             && levels.loudest() >= MINIMUM_RESTORABLE
         {
-            self.saved = Some((output, levels));
+            self.saved.insert(output, levels);
         }
     }
 
@@ -148,24 +153,37 @@ impl Guard {
     }
 
     /// Before `btfo = 0`: the level A2DP should come back at, which is the
-    /// user's call-audio level when they changed it, else the saved one.
+    /// user's call-audio level when they changed it, else the saved one. The
+    /// settled level stays until the release lands, so a retried release
+    /// still sees a change the user made in between.
     pub(super) fn before_release(
         &mut self,
         volumes: &impl Volumes,
         output: AudioObjectID,
     ) -> Option<Levels> {
-        let entering = self.restore.take().is_some_and(|restore| restore.entry);
+        let entering = self
+            .restore
+            .take_if(|restore| restore.output == output)
+            .is_some_and(|restore| restore.entry);
         let saved = self.saved_for(output);
-        let settled = self.settled.take();
-        if entering || volumes.profile(output) != Some(super::hardware::SCO) {
+        if entering
+            || volumes.held_by_hex()
+            || volumes.profile(output) != Some(super::hardware::SCO)
+        {
             return saved;
         }
-        let current = Levels::read(volumes, output)?;
-        let Some(settled) = settled else {
+        let Some(current) = Levels::read(volumes, output) else {
             return saved;
         };
-        if current.moved_from(&settled, USER_CHANGE) && current.loudest() >= MINIMUM_RESTORABLE {
-            self.saved = Some((output, current.clone()));
+        let Some(settled) = self.settled.get(&output) else {
+            return saved;
+        };
+        if current.moved_from(settled, USER_CHANGE) {
+            // A level the user turned down to silence still carries over,
+            // but is never saved for the next entry.
+            if current.loudest() >= MINIMUM_RESTORABLE {
+                self.saved.insert(output, current.clone());
+            }
             return Some(current);
         }
         saved
@@ -179,6 +197,7 @@ impl Guard {
         target: Option<Levels>,
         now: Instant,
     ) {
+        self.settled.remove(&output);
         let Some(target) = target else {
             return;
         };
@@ -216,12 +235,18 @@ impl Guard {
                 // A level the user set during the switch differs from the
                 // one Hex restored, so it carries over to A2DP on release.
                 if let Some(restore) = restore.filter(|restore| restore.entry) {
-                    self.settled = if user_took_over {
+                    let settled = if user_took_over {
                         Some(restore.target)
-                    } else if volumes.profile(restore.output) == Some(super::hardware::SCO) {
+                    } else if !volumes.held_by_hex()
+                        && volumes.profile(restore.output) == Some(super::hardware::SCO)
+                    {
                         Levels::read(volumes, restore.output)
                     } else {
                         None
+                    };
+                    match settled {
+                        Some(levels) => self.settled.insert(restore.output, levels),
+                        None => self.settled.remove(&restore.output),
                     };
                 }
                 return;
@@ -231,21 +256,12 @@ impl Guard {
 
     /// The headset went away: forget its state.
     pub(super) fn forget(&mut self, output: AudioObjectID) {
-        if self
-            .restore
-            .as_ref()
-            .is_some_and(|restore| restore.output == output)
-        {
-            self.restore = None;
-        }
-        self.settled = None;
+        self.restore.take_if(|restore| restore.output == output);
+        self.settled.remove(&output);
     }
 
     fn saved_for(&self, output: AudioObjectID) -> Option<Levels> {
-        self.saved
-            .as_ref()
-            .filter(|(saved, _)| *saved == output)
-            .map(|(_, levels)| levels.clone())
+        self.saved.get(&output).cloned()
     }
 
     fn begin(
@@ -272,7 +288,7 @@ impl Guard {
 
 /// One re-assert. Returns false once the user has taken over the volume.
 fn reassert(restore: &mut Restore, volumes: &impl Volumes, now: Instant) -> bool {
-    if volumes.profile(restore.output) != Some(restore.profile) {
+    if volumes.held_by_hex() || volumes.profile(restore.output) != Some(restore.profile) {
         return true;
     }
     let Some(current) = Levels::read(volumes, restore.output) else {
@@ -296,8 +312,10 @@ fn reassert(restore: &mut Restore, volumes: &impl Volumes, now: Instant) -> bool
         return true;
     }
     let in_window = now.saturating_duration_since(first_seen) <= SPIKE_WINDOW;
+    // Only entering call audio brings up bluetoothd's near-silent cache.
+    // Leaving it does not, so silence then is the user muting.
     let bluetoothd = off.iter().all(|&level| {
-        level <= STALE_CEILING
+        (restore.entry && level <= STALE_CEILING)
             || restore
                 .stale
                 .iter()
@@ -329,6 +347,7 @@ mod tests {
         levels: RefCell<HashMap<u32, f32>>,
         profile: RefCell<u32>,
         writes: RefCell<usize>,
+        held: RefCell<bool>,
     }
 
     impl Fake {
@@ -351,6 +370,9 @@ mod tests {
     }
 
     impl Volumes for Fake {
+        fn held_by_hex(&self) -> bool {
+            *self.held.borrow()
+        }
         fn elements(&self, _: AudioObjectID) -> Vec<u32> {
             vec![1, 2]
         }
@@ -385,7 +407,10 @@ mod tests {
         guard.tick(&fake, now + Duration::from_millis(250));
         assert_eq!(fake.level(), (0.5, 0.4));
         run_ticks(&mut guard, &fake, now);
-        assert_eq!(guard.settled, Some(Levels(vec![(1, 0.5), (2, 0.4)])));
+        assert_eq!(
+            guard.settled.get(&HEADSET),
+            Some(&Levels(vec![(1, 0.5), (2, 0.4)]))
+        );
     }
 
     #[test]
@@ -456,5 +481,75 @@ mod tests {
         let writes = *fake.writes.borrow();
         guard.after_entry(&fake, HEADSET, Instant::now());
         assert_eq!(*fake.writes.borrow(), writes);
+    }
+
+    #[test]
+    fn hex_muting_or_ducking_the_output_is_neither_fought_nor_carried_to_a2dp() {
+        let fake = Fake::new(A2DP, 0.8, 0.8);
+        let mut guard = Guard::default();
+        guard.before_entry(&fake, HEADSET);
+        fake.push(SCO, 0.8, 0.8);
+        let now = Instant::now();
+        guard.after_entry(&fake, HEADSET, now);
+        *fake.held.borrow_mut() = true;
+        fake.push(SCO, 0.0, 0.0);
+        run_ticks(&mut guard, &fake, now);
+        assert_eq!(fake.level(), (0.0, 0.0));
+
+        fake.push(SCO, 0.16, 0.16);
+        let target = guard.before_release(&fake, HEADSET);
+        assert_eq!(target, Some(Levels(vec![(1, 0.8), (2, 0.8)])));
+    }
+
+    #[test]
+    fn muting_by_hand_in_call_audio_carries_silence_to_a2dp() {
+        let fake = Fake::new(A2DP, 0.5, 0.5);
+        let mut guard = Guard::default();
+        guard.before_entry(&fake, HEADSET);
+        fake.push(SCO, 0.5, 0.5);
+        let now = Instant::now();
+        guard.after_entry(&fake, HEADSET, now);
+        run_ticks(&mut guard, &fake, now);
+
+        fake.push(SCO, 0.0, 0.0);
+        let target = guard.before_release(&fake, HEADSET);
+        assert_eq!(target, Some(Levels(vec![(1, 0.0), (2, 0.0)])));
+        assert_eq!(
+            guard.saved_for(HEADSET),
+            Some(Levels(vec![(1, 0.5), (2, 0.5)]))
+        );
+    }
+
+    #[test]
+    fn muting_by_hand_just_after_release_is_left_alone() {
+        let fake = Fake::new(A2DP, 0.6, 0.6);
+        let mut guard = Guard::default();
+        let now = Instant::now();
+        guard.after_release(&fake, HEADSET, Some(Levels(vec![(1, 0.6), (2, 0.6)])), now);
+        fake.push(A2DP, 0.0, 0.0);
+        guard.tick(&fake, now + Duration::from_millis(450));
+        assert_eq!(fake.level(), (0.0, 0.0));
+        assert!(guard.next_tick().is_none());
+    }
+
+    #[test]
+    fn a_retried_release_still_sees_the_users_call_audio_level() {
+        let fake = Fake::new(A2DP, 0.5, 0.5);
+        let mut guard = Guard::default();
+        guard.before_entry(&fake, HEADSET);
+        fake.push(SCO, 0.5, 0.5);
+        let now = Instant::now();
+        guard.after_entry(&fake, HEADSET, now);
+        run_ticks(&mut guard, &fake, now);
+
+        assert_eq!(
+            guard.before_release(&fake, HEADSET),
+            Some(Levels(vec![(1, 0.5), (2, 0.5)]))
+        );
+        fake.push(SCO, 0.3, 0.3);
+        assert_eq!(
+            guard.before_release(&fake, HEADSET),
+            Some(Levels(vec![(1, 0.3), (2, 0.3)]))
+        );
     }
 }

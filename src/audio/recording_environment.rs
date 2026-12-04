@@ -413,15 +413,21 @@ impl AudioBehaviorGuard {
             return Self::None;
         }
         match behavior {
-            RecordingAudioBehavior::Mute => match mute_output() {
-                Some((device, previous)) => {
-                    tracing::info!(previous, "muted system output while recording");
-                    // The write landed; this is when the output went silent.
-                    send_report(report, CaptureInstant::now());
-                    Self::Muted { device, previous }
+            RecordingAudioBehavior::Mute => {
+                OUTPUT_LEVEL_HOLDS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                match mute_output() {
+                    Some((device, previous)) => {
+                        tracing::info!(previous, "muted system output while recording");
+                        // The write landed; this is when the output went silent.
+                        send_report(report, CaptureInstant::now());
+                        Self::Muted { device, previous }
+                    }
+                    None => {
+                        OUTPUT_LEVEL_HOLDS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                        Self::None
+                    }
                 }
-                None => Self::None,
-            },
+            }
             RecordingAudioBehavior::PauseMedia => {
                 let (players, players_at) = pause_media();
                 if !players.is_empty() {
@@ -450,18 +456,37 @@ impl AudioBehaviorGuard {
                 paused_guard(players, browser.map(|(paused, _)| paused))
             }
             RecordingAudioBehavior::Duck => {
+                OUTPUT_LEVEL_HOLDS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                 match ducking::start(app_settings::recording_duck_volume(), report) {
                     Some(guard) => Self::Ducked { guard },
-                    None => Self::None,
+                    None => {
+                        OUTPUT_LEVEL_HOLDS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                        Self::None
+                    }
                 }
             }
             RecordingAudioBehavior::DoNothing => Self::None,
         }
     }
+
+    fn holds_output_level(&self) -> bool {
+        matches!(self, Self::Muted { .. } | Self::Ducked { .. })
+    }
+}
+
+/// Recordings whose Mute or Lower audio holds the output's level, until it
+/// is restored.
+static OUTPUT_LEVEL_HOLDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Whether Hex's own Mute or Lower audio holds the output's level, so Labs ›
+/// High-quality AirPods audio neither fights it nor keeps it.
+pub(crate) fn output_level_held() -> bool {
+    OUTPUT_LEVEL_HOLDS.load(std::sync::atomic::Ordering::Acquire) > 0
 }
 
 impl Drop for AudioBehaviorGuard {
     fn drop(&mut self) {
+        let held = self.holds_output_level();
         match self {
             Self::Muted { device, previous } => {
                 if output_volume(*device).is_some_and(|volume| volume <= SILENT_VOLUME)
@@ -481,6 +506,9 @@ impl Drop for AudioBehaviorGuard {
                 resume_media(players);
             }
             Self::None => {}
+        }
+        if held {
+            OUTPUT_LEVEL_HOLDS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
         }
     }
 }

@@ -20,8 +20,9 @@ mod hardware;
 mod volume;
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use objc2_core_audio::AudioObjectID;
@@ -40,6 +41,13 @@ const A2DP_WAIT: Duration = Duration::from_millis(1000);
 const POLL: Duration = Duration::from_millis(20);
 /// How often a release the plugin ignored is tried again.
 const RETRY: Duration = Duration::from_secs(2);
+/// How many times a release the plugin refuses, or that leaves the headset
+/// in call audio, is tried before Hex leaves the headset as it is. A
+/// release waiting on another app's microphone is not counted.
+const RELEASE_ATTEMPTS: u32 = 5;
+/// How long a Bluetooth open with the lab off waits for a headset the lab
+/// still had in Stereo HFP to switch back first.
+const LAB_OFF_SETTLE: Duration = Duration::from_millis(1500);
 /// How long an open waits for its engage before opening anyway.
 const ENGAGE_TIMEOUT: Duration = SCO_WAIT
     .saturating_add(OUTPUT_IDLE_WAIT)
@@ -51,12 +59,10 @@ enum Request {
     Engage {
         output: AudioObjectID,
         input: AudioObjectID,
-        reply: SyncSender<bool>,
+        cancelled: Arc<AtomicBool>,
+        reply: SyncSender<Option<Engagement>>,
     },
-    Release {
-        output: AudioObjectID,
-        input: AudioObjectID,
-    },
+    Release(AudioObjectID),
     Flush(SyncSender<()>),
 }
 
@@ -64,6 +70,8 @@ enum Request {
 static HOLDS: LazyLock<Mutex<HashMap<AudioObjectID, usize>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static WORKER: OnceLock<Mutex<Sender<Request>>> = OnceLock::new();
+/// Headsets the worker sent `btfo = 1` and has not switched back yet.
+static ENGAGED: AtomicUsize = AtomicUsize::new(0);
 
 fn holds() -> std::sync::MutexGuard<'static, HashMap<AudioObjectID, usize>> {
     HOLDS.lock().unwrap_or_else(|error| error.into_inner())
@@ -95,7 +103,13 @@ fn send(request: Request) -> bool {
 /// on a headset, after its stream stopped, switches it back to A2DP.
 pub(crate) struct Engagement {
     output: AudioObjectID,
-    input: AudioObjectID,
+}
+
+impl Engagement {
+    fn hold(output: AudioObjectID) -> Self {
+        *holds().entry(output).or_insert(0) += 1;
+        Self { output }
+    }
 }
 
 impl Drop for Engagement {
@@ -111,10 +125,7 @@ impl Drop for Engagement {
             last
         };
         if last {
-            send(Request::Release {
-                output: self.output,
-                input: self.input,
-            });
+            send(Request::Release(self.output));
         }
     }
 }
@@ -132,6 +143,12 @@ fn capable(input_uid: &str) -> Option<(AudioObjectID, AudioObjectID)> {
 /// [`ENGAGE_TIMEOUT`], usually a few hundred milliseconds.
 pub(super) fn engage(input_uid: &str) -> Option<Engagement> {
     if !crate::labs::airpods_high_quality() {
+        // The lab was just turned off: a headset it still holds switches
+        // back before this input opens, which would otherwise keep it in
+        // call audio and the release waiting.
+        if ENGAGED.load(Ordering::Acquire) > 0 {
+            settle(LAB_OFF_SETTLE);
+        }
         return None;
     }
     let (input, output) = capable(input_uid)?;
@@ -141,29 +158,43 @@ pub(super) fn engage(input_uid: &str) -> Option<Engagement> {
             && *count > 0
         {
             *count += 1;
-            return Some(Engagement { output, input });
+            return Some(Engagement { output });
         }
     }
     let (reply, engaged) = mpsc::sync_channel(1);
+    let cancelled = Arc::new(AtomicBool::new(false));
     if !send(Request::Engage {
         output,
         input,
+        cancelled: Arc::clone(&cancelled),
         reply,
     }) {
         return None;
     }
+    // The worker takes the hold before it replies, so a release queued
+    // behind this engage cannot switch the headset back before the stream
+    // opens. Marking `cancelled` stops a queued engage from writing `btfo = 1`
+    // after timeout; a reply that still arrives after timeout drops with the
+    // channel, which lets the hold go again.
     match engaged.recv_timeout(ENGAGE_TIMEOUT) {
-        Ok(true) => {
-            *holds().entry(output).or_insert(0) += 1;
-            Some(Engagement { output, input })
-        }
-        Ok(false) => None,
+        Ok(engagement) => engagement,
         Err(_) => {
+            cancelled.store(true, Ordering::Release);
             tracing::warn!("the headset did not switch to Stereo HFP in time; opening it as is");
-            send(Request::Release { output, input });
             None
         }
     }
+}
+
+/// Whether an open input's Stereo HFP hold no longer matches the lab: it
+/// holds the headset with the lab off, or runs a capable headset in call
+/// audio with the lab on. Such an input reopens once capture is idle.
+pub(crate) fn stale(input_uid: Option<&str>, holds: bool) -> bool {
+    let lab = crate::labs::airpods_high_quality();
+    if holds {
+        return !lab;
+    }
+    lab && input_uid.is_some_and(|uid| capable(uid).is_some())
 }
 
 /// Whether the system default input is a headset this lab keeps in Stereo
@@ -174,11 +205,6 @@ pub(crate) fn default_input_capable() -> bool {
     }
     hardware::default_input()
         .is_some_and(|input| uid_of(input).is_some_and(|uid| capable(&uid).is_some()))
-}
-
-/// Whether Hex holds any headset in Stereo HFP right now.
-pub(crate) fn engaged() -> bool {
-    !holds().is_empty()
 }
 
 /// Waits up to `deadline` for queued switches back to A2DP, so quitting
@@ -228,6 +254,9 @@ fn uid_of(device: AudioObjectID) -> Option<String> {
 struct HeadsetVolumes;
 
 impl volume::Volumes for HeadsetVolumes {
+    fn held_by_hex(&self) -> bool {
+        crate::audio::recording_environment::output_level_held()
+    }
     fn elements(&self, output: AudioObjectID) -> Vec<u32> {
         hardware::volume_elements(output)
     }
@@ -242,12 +271,18 @@ impl volume::Volumes for HeadsetVolumes {
     }
 }
 
-#[derive(Default)]
-struct Worker {
-    /// The headset Hex sent `btfo = 1` and has not switched back yet.
-    engaged: Option<(AudioObjectID, AudioObjectID)>,
+/// A headset Hex sent `btfo = 1` and has not switched back yet.
+struct Engaged {
+    input: AudioObjectID,
     /// When to try a release the plugin ignored again.
     retry_at: Option<Instant>,
+    /// Releases the plugin refused or that left the headset in call audio.
+    failed_releases: u32,
+}
+
+#[derive(Default)]
+struct Worker {
+    engaged: HashMap<AudioObjectID, Engaged>,
     volume: volume::Guard,
     queued: VecDeque<Request>,
 }
@@ -271,9 +306,11 @@ impl Worker {
             let request = match self.queued.pop_front() {
                 Some(request) => request,
                 None => {
-                    let next = [self.retry_at, self.volume.next_tick()]
-                        .into_iter()
-                        .flatten()
+                    let next = self
+                        .engaged
+                        .values()
+                        .filter_map(|engaged| engaged.retry_at)
+                        .chain(self.volume.next_tick())
                         .min();
                     let received = match next {
                         Some(at) => {
@@ -298,12 +335,18 @@ impl Worker {
     fn on_timer(&mut self) {
         let now = Instant::now();
         self.volume.tick(&HeadsetVolumes, now);
-        if self.retry_at.is_some_and(|at| at <= now) {
-            self.retry_at = None;
-            if let Some((output, input)) = self.engaged
-                && !held(output)
-            {
-                self.release(output, input);
+        let due: Vec<AudioObjectID> = self
+            .engaged
+            .iter_mut()
+            .filter(|(_, engaged)| engaged.retry_at.is_some_and(|at| at <= now))
+            .map(|(&output, engaged)| {
+                engaged.retry_at = None;
+                output
+            })
+            .collect();
+        for output in due {
+            if !held(output) {
+                self.release(output);
             }
         }
     }
@@ -313,57 +356,80 @@ impl Worker {
             Request::Engage {
                 output,
                 input,
+                cancelled,
                 reply,
             } => {
-                let engaged = self.engage(output, input);
-                let _ = reply.send(engaged);
+                if cancelled.load(Ordering::Acquire) {
+                    return;
+                }
+                let engagement = self
+                    .engage(output, input, &cancelled)
+                    .then(|| Engagement::hold(output));
+                // A caller that gave up waiting drops the hold here, which
+                // queues its release.
+                drop(reply.send(engagement));
             }
-            Request::Release { output, input } => {
+            Request::Release(output) => {
                 self.queued.extend(requests.try_iter());
-                let reengaging = self.queued.iter().any(
-                    |queued| matches!(queued, Request::Engage { output: next, .. } if *next == output),
-                );
+                let reengaging = self.queued.iter().any(|queued| {
+                    matches!(
+                        queued,
+                        Request::Engage {
+                            output: next,
+                            cancelled,
+                            ..
+                        } if *next == output && !cancelled.load(Ordering::Acquire)
+                    )
+                });
                 if !reengaging && !held(output) {
-                    self.release(output, input);
+                    self.release(output);
                 }
             }
             Request::Flush(reply) => {
-                if let Some((output, input)) = self.engaged
-                    && !held(output)
-                {
-                    self.release(output, input);
+                let unheld: Vec<AudioObjectID> = self
+                    .engaged
+                    .keys()
+                    .copied()
+                    .filter(|&output| !held(output))
+                    .collect();
+                for output in unheld {
+                    self.release(output);
                 }
                 let _ = reply.send(());
             }
         }
     }
 
-    fn engage(&mut self, output: AudioObjectID, input: AudioObjectID) -> bool {
+    fn engage(
+        &mut self,
+        output: AudioObjectID,
+        input: AudioObjectID,
+        cancelled: &AtomicBool,
+    ) -> bool {
         if !hardware::is_alive(output) {
+            self.forget(output);
             return false;
         }
-        if let Some((engaged, engaged_input)) = self.engaged {
-            if engaged == output {
-                self.retry_at = None;
-                if hardware::profile(output) == Some(SCO) {
-                    return true;
-                }
-            } else if !held(engaged) {
-                self.release(engaged, engaged_input);
+        if let Some(engaged) = self.engaged.get_mut(&output) {
+            engaged.retry_at = None;
+            if hardware::profile(output) == Some(SCO) {
+                return true;
             }
-        }
-        if hardware::profile(output) == Some(SCO)
-            && self.engaged.is_none_or(|(engaged, _)| engaged != output)
-        {
+        } else if hardware::profile(output) == Some(SCO) {
             tracing::info!(
                 "the headset is already in call audio for another app; leaving its format alone"
             );
             return false;
         }
-        if !poll(OUTPUT_IDLE_WAIT, || !hardware::is_running(output)) {
+        if !poll(OUTPUT_IDLE_WAIT, || {
+            cancelled.load(Ordering::Acquire) || !hardware::is_running(output)
+        }) {
             tracing::info!(
                 "the headset is playing; Stereo HFP may settle at 24 kHz until it is idle"
             );
+        }
+        if cancelled.load(Ordering::Acquire) {
+            return false;
         }
         self.volume.before_entry(&HeadsetVolumes, output);
         let status = hardware::set_format(output, Format::StereoHfp);
@@ -371,8 +437,20 @@ impl Worker {
             tracing::warn!(status, "the headset refused Stereo HFP");
             return false;
         }
-        self.engaged = Some((output, input));
-        self.retry_at = None;
+        if self
+            .engaged
+            .insert(
+                output,
+                Engaged {
+                    input,
+                    retry_at: None,
+                    failed_releases: 0,
+                },
+            )
+            .is_none()
+        {
+            ENGAGED.fetch_add(1, Ordering::AcqRel);
+        }
         if poll(SCO_WAIT, || hardware::profile(output) == Some(SCO)) {
             self.volume
                 .after_entry(&HeadsetVolumes, output, Instant::now());
@@ -390,45 +468,82 @@ impl Worker {
         true
     }
 
-    fn release(&mut self, output: AudioObjectID, input: AudioObjectID) {
-        if self.engaged.is_none_or(|(engaged, _)| engaged != output) {
+    fn release(&mut self, output: AudioObjectID) {
+        let Some(input) = self.engaged.get(&output).map(|engaged| engaged.input) else {
             return;
-        }
+        };
         if !hardware::is_alive(output) {
-            self.engaged = None;
-            self.retry_at = None;
-            self.volume.forget(output);
+            self.forget(output);
             return;
         }
+        // `btfo = 0` is ignored while any input IO runs. Another app's
+        // microphone can hold the headset for as long as it likes, so this
+        // wait is retried without a limit.
         if hardware::has_input(input) && !poll(INPUT_IDLE_WAIT, || !hardware::is_running(input)) {
             tracing::info!(
                 "another app is using the headset's microphone; switching it back to A2DP later"
             );
-            self.retry_at = Some(Instant::now() + RETRY);
+            self.retry_later(output);
             return;
         }
         std::thread::sleep(SETTLE);
         let target = self.volume.before_release(&HeadsetVolumes, output);
         let status = hardware::set_format(output, Format::A2dp);
         if status != 0 {
-            tracing::warn!(
-                status,
-                "the headset refused to switch back to A2DP; trying again"
-            );
-            self.retry_at = Some(Instant::now() + RETRY);
+            tracing::warn!(status, "the headset refused to switch back to A2DP");
+            self.release_failed(output);
             return;
         }
+        // Any profile but call audio means the headset left it, whether
+        // for A2DP or another profile the plugin chose.
         if !poll(A2DP_WAIT, || {
-            !hardware::is_alive(output) || hardware::profile(output) == Some(A2DP)
+            !hardware::is_alive(output)
+                || hardware::profile(output).is_some_and(|profile| profile != SCO)
         }) {
-            tracing::info!("the headset has not reported A2DP yet; trying again");
-            self.retry_at = Some(Instant::now() + RETRY);
+            tracing::info!("the headset is still in call audio after switching back");
+            self.release_failed(output);
             return;
         }
-        self.engaged = None;
-        self.retry_at = None;
-        self.volume
-            .after_release(&HeadsetVolumes, output, target, Instant::now());
-        tracing::info!("the headset switched back to A2DP");
+        self.remove(output);
+        if hardware::profile(output) == Some(A2DP) {
+            self.volume
+                .after_release(&HeadsetVolumes, output, target, Instant::now());
+        } else {
+            self.volume.forget(output);
+        }
+        tracing::info!("the headset switched back from Stereo HFP");
+    }
+
+    fn retry_later(&mut self, output: AudioObjectID) {
+        if let Some(engaged) = self.engaged.get_mut(&output) {
+            engaged.retry_at = Some(Instant::now() + RETRY);
+        }
+    }
+
+    fn release_failed(&mut self, output: AudioObjectID) {
+        let Some(engaged) = self.engaged.get_mut(&output) else {
+            return;
+        };
+        engaged.failed_releases += 1;
+        if engaged.failed_releases >= RELEASE_ATTEMPTS {
+            tracing::warn!(
+                attempts = RELEASE_ATTEMPTS,
+                "the headset would not leave Stereo HFP; leaving it as it is"
+            );
+            self.forget(output);
+        } else {
+            self.retry_later(output);
+        }
+    }
+
+    fn remove(&mut self, output: AudioObjectID) {
+        if self.engaged.remove(&output).is_some() {
+            ENGAGED.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    fn forget(&mut self, output: AudioObjectID) {
+        self.remove(output);
+        self.volume.forget(output);
     }
 }

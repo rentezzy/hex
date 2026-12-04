@@ -194,10 +194,13 @@ fn related_devices(device: AudioObjectID) -> Vec<AudioObjectID> {
             NonNull::from(&mut size),
         )
     };
-    if status != 0 || size == 0 {
+    let count = size as usize / std::mem::size_of::<AudioObjectID>();
+    if status != 0 || count == 0 {
         return Vec::new();
     }
-    let mut devices = vec![0_u32; size as usize / std::mem::size_of::<u32>()];
+    let mut devices = vec![0 as AudioObjectID; count];
+    // Rounded down to whole IDs, so CoreAudio never writes past `devices`.
+    let mut size = (count * std::mem::size_of::<AudioObjectID>()) as u32;
     // SAFETY: `devices` holds `size` bytes, and `address` and `size` outlive the call.
     let status = unsafe {
         AudioObjectGetPropertyData(
@@ -212,7 +215,7 @@ fn related_devices(device: AudioObjectID) -> Vec<AudioObjectID> {
     if status != 0 {
         return Vec::new();
     }
-    devices.truncate(size as usize / std::mem::size_of::<u32>());
+    devices.truncate(size as usize / std::mem::size_of::<AudioObjectID>());
     devices
 }
 
@@ -296,38 +299,78 @@ pub(super) fn set_format(output: AudioObjectID, format: Format) -> i32 {
     }
 }
 
-/// The output channels whose volume can be read: left and right, else the
-/// main element.
-pub(super) fn volume_elements(output: AudioObjectID) -> Vec<u32> {
-    let channels: Vec<u32> = [1, 2]
-        .into_iter()
-        .filter(|&element| channel_volume(output, element).is_some())
-        .collect();
-    if channels.is_empty() && channel_volume(output, kAudioObjectPropertyElementMain).is_some() {
-        vec![kAudioObjectPropertyElementMain]
-    } else {
-        channels
-    }
-}
+/// The pseudo-element [`volume_elements`] returns for the virtual main
+/// volume (`'vmvc'`), which macOS keeps balanced across channels.
+const VIRTUAL_MAIN: u32 = u32::MAX;
+const VIRTUAL_MAIN_VOLUME: AudioObjectPropertySelector = u32::from_be_bytes(*b"vmvc");
 
-pub(super) fn channel_volume(output: AudioObjectID, element: u32) -> Option<f32> {
-    read(
-        output,
+fn volume_address(element: u32) -> AudioObjectPropertyAddress {
+    if element == VIRTUAL_MAIN {
+        address(
+            VIRTUAL_MAIN_VOLUME,
+            kAudioObjectPropertyScopeOutput,
+            kAudioObjectPropertyElementMain,
+        )
+    } else {
         address(
             kAudioDevicePropertyVolumeScalar,
             kAudioObjectPropertyScopeOutput,
             element,
-        ),
-        None,
-    )
+        )
+    }
+}
+
+fn volume_settable(output: AudioObjectID, element: u32) -> bool {
+    let mut address = volume_address(element);
+    let mut settable: u8 = 0;
+    // SAFETY: `address` and `settable` outlive the call.
+    let status = unsafe {
+        AudioObjectIsPropertySettable(
+            output,
+            NonNull::from(&mut address),
+            NonNull::from(&mut settable),
+        )
+    };
+    status == 0 && settable != 0
+}
+
+/// The output volumes to keep: the channels that can be read and set, else
+/// the virtual main volume when a channel is read-only (falling back to the
+/// main element), else the main element and then the virtual main volume.
+pub(super) fn volume_elements(output: AudioObjectID) -> Vec<u32> {
+    let usable =
+        |element: u32| channel_volume(output, element).map(|_| volume_settable(output, element));
+    let channels: Vec<(u32, Option<bool>)> = [1, 2]
+        .into_iter()
+        .map(|element| (element, usable(element)))
+        .collect();
+    let fallbacks: &[u32] = if channels.iter().any(|(_, usable)| *usable == Some(false)) {
+        &[VIRTUAL_MAIN, kAudioObjectPropertyElementMain]
+    } else {
+        let settable: Vec<u32> = channels
+            .iter()
+            .filter(|(_, usable)| *usable == Some(true))
+            .map(|(element, _)| *element)
+            .collect();
+        if !settable.is_empty() {
+            return settable;
+        }
+        &[kAudioObjectPropertyElementMain, VIRTUAL_MAIN]
+    };
+    fallbacks
+        .iter()
+        .copied()
+        .find(|&element| usable(element) == Some(true))
+        .into_iter()
+        .collect()
+}
+
+pub(super) fn channel_volume(output: AudioObjectID, element: u32) -> Option<f32> {
+    read::<f32>(output, volume_address(element), None).filter(|volume| volume.is_finite())
 }
 
 pub(super) fn set_channel_volume(output: AudioObjectID, element: u32, volume: f32) {
-    let mut address = address(
-        kAudioDevicePropertyVolumeScalar,
-        kAudioObjectPropertyScopeOutput,
-        element,
-    );
+    let mut address = volume_address(element);
     let mut value = volume.clamp(0.0, 1.0);
     // SAFETY: `address` and `value` outlive the call, and the size is `value`'s.
     let status = unsafe {

@@ -310,6 +310,14 @@ impl RecoveringAudioInput {
         input
     }
 
+    /// Whether the open stream holds its headset in Stereo HFP (Labs ›
+    /// High-quality AirPods audio).
+    pub(crate) fn holds_stereo_hfp(&self) -> bool {
+        self.input
+            .as_ref()
+            .is_some_and(AudioInput::holds_stereo_hfp)
+    }
+
     /// Whether the currently open or last-resolved microphone uses Bluetooth.
     #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
     pub(crate) fn is_bluetooth(&self) -> bool {
@@ -757,15 +765,24 @@ impl RecoveringAudioInput {
         // A failed stream is replaced even by the same device; a route,
         // selection, or voice-isolation change keeps the open device only
         // when it already runs on the path Hex wants now.
+        // A stream whose Stereo HFP hold no longer matches the lab reopens
+        // cold as well: the headset can only change format while no input
+        // runs on it.
+        let stereo_hfp_stale = self
+            .input
+            .as_ref()
+            .is_some_and(AudioInput::stereo_hfp_stale);
         let keep = self
             .input
             .as_ref()
-            .filter(|input| !self.recovery.blocks_audio() && self.open_input_matches(input))
+            .filter(|input| {
+                !self.recovery.blocks_audio() && !stereo_hfp_stale && self.open_input_matches(input)
+            })
             .map(|input| input.device_name.clone());
         // A failed or silent stream lets go of the device before its
         // replacement opens, so the replacement starts cold, as at launch. A
         // live stream stays until its replacement is ready to install.
-        if self.recovery.blocks_audio() {
+        if self.recovery.blocks_audio() || stereo_hfp_stale {
             self.retire_input();
         }
         let renegotiate_rate = self.recovery.take_renegotiation();

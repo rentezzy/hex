@@ -389,6 +389,24 @@ impl AudioInput {
         }
     }
 
+    /// Whether this stream holds its headset in Stereo HFP.
+    pub(crate) fn holds_stereo_hfp(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self._stereo_hfp.is_some();
+        #[cfg(not(target_os = "macos"))]
+        false
+    }
+
+    /// Whether this stream's Stereo HFP hold no longer matches the lab, so
+    /// it reopens once capture is idle.
+    pub(super) fn stereo_hfp_stale(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.transport == super::transport::Transport::Bluetooth
+            && super::stereo_hfp::stale(self.uid.as_deref(), self.holds_stereo_hfp());
+        #[cfg(not(target_os = "macos"))]
+        false
+    }
+
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn has_hardware_pre_roll(&self) -> bool {
         self._stream
