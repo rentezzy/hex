@@ -375,30 +375,18 @@ pub fn window_dark(labs: &LabsSettings, system_dark: bool) -> bool {
 
 /// Records the switches the loaded or saved settings hold.
 pub(crate) fn apply(settings: &LabsSettings) {
-    let airpods_changed = {
+    {
         let _guard = WRITE_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-        let (word, mask) = SwitchBank::bit(Feature::AirpodsHighQuality);
-        let before =
-            LOADED.load(Ordering::Acquire) && BANK[word].load(Ordering::Acquire) & mask != 0;
         store_all(settings);
         LOADED.store(true, Ordering::Release);
-        let after = BANK[word].load(Ordering::Acquire) & mask != 0;
-        before != after
-    };
+    }
     // Labs › Pause from menu bar: turning it off resumes at once, without
     // waiting for the menu to refresh; the menu row hides itself there.
     crate::shortcut_pause::reconcile(pause_menu());
     // Labs › Meeting radar: turning it off immediately restores call audio.
     crate::meeting::radar::reconcile_lab(meeting_radar());
     #[cfg(target_os = "macos")]
-    {
-        if airpods_changed {
-            crate::audio::notify_input_route_changed();
-        }
-        crate::dictation::audio::notify_policy_changed();
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = airpods_changed;
+    crate::dictation::audio::notify_policy_changed();
     #[cfg(target_os = "linux")]
     if !airpods_direct_capture() {
         crate::linux::airpods::shutdown();
@@ -807,44 +795,6 @@ mod tests {
     }
 
     #[test]
-    fn the_keep_bluetooth_mic_warm_lab_is_a_macos_dictation_lab_off_by_default() {
-        let feature = Feature::KeepBluetoothMicWarm;
-        assert_eq!(feature.name(), "keep-bluetooth-mic-warm");
-        assert_eq!(feature.settings_key(), "labs.keep_bluetooth_mic_warm");
-        assert_eq!(feature.title(), "Keep Bluetooth microphone warm");
-        assert_eq!(feature.group(), Group::Dictation);
-        assert_eq!(feature.audience(), Audience::Everyone);
-        assert_eq!(feature.oses(), &[Os::Macos]);
-        assert_eq!(feature.added(), 20261203);
-        assert!(!feature.on(&AppSettings::default()));
-        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
-        assert_eq!(Feature::from_name("keep-bluetooth-mic-warm"), Some(feature));
-        assert_eq!(
-            Feature::for_settings_key("labs.keep_bluetooth_mic_warm"),
-            Some(feature)
-        );
-    }
-
-    #[test]
-    fn the_airpods_high_quality_lab_is_a_macos_dictation_lab_off_by_default() {
-        let feature = Feature::AirpodsHighQuality;
-        assert_eq!(feature.name(), "airpods-high-quality");
-        assert_eq!(feature.settings_key(), "labs.airpods_high_quality");
-        assert_eq!(feature.title(), "High-quality AirPods audio");
-        assert_eq!(feature.group(), Group::Dictation);
-        assert_eq!(feature.audience(), Audience::Everyone);
-        assert_eq!(feature.oses(), &[Os::Macos]);
-        assert_eq!(feature.added(), 20261204);
-        assert!(!feature.on(&AppSettings::default()));
-        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
-        assert_eq!(Feature::from_name("airpods-high-quality"), Some(feature));
-        assert_eq!(
-            Feature::for_settings_key("labs.airpods_high_quality"),
-            Some(feature)
-        );
-    }
-
-    #[test]
     fn the_meet_app_speaker_names_lab_is_a_windows_meetings_lab_off_by_default() {
         let feature = Feature::MeetAppSpeakerNames;
         assert_eq!(feature.name(), "meet-app-speaker-names");
@@ -1084,39 +1034,5 @@ mod tests {
         ] {
             assert_eq!(Feature::for_settings_key(key), Some(Feature::Screenshots));
         }
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn toggling_airpods_high_quality_bumps_input_route_generation() {
-        let base = LabsSettings::default();
-        apply(&base);
-        let before = crate::audio::input_route_generation();
-
-        apply(&LabsSettings {
-            airpods_high_quality: true,
-            ..base.clone()
-        });
-        let after_on = crate::audio::input_route_generation();
-        assert!(
-            after_on > before,
-            "turning airpods_high_quality on should bump input_route_generation"
-        );
-
-        apply(&LabsSettings {
-            airpods_high_quality: true,
-            ..base.clone()
-        });
-        assert_eq!(
-            crate::audio::input_route_generation(),
-            after_on,
-            "re-applying without changing airpods_high_quality should not bump the route"
-        );
-
-        apply(&base);
-        assert!(
-            crate::audio::input_route_generation() > after_on,
-            "turning airpods_high_quality off should bump input_route_generation"
-        );
     }
 }

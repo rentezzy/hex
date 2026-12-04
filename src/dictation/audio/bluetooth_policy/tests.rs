@@ -613,8 +613,8 @@ fn live_runtime_toggle_wakes_parked_dictation_audio_worker_immediately() {
     });
     input.set_transport_for_test(Transport::Bluetooth);
 
-    let base_labs = crate::app_settings::LabsSettings::default();
-    crate::labs::apply(&base_labs);
+    let base = crate::app_settings::AppSettings::default();
+    crate::app_settings::apply_bluetooth_audio(&base);
 
     let audio = DictationAudio::with_input(
         input,
@@ -631,25 +631,27 @@ fn live_runtime_toggle_wakes_parked_dictation_audio_worker_immediately() {
     std::thread::sleep(Duration::from_millis(20));
     assert!(!audio.is_open());
 
-    // Flipping `labs.keep_bluetooth_mic_warm` at runtime via `labs::apply`
-    // sends `Command::ReconcilePolicy`, waking `Owner::run` immediately.
-    let mut warm_labs = base_labs.clone();
-    warm_labs.keep_bluetooth_mic_warm = true;
-    crate::labs::apply(&warm_labs);
+    // Flipping `keep_bluetooth_mic_warm` at runtime sends
+    // `Command::ReconcilePolicy`, waking `Owner::run` immediately.
+    let warm = crate::app_settings::AppSettings {
+        keep_bluetooth_mic_warm: true,
+        ..base.clone()
+    };
+    crate::app_settings::apply_bluetooth_audio(&warm);
 
     let deadline = Instant::now() + Duration::from_secs(2);
     while !audio.is_open() {
         assert!(
             Instant::now() < deadline,
-            "DictationAudio stayed parked after toggling KeepBluetoothMicWarm on"
+            "DictationAudio stayed parked after turning keep_bluetooth_mic_warm on"
         );
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(audio.device_name(), "AirPods Pro");
 
     // Flipping it back off wakes and closes once output is running or idle window passes;
-    // restore process-wide Labs defaults before returning.
-    crate::labs::apply(&base_labs);
+    // restore the process-wide defaults before returning.
+    crate::app_settings::apply_bluetooth_audio(&base);
     drop(audio);
 }
 

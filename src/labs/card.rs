@@ -111,8 +111,6 @@ impl Feature {
             Self::UnifiedCapture => "Unified capture",
             Self::ClassicIndicator => "Classic indicator",
             Self::MeetAppSpeakerNames => "Google Meet speaker names",
-            Self::KeepBluetoothMicWarm => "Keep Bluetooth microphone warm",
-            Self::AirpodsHighQuality => "High-quality AirPods audio",
             Self::AirPodsDirectCapture => "AirPods direct microphone",
         }
     }
@@ -421,12 +419,6 @@ impl Feature {
             }
             Self::MeetAppSpeakerNames => {
                 "Name remote speakers in calls you take in the installed Google Meet app, from who its window shows speaking"
-            }
-            Self::KeepBluetoothMicWarm => {
-                "Keep a Bluetooth headset's microphone open between dictations so recording starts right away. Headset audio stays in call quality while it's open."
-            }
-            Self::AirpodsHighQuality => {
-                "Keep AirPods Pro 2, AirPods 4, and later in 48 kHz stereo instead of call quality while Hex uses their microphone. Music quality returns when it closes."
             }
             Self::AirPodsDirectCapture => {
                 "Use your AirPods microphone directly over Bluetooth without switching headphones into call-quality audio."

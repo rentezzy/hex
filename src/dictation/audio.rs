@@ -24,8 +24,9 @@ use bluetooth_policy::BluetoothPolicy;
 
 static POLICY_LISTENERS: Mutex<Vec<Sender<Command>>> = Mutex::new(Vec::new());
 
-/// Wakes any live `DictationAudio` owner when a runtime Labs policy (such as
-/// `KeepBluetoothMicWarm`, `VoiceIsolation`, or `KeepMicrophoneOpen`) changes.
+/// Wakes any live `DictationAudio` owner when a runtime policy (Bluetooth
+/// audio's warm microphone and its timeout, Labs › Voice isolation, or Labs ›
+/// Keep mic open after dictating) changes.
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub(crate) fn notify_policy_changed() {
     POLICY_LISTENERS

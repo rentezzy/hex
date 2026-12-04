@@ -100,7 +100,7 @@ impl AppearanceTheme {
     }
 }
 
-/// The `labs` switches (`crate::labs`), each off by default; older Labs features keep their own keys, and retired switches (`labs.enabled`, `labs.playground`, `labs.collapsible_meeting_sections`, `labs.meeting_platform_icons`, `labs.transcribe_files`, `labs.restore_shortcut_default`, `labs.yearly_stats`, `labs.dictate_while_annotating`, `labs.cleanup_tagger`, `labs.cleanup_tagger_v2`, `labs.screen_vocabulary`, `labs.learn_from_corrections`, `labs.live_chapters`, `labs.meeting_import`, `labs.transcript_edits`, `labs.meeting_speaker_names`, and the earlier graduated meeting labs) are ignored.
+/// The `labs` switches (`crate::labs`), each off by default; older Labs features keep their own keys, and retired switches (`labs.enabled`, `labs.playground`, `labs.collapsible_meeting_sections`, `labs.meeting_platform_icons`, `labs.transcribe_files`, `labs.restore_shortcut_default`, `labs.yearly_stats`, `labs.airpods_high_quality`, `labs.keep_bluetooth_mic_warm`, `labs.dictate_while_annotating`, `labs.cleanup_tagger`, `labs.cleanup_tagger_v2`, `labs.screen_vocabulary`, `labs.learn_from_corrections`, `labs.live_chapters`, `labs.meeting_import`, `labs.transcript_edits`, `labs.meeting_speaker_names`, and the earlier graduated meeting labs) are ignored.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct LabsSettings {
@@ -130,14 +130,6 @@ pub struct LabsSettings {
     /// default.
     #[serde(deserialize_with = "deserialize_keep_microphone_open_seconds")]
     pub keep_microphone_open_seconds: u32,
-    /// Keep a Bluetooth dictation microphone open between dictations on macOS
-    /// instead of closing it on media playback or after the 20 s burst window;
-    /// headset audio stays in call quality while the microphone is open.
-    pub keep_bluetooth_mic_warm: bool,
-    /// Keep a Stereo HFP headset (AirPods Pro 2 and later, AirPods 4) in
-    /// 48 kHz stereo instead of call audio while Hex records from its
-    /// microphone, and back in A2DP once it closes (macOS).
-    pub airpods_high_quality: bool,
     /// Capture dictation audio directly from connected AirPods over Bluetooth
     /// L2CAP/DoAP on Linux, keeping stereo A2DP playback active without
     /// switching into hands-free call audio (Linux; Labs › AirPods direct
@@ -471,6 +463,15 @@ pub struct LabsSettings {
     /// heatmap are part of Dictation stats now. Never written.
     #[serde(skip_serializing)]
     pub yearly_stats: Option<bool>,
+    /// Retired: `labs.airpods_high_quality`, read into
+    /// `airpods_high_quality` once by the `bluetooth-audio-graduation`
+    /// migration. Never written.
+    #[serde(skip_serializing)]
+    pub airpods_high_quality: Option<bool>,
+    /// Retired: `labs.keep_bluetooth_mic_warm`, read into
+    /// `keep_bluetooth_mic_warm` once by the same migration. Never written.
+    #[serde(skip_serializing)]
+    pub keep_bluetooth_mic_warm: Option<bool>,
 }
 
 /// The idle times Labs › Free memory when idle offers, in minutes.
@@ -493,6 +494,28 @@ pub const KEEP_MICROPHONE_OPEN_SECONDS: [u32; 5] = [30, 60, 180, 300, 1_800];
 pub(super) const YEARLY_STATS_MERGE_MIGRATION: &str = "yearly-stats-merge";
 
 impl AppSettings {
+    /// The four meeting labs that became Meetings › Settings rows carry
+    /// their switches over once; a separate audio retention stays only if
+    /// its lab was on, since it applied only then.
+    pub(super) fn migrate_meeting_labs(&mut self) {
+        if !self.has_migration(super::MEETING_LABS_SETTINGS_MIGRATION) {
+            let labs = &self.labs;
+            self.meetings.stop_when_call_ends |= labs.stop_when_call_ends == Some(true);
+            self.meetings.export.descriptive_filenames |=
+                labs.meeting_descriptive_filenames == Some(true);
+            self.meetings.export.notes_file |= labs.meeting_notes_file == Some(true);
+            if labs.expire_meeting_audio != Some(true) {
+                self.meetings.audio_retention = None;
+            }
+            self.migrations
+                .push(super::MEETING_LABS_SETTINGS_MIGRATION.into());
+        }
+        self.labs.stop_when_call_ends = None;
+        self.labs.meeting_descriptive_filenames = None;
+        self.labs.meeting_notes_file = None;
+        self.labs.expire_meeting_audio = None;
+    }
+
     /// A saved `labs.yearly_stats` reads into `labs.history_stats` once, so
     /// someone who had Yearly stats on keeps their heatmap and all-time
     /// totals without a second switch. A later choice sticks.
@@ -584,8 +607,6 @@ impl Default for LabsSettings {
             unload_idle_minutes: 15,
             keep_microphone_open: false,
             keep_microphone_open_seconds: Self::DEFAULT_KEEP_MICROPHONE_OPEN_SECONDS,
-            keep_bluetooth_mic_warm: false,
-            airpods_high_quality: false,
             airpods_direct_capture: false,
             keep_on_clipboard: false,
             copy_only: false,
@@ -695,6 +716,8 @@ impl Default for LabsSettings {
             meeting_notes_file: None,
             expire_meeting_audio: None,
             yearly_stats: None,
+            airpods_high_quality: None,
+            keep_bluetooth_mic_warm: None,
         }
     }
 }

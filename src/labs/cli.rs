@@ -57,6 +57,9 @@ pub fn run(command: Option<&LabsCommand>) -> Result<()> {
         Some(LabsCommand::On { feature }) => (feature, true),
         Some(LabsCommand::Off { feature }) => (feature, false),
     };
+    if let Some((_, key)) = MOVED_TO_SETTINGS.iter().find(|(moved, _)| *moved == name) {
+        return set_moved(name, key, on);
+    }
     if let Some((_, note)) = GRADUATED.iter().find(|(graduated, _)| *graduated == name) {
         println!("{note}");
         return Ok(());
@@ -105,6 +108,40 @@ pub fn run(command: Option<&LabsCommand>) -> Result<()> {
     Ok(())
 }
 
+/// Graduated labs that became a switch of their own: `hex labs on|off`
+/// still flips it, as scripts written for the lab expect.
+const MOVED_TO_SETTINGS: [(&str, &str); 2] = [
+    ("airpods-high-quality", "airpods_high_quality"),
+    ("keep-bluetooth-mic-warm", "keep_bluetooth_mic_warm"),
+];
+
+fn set_moved(name: &str, key: &str, on: bool) -> Result<()> {
+    let state = if on { "on" } else { "off" };
+    let value = if on { "true" } else { "false" };
+    if let Some(reply) = crate::control::cli::set_in_running_hex(key, value) {
+        return match reply {
+            crate::control::ControlReply::Error { message, .. } => Err(eyre!("{message}")),
+            _ => {
+                println!("Turned {name} {state} ({key}).");
+                Ok(())
+            }
+        };
+    }
+    let mut settings = AppSettings::load()?;
+    let base = settings.clone();
+    match key {
+        "airpods_high_quality" => settings.airpods_high_quality = on,
+        _ => settings.keep_bluetooth_mic_warm = on,
+    }
+    if settings == base {
+        println!("{name} is already {state}.");
+        return Ok(());
+    }
+    base.update(&settings)?;
+    println!("Turned {name} {state} ({key}).");
+    Ok(())
+}
+
 /// Says why a lab just turned on can't work in this session (Labs › Live
 /// typing on a compositor that offers no input method).
 fn announce_note(feature: Feature, on: bool) {
@@ -137,7 +174,7 @@ fn live_typing_note() -> Option<&'static str> {
 
 /// The feature `name` names, if this OS has it and `reaches` admits it.
 /// Features that left Labs: `hex labs` still knows their names.
-const GRADUATED: [(&str, &str); 35] = [
+const GRADUATED: [(&str, &str); 37] = [
     (
         "meetings",
         "meetings graduated: turn on Meetings in the Meetings pane, or hex settings set meetings.enabled true",
@@ -277,6 +314,14 @@ const GRADUATED: [(&str, &str); 35] = [
     (
         "meeting-import",
         "meeting-import graduated: Import audio… is always available in Meetings on macOS now",
+    ),
+    (
+        "airpods-high-quality",
+        "airpods-high-quality graduated: High-quality AirPods audio is in General › Advanced › Bluetooth audio on macOS, or hex settings set airpods_high_quality true",
+    ),
+    (
+        "keep-bluetooth-mic-warm",
+        "keep-bluetooth-mic-warm graduated: Keep Bluetooth microphone warm is in General › Advanced › Bluetooth audio on macOS, or hex settings set keep_bluetooth_mic_warm true",
     ),
 ];
 

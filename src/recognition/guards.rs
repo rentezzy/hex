@@ -128,7 +128,7 @@ impl WarmRelease {
             Self {
                 forwarded: released,
                 forward_away: false,
-                forward_keep_bluetooth_warm: crate::labs::keep_bluetooth_mic_warm(),
+                forward_keep_bluetooth_warm: crate::app_settings::keep_bluetooth_mic_warm(),
             },
             Release::new(released),
         )
@@ -146,7 +146,7 @@ impl WarmRelease {
             input.set_away(away);
             self.forward_away = away;
         }
-        let keep_bluetooth_warm = crate::labs::keep_bluetooth_mic_warm();
+        let keep_bluetooth_warm = crate::app_settings::keep_bluetooth_mic_warm();
         if keep_bluetooth_warm != self.forward_keep_bluetooth_warm {
             input.reconcile_policy();
             self.forward_keep_bluetooth_warm = keep_bluetooth_warm;

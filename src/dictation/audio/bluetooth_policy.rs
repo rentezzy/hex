@@ -7,8 +7,8 @@
 //! and CoreAudio exposes no macOS equivalent of iOS 26's
 //! `bluetoothHighQualityRecording`). By default startup leaves a Bluetooth
 //! input closed, paused or active media closes it at `0 s` before resuming, and
-//! a quiet room holds a `20 s` burst window. With **Labs › Keep Bluetooth
-//! microphone warm** (`labs.keep_bluetooth_mic_warm`) on, Hex keeps the
+//! a quiet room holds a `20 s` burst window. With **Bluetooth audio › Keep
+//! Bluetooth microphone warm** (`keep_bluetooth_mic_warm`) on, Hex keeps the
 //! Bluetooth input open across dictations so every utterance starts in `<100 ms`
 //! without profile switching or spatial recentering, at the cost of keeping
 //! headset audio quality active while open.
@@ -51,7 +51,7 @@ impl BluetoothPolicy {
         if let Some(keep_warm) = self.keep_warm {
             return keep_warm;
         }
-        crate::labs::keep_bluetooth_mic_warm()
+        crate::app_settings::keep_bluetooth_mic_warm()
     }
 
     /// Whether closing the microphone must also end Stereo HFP at once:
@@ -138,7 +138,7 @@ pub(super) fn open_initial_input(
         selection_revision,
         selected_device,
         release_while_idle,
-        crate::labs::keep_bluetooth_mic_warm(),
+        crate::app_settings::keep_bluetooth_mic_warm(),
         bluetooth_lookup,
     )
 }

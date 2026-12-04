@@ -137,6 +137,21 @@ pub(super) const KEYS: &[Key] = &[
         "System default records from the built-in or another wired microphone, not a Bluetooth headset's",
     ),
     key(
+        "airpods_high_quality",
+        Kind::Bool,
+        "Keep AirPods Pro 2, AirPods 4, and later in 48 kHz stereo instead of call audio while Hex records from their microphone, and back in A2DP music audio once it closes; off by default (macOS 26)",
+    ),
+    key(
+        "keep_bluetooth_mic_warm",
+        Kind::Bool,
+        "Keep a Bluetooth headset's microphone open between dictations so recording starts right away; off by default (macOS)",
+    ),
+    key(
+        "bluetooth_warm_timeout_minutes",
+        Kind::NumberChoice(&["5", "10", "30", "0"]),
+        "Minutes away from the keyboard and mouse, with nothing playing, before a warm Bluetooth headset goes back to music audio: 5, 10 (default), or 30; 0 is never (macOS)",
+    ),
+    key(
         "recording_audio_behavior",
         Kind::Choice(&["mute", "pause_media", "do_nothing", "duck"]),
         "What other audio does while you dictate",
@@ -444,19 +459,9 @@ pub(super) const KEYS: &[Key] = &[
         "Seconds the microphone stays open after a dictation with Labs › Keep mic open after dictating on: 30 s, 1, 3, 5, or 30 minutes",
     ),
     key(
-        "labs.keep_bluetooth_mic_warm",
-        Kind::Bool,
-        "Labs: keep a Bluetooth headset's microphone open between dictations so recording starts right away without Bluetooth profile switching; headset audio quality stays active while open (macOS)",
-    ),
-    key(
         "labs.airpods_direct_capture",
         Kind::Bool,
         "Labs: capture dictation audio directly from connected AirPods over Bluetooth L2CAP/DoAP without switching stereo A2DP playback into hands-free call audio (Linux)",
-    ),
-    key(
-        "labs.airpods_high_quality",
-        Kind::Bool,
-        "Labs: keep AirPods Pro 2, AirPods 4, and later in 48 kHz stereo instead of call audio while Hex records from their microphone, and back in A2DP music audio once it closes (macOS 26)",
     ),
     key(
         "labs.keep_on_clipboard",
@@ -1237,6 +1242,13 @@ const SUMMARIES: Kind = Kind::Choice(&["off", "mac", "opencode"]);
 const SUMMARIES: Kind = Kind::Choice(&["off", "opencode"]);
 
 /// Keys that were replaced, and what replaced them.
+/// Keys that moved, read and written under their new name so scripts that
+/// used the old one keep working.
+pub(super) const ALIASES: &[(&str, &str)] = &[
+    ("labs.airpods_high_quality", "airpods_high_quality"),
+    ("labs.keep_bluetooth_mic_warm", "keep_bluetooth_mic_warm"),
+];
+
 pub(super) const RETIRED: &[(&str, &str)] = &[
     (
         "meetings.summarize_with_apple_intelligence",

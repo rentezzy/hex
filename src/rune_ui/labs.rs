@@ -940,11 +940,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
     rows.push(row(Feature::SpeakersOnly, None));
     rows.push(row(Feature::KeepMicrophoneOpen, Some(&TIMER)));
     // macOS opens dictation's microphone through Apple's voice processing, so
-    // Control Center's Mic Mode can offer Voice Isolation, and can keep a
-    // Bluetooth dictation microphone warm across dictations.
+    // Control Center's Mic Mode can offer Voice Isolation.
     if caps.os == super::platform::Os::Macos {
-        rows.push(row(Feature::KeepBluetoothMicWarm, Some(&MIC)));
-        rows.push(row(Feature::AirpodsHighQuality, Some(&MIC)));
         rows.push(row(Feature::VoiceIsolation, Some(&MIC)));
     }
     if caps.airpods_direct_capture {
@@ -1172,8 +1169,6 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::UnifiedCapture => "lab-unified-capture",
         Feature::ClassicIndicator => "lab-classic-indicator",
         Feature::MeetAppSpeakerNames => "lab-meet-app-speaker-names",
-        Feature::KeepBluetoothMicWarm => "lab-keep-bluetooth-mic-warm",
-        Feature::AirpodsHighQuality => "lab-airpods-high-quality",
         Feature::AirPodsDirectCapture => "lab-airpods-direct-capture",
     }
 }

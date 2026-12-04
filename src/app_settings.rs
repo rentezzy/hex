@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::dictation::vocabulary::{VocabularyEntry, serialize_saved};
 use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
 
+mod bluetooth_audio;
 #[cfg(hex_capture)]
 mod capture;
 mod chinese;
@@ -35,6 +36,12 @@ mod shortcut_repair;
 mod slots;
 mod typing_speed;
 
+#[cfg(test)]
+pub(crate) use bluetooth_audio::apply_bluetooth_audio;
+pub use bluetooth_audio::{
+    BLUETOOTH_WARM_TIMEOUT_MINUTES, airpods_high_quality, bluetooth_warm_timeout,
+    keep_bluetooth_mic_warm,
+};
 #[cfg(hex_capture)]
 pub use capture::*;
 pub use chinese::{ChineseScript, chinese_script, cjk_spacing};
@@ -298,6 +305,10 @@ pub struct AppSettings {
     /// System default records from the built-in microphone, else another
     /// real input, rather than a Bluetooth default.
     pub avoid_bluetooth_microphone: bool,
+    /// General › Advanced › Bluetooth audio (`bluetooth_audio`, macOS).
+    pub airpods_high_quality: bool,
+    pub keep_bluetooth_mic_warm: bool,
+    pub bluetooth_warm_timeout_minutes: u32,
     pub recording_audio_behavior: RecordingAudioBehavior,
     /// Fraction of the original output volume while ducking.
     pub recording_duck_volume: f32,
@@ -448,6 +459,7 @@ const MIGRATIONS: &[&str] = &[
     MEETING_SUMMARIES_MIGRATION,
     MEETING_LABS_SETTINGS_MIGRATION,
     labs::YEARLY_STATS_MERGE_MIGRATION,
+    bluetooth_audio::BLUETOOTH_AUDIO_GRADUATION_MIGRATION,
 ];
 #[cfg(not(hex_capture))]
 const MIGRATIONS: &[&str] = &[
@@ -457,6 +469,7 @@ const MIGRATIONS: &[&str] = &[
     MEETING_SUMMARIES_MIGRATION,
     MEETING_LABS_SETTINGS_MIGRATION,
     labs::YEARLY_STATS_MERGE_MIGRATION,
+    bluetooth_audio::BLUETOOTH_AUDIO_GRADUATION_MIGRATION,
 ];
 /// Scrawl's settings were read into `capture` once. Left out of
 /// `MIGRATIONS` so new settings import them too.
@@ -497,6 +510,10 @@ impl Default for AppSettings {
             sound_theme: crate::feedback::SoundSet::default(),
             microphone: None,
             avoid_bluetooth_microphone: true,
+            airpods_high_quality: false,
+            keep_bluetooth_mic_warm: false,
+            bluetooth_warm_timeout_minutes: bluetooth_audio::default_bluetooth_warm_timeout_minutes(
+            ),
             recording_audio_behavior: RecordingAudioBehavior::DoNothing,
             recording_duck_volume: DEFAULT_RECORDING_DUCK_VOLUME,
             pause_browser_media: false,
@@ -958,6 +975,7 @@ impl AppSettings {
         );
         chinese::apply_chinese_output(self.chinese_script, self.cjk_spacing);
         dictation_defaults::apply_dictation_defaults(self);
+        bluetooth_audio::apply_bluetooth_audio(self);
         crate::dictation::vocabulary::apply(&self.vocabulary, self.vocabulary_boost);
     }
 
@@ -1033,6 +1051,7 @@ impl AppSettings {
         self.migrate_meeting_summaries();
         self.migrate_meeting_labs();
         self.migrate_yearly_stats_lab();
+        self.migrate_bluetooth_audio_labs();
         #[cfg(hex_capture)]
         if !self.has_migration(ANNOTATE_DEFAULT_MIGRATION) {
             self.capture.enabled = true;
@@ -1053,27 +1072,6 @@ impl AppSettings {
         }
         self.meetings.summarize_with_apple_intelligence = None;
         self.meetings.summarize_with_opencode = None;
-    }
-
-    /// The four meeting labs that became Meetings › Settings rows carry
-    /// their switches over once; a separate audio retention stays only if
-    /// its lab was on, since it applied only then.
-    pub(super) fn migrate_meeting_labs(&mut self) {
-        if !self.has_migration(MEETING_LABS_SETTINGS_MIGRATION) {
-            let labs = &self.labs;
-            self.meetings.stop_when_call_ends |= labs.stop_when_call_ends == Some(true);
-            self.meetings.export.descriptive_filenames |=
-                labs.meeting_descriptive_filenames == Some(true);
-            self.meetings.export.notes_file |= labs.meeting_notes_file == Some(true);
-            if labs.expire_meeting_audio != Some(true) {
-                self.meetings.audio_retention = None;
-            }
-            self.migrations.push(MEETING_LABS_SETTINGS_MIGRATION.into());
-        }
-        self.labs.stop_when_call_ends = None;
-        self.labs.meeting_descriptive_filenames = None;
-        self.labs.meeting_notes_file = None;
-        self.labs.expire_meeting_audio = None;
     }
 
     fn has_migration(&self, id: &str) -> bool {

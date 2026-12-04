@@ -142,7 +142,7 @@ fn capable(input_uid: &str) -> Option<(AudioObjectID, AudioObjectID)> {
 /// the lab is on and the headset supports it. Blocks for at most
 /// [`ENGAGE_TIMEOUT`], usually a few hundred milliseconds.
 pub(super) fn engage(input_uid: &str) -> Option<Engagement> {
-    if !crate::labs::airpods_high_quality() {
+    if !crate::app_settings::airpods_high_quality() {
         // The lab was just turned off: a headset it still holds switches
         // back before this input opens, which would otherwise keep it in
         // call audio and the release waiting.
@@ -190,7 +190,7 @@ pub(super) fn engage(input_uid: &str) -> Option<Engagement> {
 /// holds the headset with the lab off, or runs a capable headset in call
 /// audio with the lab on. Such an input reopens once capture is idle.
 pub(crate) fn stale(input_uid: Option<&str>, holds: bool) -> bool {
-    let lab = crate::labs::airpods_high_quality();
+    let lab = crate::app_settings::airpods_high_quality();
     if holds {
         return !lab;
     }
@@ -200,7 +200,7 @@ pub(crate) fn stale(input_uid: Option<&str>, holds: bool) -> bool {
 /// Whether the system default input is a headset this lab keeps in Stereo
 /// HFP, so System default records from it instead of passing it over.
 pub(crate) fn default_input_capable() -> bool {
-    if !crate::labs::airpods_high_quality() {
+    if !crate::app_settings::airpods_high_quality() {
         return false;
     }
     hardware::default_input()

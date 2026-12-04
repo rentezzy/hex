@@ -19,7 +19,7 @@ mod tones;
 
 use hotkeys::check_shortcut;
 pub use hotkeys::{format_hotkey, parse_hotkey};
-use registry::{CAPTURE_KEYS, KEYS, Key, Kind, RETIRED};
+use registry::{ALIASES, CAPTURE_KEYS, KEYS, Key, Kind, RETIRED};
 
 /// One setting as `hex settings get` reports it.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -53,7 +53,7 @@ fn unavailable_under(name: &str, policy: crate::policy::Policy) -> Option<Contro
         ..access::Environment::current()
     };
     keys()
-        .find(|key| key.key == name)
+        .find(|key| key.key == canonical(name))
         .and_then(|key| access::check_write(key, &environment).err())
 }
 
@@ -138,7 +138,16 @@ pub fn list(settings: &AppSettings) -> Vec<SettingValue> {
 }
 
 /// One setting, or every setting under a prefix such as `meetings`.
+/// The key `name` is read and written under: itself, or where it moved.
+fn canonical(name: &str) -> &str {
+    ALIASES
+        .iter()
+        .find(|(alias, _)| *alias == name)
+        .map_or(name, |(_, key)| key)
+}
+
 pub fn get(settings: &AppSettings, name: &str) -> Result<Vec<SettingValue>, ControlError> {
+    let name = canonical(name);
     if name == RECOGNITION_HINTS {
         return Ok(vec![recognition_hints(settings)]);
     }
@@ -255,6 +264,7 @@ pub fn apply(
                 .into(),
         });
     }
+    let name = canonical(name);
     let key = keys()
         .find(|key| key.key == name)
         .ok_or_else(|| unknown(name))?;
@@ -484,7 +494,7 @@ pub fn apply_all(
             continue;
         }
         let key = keys()
-            .find(|key| key.key == name)
+            .find(|key| key.key == canonical(name))
             .ok_or_else(|| unknown(name))?;
         let raw = match (key.kind, value) {
             (Kind::Json, value) => value.to_string(),

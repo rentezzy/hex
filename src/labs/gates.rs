@@ -424,22 +424,6 @@ pub fn voice_isolation() -> bool {
     feature_on(Feature::VoiceIsolation)
 }
 
-/// Keep a Bluetooth dictation microphone warm across dictations on macOS
-/// instead of closing it on media playback or after the 20 s burst window
-/// (macOS; read at startup and on every owner reconcile pass).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn keep_bluetooth_mic_warm() -> bool {
-    feature_on(Feature::KeepBluetoothMicWarm)
-}
-
-/// Keep a Stereo HFP headset in 48 kHz stereo while Hex records from it
-/// (macOS; read as each Bluetooth input opens and when System default
-/// resolves).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn airpods_high_quality() -> bool {
-    feature_on(Feature::AirpodsHighQuality)
-}
-
 /// Capture dictation audio directly from connected AirPods over Bluetooth
 /// L2CAP/DoAP on Linux without switching stereo A2DP output into hands-free
 /// call audio (Linux; read where `AirPodsService` starts and on each audio
