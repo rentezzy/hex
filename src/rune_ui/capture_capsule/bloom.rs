@@ -65,6 +65,12 @@ pub(super) fn shade(u: f32, v: f32, aspect: f32, t: f32, level: f32) -> (f32, f3
 /// seconds, lit by the frame's own voice level.
 pub(super) fn fill(frame: &mut DotFrame, w: f32, h: f32, t: f32) {
     let pitch = frame.tuning.spacing.max(1.0);
+    // A pill caught mid-entry can be almost nothing; the field keeps a
+    // couple of dots' room so its shape never divides by zero.
+    let (w, h) = (
+        w.max(4.0 * pitch + 2.0 * MASK_INSET),
+        h.max(4.0 * pitch + 2.0 * MASK_INSET),
+    );
     let (field_w, field_h) = (w - 2.0 * INSET_X, h - 2.0 * INSET_Y);
     let mut columns = (field_w / pitch).floor().max(2.0) as usize;
     let rows = (field_h / pitch).floor().max(2.0) as usize;
@@ -128,5 +134,17 @@ mod tests {
             .fold(0.0_f32, f32::max);
         assert!(on_curve(0.1, 0.0) > 4.0 * off_curve);
         assert!(on_curve(0.9, 1.0) > 1.5 * on_curve(0.9, 0.0));
+    }
+
+    /// A pill caught at almost no size still fills a small, finite field.
+    #[test]
+    fn a_tiny_pill_still_fills_a_finite_field() {
+        let mut frame = super::super::scope::heard(vec![0.1; 30], 120.0)
+            .take()
+            .expect("a field that heard a voice has a frame");
+        fill(&mut frame, 0.0, 0.0, 1.0);
+        assert!(frame.columns >= 2 && frame.rows >= 2);
+        assert_eq!(frame.dots.len(), frame.columns * frame.rows);
+        assert!(frame.pose.width.is_finite() && frame.pose.width > 0.0);
     }
 }
