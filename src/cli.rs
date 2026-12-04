@@ -95,8 +95,8 @@ pub(super) enum TranscriptionBenchmarkBackend {
 pub(super) enum DevCommand {
     /// Evaluate a local cleanup checkpoint from NDJSON without starting the app.
     CleanupEval(dictation::cleanup::cleanup_eval::Args),
-    /// Send text through Labs › Post-process with your own model's saved
-    /// endpoint once, whether or not the lab is on, and print the result.
+    /// Send text once through Output › Post-processing's saved Custom
+    /// endpoint, whichever backend is chosen, and print the result.
     #[command(name = "post-process")]
     PostProcess {
         /// The transcript to post-process.

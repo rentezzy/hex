@@ -1058,13 +1058,20 @@ mod tests {
         }
     }
 
-    /// The Post-process with your own model sheet translates each thinking
+    /// Output › Post-processing translates each backend and thinking
     /// choice's name, which is not a literal at the call.
     #[test]
-    fn every_thinking_choice_string_has_every_language() {
-        use crate::app_settings::Thinking;
+    fn every_post_processing_choice_string_has_every_language() {
+        use crate::app_settings::{PostProcessBackend, Thinking};
         let table: std::collections::HashMap<_, _> = all_translations().copied().collect();
-        for english in Thinking::ALL.into_iter().map(Thinking::name) {
+        let backends = PostProcessBackend::ALL
+            .into_iter()
+            .map(PostProcessBackend::name);
+        for english in Thinking::ALL
+            .into_iter()
+            .map(Thinking::name)
+            .chain(backends)
+        {
             assert_every_language(&table, english);
         }
     }

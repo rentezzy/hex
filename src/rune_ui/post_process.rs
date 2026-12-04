@@ -29,9 +29,9 @@ const FIELD_WIDTH: f32 = 260.0;
 const NUMBER_WIDTH: f32 = 96.0;
 const SLIDER_WIDTH: f32 = 160.0;
 
-/// The text fields, and the saved text each started from: a field whose text
-/// still matches its base follows the saved setting, and one that differs is
-/// a draft.
+/// The text fields, and the saved settings they started from: a field whose
+/// value (as it would save: trimmed, parsed) still matches its base follows
+/// the saved setting, and one that differs is a draft.
 #[derive(Default)]
 pub(super) struct PostProcessFields {
     endpoint: TextEdit,
@@ -40,7 +40,7 @@ pub(super) struct PostProcessFields {
     prompt: TextEdit,
     max_tokens: TextEdit,
     timeout: TextEdit,
-    base: [String; 6],
+    base: PostProcessSettings,
     /// The temperature while the slider is dragged, saved when it lets go.
     temperature_drag: Option<f64>,
 }
@@ -57,10 +57,18 @@ fn texts(settings: &PostProcessSettings) -> [String; 6] {
     ]
 }
 
+/// The API key's field, which never shows its text.
+const API_KEY: usize = 2;
+/// The fields a preset fills: endpoint, model, and prompt.
+const PRESET_FIELDS: [usize; 3] = [0, 1, 3];
+
 impl PostProcessFields {
     pub(super) fn of(settings: &PostProcessSettings) -> Self {
         let mut fields = Self::default();
-        fields.reload(settings);
+        for index in 0..6 {
+            fields.load(index, settings);
+        }
+        fields.base = settings.clone();
         fields
     }
 
@@ -75,45 +83,42 @@ impl PostProcessFields {
         ]
     }
 
-    fn fields(&self) -> [&TextEdit; 6] {
-        [
-            &self.endpoint,
-            &self.model,
-            &self.api_key,
-            &self.prompt,
-            &self.max_tokens,
-            &self.timeout,
-        ]
+    /// Field `index` from `settings`, dropping its draft.
+    fn load(&mut self, index: usize, settings: &PostProcessSettings) {
+        let edit = TextEdit::new(texts(settings)[index].clone());
+        *self.fields_mut()[index] = if index == API_KEY {
+            edit.secure()
+        } else {
+            edit
+        };
     }
 
-    /// Every field from `settings`, dropping drafts.
-    fn reload(&mut self, settings: &PostProcessSettings) {
-        let texts = texts(settings);
-        for (field, value) in self.fields_mut().into_iter().zip(texts.iter()) {
-            *field = TextEdit::new(value.clone());
+    /// Whether field `index` would save as `settings` already has it.
+    fn matches(&self, index: usize, settings: &PostProcessSettings) -> bool {
+        match index {
+            0 => self.endpoint.text.trim() == settings.endpoint,
+            1 => self.model.text.trim() == settings.model,
+            2 => self.api_key.text.trim() == settings.api_key,
+            3 => self.prompt.text == settings.prompt,
+            4 => max_tokens(&self.max_tokens.text) == Some(settings.max_tokens),
+            _ => timeout_ms(&self.timeout.text) == Some(settings.timeout_ms),
         }
-        self.api_key = std::mem::take(&mut self.api_key).secure();
-        self.base = texts;
     }
 
-    /// Follows a save: each field that isn't a draft takes the saved text,
+    /// Follows a save: each field that isn't a draft takes the saved value,
     /// so typing elsewhere keeps its caret and `hex settings` changes show.
+    /// A draft another writer changed under it stays a draft.
     pub(super) fn follow(&mut self, settings: &PostProcessSettings) {
-        let texts = texts(settings);
-        let base = std::mem::take(&mut self.base);
-        for (index, field) in self.fields_mut().into_iter().enumerate() {
-            if field.text == base[index] && field.text != texts[index] {
-                *field = TextEdit::new(texts[index].clone());
-                if index == 2 {
-                    *field = std::mem::take(field).secure();
-                }
+        let base = std::mem::replace(&mut self.base, settings.clone());
+        for index in 0..6 {
+            if self.matches(index, &base) && !self.matches(index, settings) {
+                self.load(index, settings);
             }
         }
-        self.base = texts;
     }
 
     fn dirty(&self, index: usize) -> bool {
-        self.fields()[index].text != self.base[index]
+        !self.matches(index, &self.base)
     }
 
     /// Applies each draft that is valid to `settings`.
@@ -128,7 +133,7 @@ impl PostProcessFields {
         if self.dirty(1) {
             saved.model = self.model.text.trim().to_owned();
         }
-        if self.dirty(2) && api_key_problem(&self.api_key.text, &saved.endpoint).is_none() {
+        if self.dirty(API_KEY) && api_key_problem(&self.api_key.text, &saved.endpoint).is_none() {
             saved.api_key = self.api_key.text.trim().to_owned();
         }
         if self.dirty(3) {
@@ -192,18 +197,14 @@ fn save(ui: &mut Ui, change: impl FnOnce(&mut PostProcessSettings)) {
     ui.update(|settings| change(&mut settings.dictation_processing.post_process));
 }
 
-/// Fills the endpoint, model, prompt, and thinking from `preset`, dropping
-/// those fields' drafts.
+/// Fills the endpoint, model, prompt, and thinking from `preset`. Those
+/// fields drop their drafts first, so the save carries the preset and, once
+/// it lands, `follow` shows it; a failed save leaves them showing what is
+/// saved.
 fn fill(ui: &mut Ui, preset: Preset) {
-    let mut chosen = ui.settings.dictation_processing.post_process.clone();
-    preset.apply(&mut chosen);
-    for (index, value) in texts(&chosen)
-        .into_iter()
-        .enumerate()
-        .filter(|(i, _)| [0, 1, 3].contains(i))
-    {
-        *ui.post_process.fields_mut()[index] = TextEdit::new(value.clone());
-        ui.post_process.base[index] = value;
+    let saved = ui.post_process.base.clone();
+    for index in PRESET_FIELDS {
+        ui.post_process.load(index, &saved);
     }
     save(ui, |settings| preset.apply(settings));
 }
@@ -546,6 +547,31 @@ mod tests {
         fields.follow(&saved);
         assert_eq!(fields.model.text, "typing");
         assert_eq!(fields.endpoint.text, "http://127.0.0.1:11434/v1");
+    }
+
+    #[test]
+    fn a_saved_untidy_value_follows_later_changes_from_elsewhere() {
+        let mut settings = AppSettings::default();
+        let mut fields = PostProcessFields::of(&settings.dictation_processing.post_process);
+        fields.api_key = TextEdit::new("sk-old\n").secure();
+        fields.max_tokens = TextEdit::new("");
+        fields.timeout = TextEdit::new("1,5");
+        fields.project(&mut settings);
+        fields.follow(&settings.dictation_processing.post_process);
+        for index in 0..6 {
+            assert!(!fields.dirty(index), "field {index} stays a draft");
+        }
+        let elsewhere = &mut settings.dictation_processing.post_process;
+        elsewhere.api_key.clear();
+        elsewhere.max_tokens = 256;
+        elsewhere.timeout_ms = 9_000;
+        fields.follow(&settings.dictation_processing.post_process);
+        let mut again = settings.clone();
+        fields.project(&mut again);
+        assert_eq!(again, settings, "no stale field writes back");
+        assert!(fields.api_key.text.is_empty());
+        assert_eq!(fields.max_tokens.text, "256");
+        assert_eq!(fields.timeout.text, "9");
     }
 
     #[test]
