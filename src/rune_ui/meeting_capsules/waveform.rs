@@ -1,5 +1,7 @@
 //! The dictation HUD's listening field, drawn into the recording header. The
-//! capsule supplies the surface and timer; there is no HUD window.
+//! capsule supplies the surface and timer; there is no HUD window. Annotate's
+//! recording capsule draws the same field after its timer
+//! (`capture_capsule::scope`).
 use super::panel;
 use super::{Capsule, State, meeting};
 use crate::dictation::indicator::{DictationIndicatorEvent as Event, DotFrame, IndicatorModel};
@@ -29,7 +31,7 @@ pub(super) fn slot(width: f32) -> rune::El {
         .a11y_hidden()
 }
 
-pub(super) struct Listening {
+pub(crate) struct Listening {
     model: IndicatorModel,
     drawn: Option<DotFrame>,
     last: Instant,
@@ -67,7 +69,7 @@ impl Listening {
             0.
         }
     }
-    pub(super) fn new(now: Instant) -> Self {
+    pub(crate) fn new(now: Instant) -> Self {
         // Same optical size, pitch, voice response and shader as dictation;
         // just fewer columns to leave room for the timer.
         let tuning = Tuning {
@@ -93,7 +95,7 @@ impl Listening {
     /// same field with more or fewer columns at its free end, in the frame
     /// that asks. The open header and the notch island spread the same
     /// scope; this one follows a wall, so it has no spring of its own.
-    pub(super) fn fit(&mut self, room: f32, hold: Hold) {
+    pub(crate) fn fit(&mut self, room: f32, hold: Hold) {
         if self.span == (room, hold) {
             return;
         }
@@ -104,6 +106,26 @@ impl Listening {
             let frame = self.model.frame();
             self.draw(frame);
         }
+    }
+
+    /// Follows Reduce Motion from the next sample on.
+    pub(crate) fn set_reduced(&mut self, reduced: bool) {
+        self.reduced = reduced;
+    }
+
+    /// Whether the field still moves: lit, or letting go of its light.
+    pub(crate) fn moving(&self) -> bool {
+        self.presence.x > 0.0
+    }
+
+    /// The field as last sampled, taken out to paint while its owner is
+    /// borrowed by the frame; [`Self::put`] gives it back.
+    pub(crate) fn take(&mut self) -> Option<DotFrame> {
+        self.drawn.take()
+    }
+
+    pub(crate) fn put(&mut self, drawn: DotFrame) {
+        self.drawn = Some(drawn);
     }
 
     fn draw(&mut self, mut drawn: DotFrame) {
@@ -128,7 +150,7 @@ impl Listening {
     }
 
     /// After the last buffer fades to an unlit field, don't run the braid or redraw.
-    pub(super) fn sample(&mut self, now: Instant, [mic, system]: [f32; 2]) -> bool {
+    pub(crate) fn sample(&mut self, now: Instant, [mic, system]: [f32; 2]) -> bool {
         let dt = now.saturating_duration_since(self.last).as_secs_f32();
         if dt == 0. && self.drawn.is_some() {
             return false;
@@ -362,25 +384,50 @@ pub(super) fn fit(c: &mut Capsule) {
 }
 
 #[derive(Default)]
-pub(super) struct Ink(Option<(DeviceKey, Painter)>);
+pub(super) struct Ink(Field);
 
 impl Compositor<Capsule> for Ink {
     fn render(&mut self, f: &mut Frame<'_, Capsule>) {
         f.draw_ui();
         let Some((rect, opacity)) = f.rt.presented(KEY) else {
-            self.0 = None;
+            self.0 = Field::default();
             return;
         };
-        let dev = f.device_key();
-        let scale = f.rt.env.scale;
         fit(&mut f.rt.state);
         let Some(wave) = f.rt.state.waveform.as_mut() else {
             return;
         };
         wave.reduced = f.rt.reduced_motion;
-        let Some(drawn) = wave.drawn.as_mut() else {
+        // The field is composited after the UI, so it must inherit the
+        // header's presented opacity explicitly during the offer handoff.
+        let opacity = opacity * wave.fade;
+        let Some(mut drawn) = wave.drawn.take() else {
             return;
         };
+        self.0.paint(f, rect, opacity, &mut drawn);
+        if let Some(wave) = f.rt.state.waveform.as_mut() {
+            wave.drawn = Some(drawn);
+        }
+    }
+}
+
+/// Paints a [`Listening`] field over a keyed element's presented rect, in
+/// any overlay's compositor, after its UI.
+#[derive(Default)]
+pub(crate) struct Field(Option<(DeviceKey, Painter)>);
+
+impl Field {
+    /// Draws `drawn` over `rect` (points) at `opacity`. Nothing is drawn
+    /// while the rect is empty, faded out, or reaches past the target.
+    pub(crate) fn paint<S>(
+        &mut self,
+        f: &mut Frame<'_, S>,
+        rect: [f32; 4],
+        opacity: f32,
+        drawn: &mut DotFrame,
+    ) {
+        let dev = f.device_key();
+        let scale = f.rt.env.scale;
         let px = rect.map(|v| v * scale);
         if opacity < 0.001
             || px[2] < 1.0
@@ -405,9 +452,7 @@ impl Compositor<Capsule> for Ink {
             self.0 = Some((dev, Painter::dots_only(f.device, f.format)));
         }
         let painter = &self.0.as_ref().unwrap().1;
-        // The field is composited after the UI, so it must inherit the
-        // header's presented opacity explicitly during the offer handoff.
-        drawn.pose.opacity = opacity * wave.fade;
+        drawn.pose.opacity = opacity;
         let uniforms = painter.write(drawn, Default::default(), target, |buf, bytes| {
             f.queue.write_buffer(buf, 0, bytes)
         });

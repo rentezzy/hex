@@ -115,7 +115,14 @@ fn option(
 /// Renders the inline `Always…` rule configurator right under the capsule,
 /// `x` and `w` its shell's, so the two share their side walls as the
 /// Send-to list and its capsule do.
-pub(super) fn always_view(p: Paint, config: &AlwaysConfig, x: f32, w: f32, reduced: bool) -> El {
+pub(super) fn always_view(
+    p: Paint,
+    config: &AlwaysConfig,
+    x: f32,
+    w: f32,
+    bottom: bool,
+    reduced: bool,
+) -> El {
     let k = p.k;
     let c = &k.c;
     let mut body = col()
@@ -266,10 +273,12 @@ pub(super) fn always_view(p: Paint, config: &AlwaysConfig, x: f32, w: f32, reduc
         .size(w, p.hair)
         .fill(c.border_weak);
     let blur = if reduced { 0.0 } else { PRESENCE_BLUR };
+    let y = LIST_Y + super::edge::hanging(bottom, h);
+    let drop = if bottom { LIST_DROP } else { -LIST_DROP };
     let mut panel = el()
         .key("always-popover")
         .trace_name("always-popover")
-        .absolute(x, LIST_Y)
+        .absolute(x, y)
         .size(w, h)
         .radius(POP_RADIUS);
     let glass = glass::on();
@@ -293,7 +302,7 @@ pub(super) fn always_view(p: Paint, config: &AlwaysConfig, x: f32, w: f32, reduc
         .on_hover_change(|s: &mut CapsuleState, on, tx| s.hover(Part::List, on, tx))
         .on_pointer_move_local(|s: &mut CapsuleState, _, tx| s.pointer_moved(tx))
         .transition(
-            Transition::offset(0.0, -LIST_DROP)
+            Transition::offset(0.0, drop)
                 .combined(Transition::opacity())
                 .combined(Transition::blur(blur))
                 .springs(SpringPair::new(

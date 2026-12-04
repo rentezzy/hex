@@ -9,7 +9,9 @@
 //! and Rune's springs animate between commits. The red dot, the spinner,
 //! the shimmer on "Processing…", and the edge glow animate through `Live`
 //! values a meter thread publishes, and the timer through a `LiveText`,
-//! without re-running the view.
+//! without re-running the view. A recording that hears a microphone shows
+//! the dictation HUD's Dot scope after its timer ([`scope`]). It rests under
+//! the menu bar, or over the Dock where the dictation HUD does ([`edge`]).
 //!
 //! Ported from Scrawl's Rune capsule (`scrawl-pill-lab`, `rune_pill`); its
 //! colours are the OpenCode theme's, so it follows the system appearance.
@@ -17,13 +19,17 @@
 mod always_view;
 mod badge;
 mod dock;
+mod edge;
 pub(crate) mod feed;
 pub(crate) mod flow;
 pub(crate) mod ink;
 mod list_view;
+#[cfg(all(test, target_os = "macos"))]
+mod looks;
 pub(crate) mod picker;
 #[cfg(target_os = "macos")]
 pub(crate) mod recording_dim;
+mod scope;
 pub(crate) mod surface;
 #[cfg(target_os = "macos")]
 pub(crate) mod toolbar;
@@ -48,10 +54,10 @@ use rune::{
 use self::flow::{Action, Cue, Done, Flow, Footer, Input, Lead, List, Mode, Pres};
 use self::list_view::*;
 use self::surface::{
-    CHIP_H, HEADER_H, HINT_GAP, Id, LEAD_TEXT_X, LEVEL_GAP, LEVEL_W, LIST_PAD, LIST_Y, PANEL_H,
-    PANEL_W, PROCESSING_TEXT_X, ROW_H, SEG_ICON, SEG_ICON_GAP, Shown, Surface, THUMB_H,
-    THUMB_RADIUS, THUMB_W, THUMB_X, chord, clock_width, corner, done_style, done_text_x, ellipsize,
-    measure, medium, processing, small,
+    CHIP_H, HEADER_H, HINT_GAP, Id, LEAD_TEXT_X, LEVEL_W, LIST_PAD, LIST_Y, PANEL_H, PANEL_W,
+    PROCESSING_TEXT_X, ROW_H, SEG_ICON, SEG_ICON_GAP, Shown, Surface, THUMB_H, THUMB_RADIUS,
+    THUMB_W, THUMB_X, chord, clock_width, corner, done_style, done_text_x, ellipsize, measure,
+    medium, processing, small,
 };
 use self::view::*;
 use super::controls::{CAPSULE, Paint};
@@ -119,13 +125,6 @@ struct Meter {
     shimmer_at: [f32; GLYPHS],
     /// The glow inside the capsule's edge while it changes width.
     glow: Live<f32>,
-    /// The microphone's level after the timer: each bar's rect, and how
-    /// lit they are.
-    level_bars: [Live<[f32; 4]>; 3],
-    level_ink: Live<f32>,
-    /// The level the bars show and the animation second it was last
-    /// followed at.
-    heard: Arc<Mutex<(f32, f64)>>,
     /// A morph's settle time in seconds (`f32` bits) for the thread to
     /// start a glow; 0 when none.
     kick: Arc<AtomicU32>,
@@ -169,9 +168,6 @@ impl Meter {
                 std::array::from_fn(|k| (glyphs[k].1 + glyphs[k].2 * 0.5) / total)
             },
             glow: Live::new(0.0),
-            level_bars: std::array::from_fn(|k| Live::new(level_bar(k, 0.0))),
-            level_ink: Live::new(level_ink(0.0)),
-            heard: Arc::default(),
             kick: Arc::default(),
             activity: Arc::default(),
             reduced: Arc::default(),
@@ -223,10 +219,6 @@ impl Meter {
         if active {
             self.publish(t);
         }
-        if activity == 1 {
-            let peak = crate::capture_host::recording_level().unwrap_or(0.0);
-            self.hear(peak, t);
-        }
         let kick = f32::from_bits(self.kick.swap(0, Ordering::AcqRel));
         let mut glow = self.glowing.lock().unwrap_or_else(|e| e.into_inner());
         if kick > 0.0 {
@@ -269,25 +261,6 @@ impl Meter {
         }
     }
 
-    /// Follows the microphone's latest `peak` at animation second `t`:
-    /// the bars rise at once and fall over a third of a second.
-    fn hear(&self, peak: f32, t: f64) {
-        let mut heard = self.heard.lock().unwrap_or_else(|e| e.into_inner());
-        let (level, at) = *heard;
-        let dt = (t - at).clamp(0.0, 0.1) as f32;
-        let level = (peak * 3.0).clamp(0.0, 1.0).max(level - dt * 3.0);
-        *heard = (level, t);
-        self.show_level(level);
-    }
-
-    /// The bars at `level`, 0 to 1.
-    fn show_level(&self, level: f32) {
-        for (k, bar) in self.level_bars.iter().enumerate() {
-            bar.set(level_bar(k, level));
-        }
-        self.level_ink.set(level_ink(level));
-    }
-
     fn wake(&self) {
         if let Some(thread) = self.thread.get() {
             thread.unpark();
@@ -295,8 +268,8 @@ impl Meter {
     }
 }
 
-/// The level meter's bars: uneven at rest too, so they never read as an
-/// ellipsis.
+/// The Screenshots toolbar's level meter's bars: uneven at rest too, so
+/// they never read as an ellipsis.
 const LEVEL_WEIGHTS: [f32; 3] = [0.6, 1.0, 0.75];
 
 /// Bar `k`'s rect in the meter's box at `level`, in whole points so a
@@ -460,6 +433,8 @@ pub(crate) struct CapsuleState {
     presence: Presence,
     /// Its place beside the meeting capsules (`desktop::overlay_dock`).
     dock: dock::Docked,
+    /// The recording's listening field, while it hears a microphone.
+    scope: Option<Box<crate::rune_ui::meeting_capsules::waveform::Listening>>,
     /// The keys Hex's tap hands the capsule ([`Flow::keys`]): the overlay
     /// never takes focus.
     keys: Option<(
@@ -504,6 +479,7 @@ impl CapsuleState {
             overlay: None,
             presence: Presence::Down,
             dock: dock::Docked::default(),
+            scope: None,
             keys: None,
             hovering: [false; 2],
             caret_since: None,
@@ -517,13 +493,13 @@ impl CapsuleState {
         }
     }
 
-    /// A recording still that shows its microphone at `level`, 0 to 1.
+    /// A recording still whose field has heard `levels`, one a frame.
     #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
-    pub(crate) fn hearing(mut self, level: f32) -> Self {
+    pub(crate) fn hearing(mut self, levels: Vec<f32>) -> Self {
         let pres = self.surface.pres.clone();
         self.surface.metered = true;
         self.surface = std::mem::take(&mut self.surface).settled(pres);
-        self.live.meter.show_level(level);
+        self.scope = Some(scope::heard(levels));
         self
     }
 
@@ -730,6 +706,10 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
     }
     s.now = now;
     s.surface.reduced = s.reduced.get();
+    // The edge is read for each show and kept while it shows.
+    if !s.presence.is_shown() {
+        s.surface.bottom = edge::bottom();
+    }
     s.flow
         .set_shortcut_pastes(crate::labs::annotate_shortcut_pastes());
     s.flow
@@ -761,6 +741,8 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
             changed |= s.surface.set_metered(metered, now);
         }
         changed |= s.surface.set_badge(crate::labs::unified_capture(), now);
+        let level = crate::capture_host::recording_level();
+        changed |= scope::feed(s, std::time::Instant::now(), level, tx);
     }
     changed |= s.flow.tick(now);
     s.sound();
@@ -841,8 +823,8 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
         && (replaced && !hidden || !prev.is_shown())
         && let Some(overlay) = &s.overlay
     {
-        s.dock.measure();
-        place(overlay, s.dock.margin());
+        s.dock.measure(s.surface.bottom);
+        place(overlay, s.dock.edge(), s.dock.margin());
     }
 
     let earliest = |wake: Option<f64>, at: Option<f64>| match (wake, at) {
@@ -878,10 +860,12 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
             overlay.hide();
         }
     }
-    crate::capture_host::set_capsule_pill(shown.then_some(s.surface.shell));
-    // Under the menu bar it clears the meeting capsules, and moves again as
-    // they move, show, or go; an open routing list or Always… popover extends
-    // the claimed height so the capture bar and HUD step below it.
+    crate::capture_host::set_capsule_pill(
+        shown.then_some(edge::pill(s.surface.shell, s.surface.bottom)),
+    );
+    // On its edge it clears the meeting capsules, and moves again as they
+    // move, show, or go; an open routing list or Always… popover extends the
+    // claimed height so the capture bar and HUD step past it.
     let drop_bottom = match &s.surface.pres {
         Pres::Done(Done {
             open: Some((_, list)),
@@ -896,7 +880,7 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
     if s.dock.sync(shown, s.surface.shell, drop_bottom)
         && let Some(overlay) = &s.overlay
     {
-        place(overlay, s.dock.margin());
+        place(overlay, s.dock.edge(), s.dock.margin());
     }
     // The picker follows the pointer between displays.
     if prev.follow() != next.follow()
@@ -926,17 +910,18 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// Moves the overlay to where the capsule rests: under the menu bar,
-/// `margin` points from the top.
-fn place(overlay: &OverlayHandle<CapsuleState>, margin: f32) {
-    use rune::{Align, DisplayTarget, OverlayPlacement, ScreenEdge};
+/// Moves the overlay to where the capsule rests: under the menu bar or over
+/// the Dock, its panel `margin` points from that edge of the display.
+fn place(overlay: &OverlayHandle<CapsuleState>, edge: rune::ScreenEdge, margin: f32) {
+    use rune::{Align, DisplayTarget, OverlayPlacement};
     overlay.set_display(DisplayTarget::UnderPointer);
     overlay.set_placement(Some(OverlayPlacement::Edge {
-        edge: ScreenEdge::Top,
+        edge,
         margin,
         align: Align::Center,
         inset: 0.0,
     }));
+    crate::capture_host::capsule_pill_moved();
 }
 
 /// Takes, changes, or lets go of the keys the capsule wants from Hex's tap.
@@ -1013,7 +998,8 @@ pub(crate) struct CaptureCapsule {
 }
 
 /// Panel points from the screen's top to the panel's: the capsule rests
-/// just under the menu bar.
+/// just under the menu bar. On the bottom edge [`dock::Docked`] works the
+/// margin out from the Dock and the dictation HUD's gap.
 pub(crate) const PANEL_MARGIN: f32 = 14.0;
 
 impl CaptureCapsule {
@@ -1248,16 +1234,23 @@ pub(crate) fn trace_channels(rt: &mut Runtime<CapsuleState>) {
     }
 }
 
-/// Draws Rune's frame and, with `HEX_CAPSULE_TRACE=<file>` set when the
-/// overlay starts, writes the motion-lint trace.
+/// Draws Rune's frame and the recording's field over it ([`scope`]) and,
+/// with `HEX_CAPSULE_TRACE=<file>` set when the overlay starts, writes the
+/// motion-lint trace.
 #[derive(Default)]
 struct TraceFrames {
     started: bool,
+    field: crate::rune_ui::meeting_capsules::waveform::Field,
 }
 
 impl Compositor<CapsuleState> for TraceFrames {
+    fn features(&self) -> wgpu::Features {
+        crate::rune_hud::Painter::FEATURES
+    }
+
     fn render(&mut self, f: &mut Frame<'_, CapsuleState>) {
         f.draw_ui();
+        scope::paint(&mut self.field, f);
         if !std::mem::replace(&mut self.started, true)
             && let Some(path) = std::env::var_os("HEX_CAPSULE_TRACE")
             && let Ok(file) = std::fs::File::create(path)

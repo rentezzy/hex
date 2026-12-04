@@ -67,9 +67,7 @@ pub(crate) const CLOSE_HUG: f32 = 6.0;
 pub(crate) const CHIP_PX: f32 = 12.0;
 /// After the lead's text, equal to the dot's 12 pt inset.
 const LEAD_TRAIL: f32 = 12.0;
-/// The microphone's level after the timer: three 2 pt bars 2 pt apart, 6 pt
-/// after the digits.
-pub(crate) const LEVEL_GAP: f32 = 6.0;
+/// The Screenshots toolbar's microphone level: three 2 pt bars 2 pt apart.
 pub(crate) const LEVEL_W: f32 = 10.0;
 /// A mode chip: its icon, the gap after it, and the padding inside its
 /// 28 pt box. The icon's ink sits inside its square, so its side is trimmed
@@ -149,8 +147,9 @@ pub(crate) fn done_style() -> TextStyle {
     medium()
 }
 
-/// The capsule unfolds from this fraction of its height, anchored on its
-/// top edge.
+/// The capsule unfolds from this fraction of its height, anchored on the
+/// edge it rests against: its top under the menu bar, its bottom over the
+/// Dock.
 const TOP_FROM: f32 = 0.7;
 
 thread_local! {
@@ -584,7 +583,7 @@ pub(crate) fn layout(pres: &Pres, clock: &str) -> ([f32; 4], Vec<Item>) {
     layout_at(pres, clock, false, false)
 }
 
-/// A `metered` recording shows its microphone's level after the timer; with
+/// A `metered` recording shows its microphone's field after the timer; with
 /// `badge` an Annotate recording's pen is the pill that names its mode
 /// ([`super::badge`]).
 pub(crate) fn layout_at(
@@ -625,7 +624,11 @@ pub(crate) fn layout_at(
             discarding,
             pen,
         } => {
-            let level = if metered { LEVEL_GAP + LEVEL_W } else { 0.0 };
+            let level = if metered {
+                super::scope::GAP + super::scope::WIDTH
+            } else {
+                0.0
+            };
             let lead = LEAD_TEXT_X + clock_width(clock) + level + LEAD_TRAIL;
             raw.push((Id::Lead, String::new(), lead, false));
             // The chips' row lines up with the picker's, so the pen waits
@@ -737,9 +740,16 @@ pub(crate) fn layout_at(
 }
 
 /// Where the capsule enters from and leaves to: its own width,
-/// [`TOP_FROM`] of its height.
-fn pose(rest: [f32; 4]) -> [f32; 4] {
-    [rest[0], rest[1], rest[2], rest[3] * TOP_FROM]
+/// [`TOP_FROM`] of its height, held by its top, or by its bottom when it
+/// rests on the display's `bottom` edge.
+fn pose(rest: [f32; 4], bottom: bool) -> [f32; 4] {
+    let height = rest[3] * TOP_FROM;
+    let y = if bottom {
+        rest[1] + rest[3] - height
+    } else {
+        rest[1]
+    };
+    [rest[0], y, rest[2], height]
 }
 
 /// Something mounted in the capsule. Its key carries a generation, so a
@@ -770,8 +780,12 @@ impl Shown {
 pub(crate) struct Surface {
     pub(crate) pres: Pres,
     pub(crate) clock: String,
-    /// A recording shows its microphone's level after the timer.
+    /// A recording shows its microphone's field after the timer.
     pub(crate) metered: bool,
+    /// It rests on the display's bottom edge, over the Dock, as the
+    /// dictation HUD does: the view draws the pill at the panel's bottom
+    /// and opens what hangs from it upward ([`super::edge`]).
+    pub(crate) bottom: bool,
     /// Labs › Unified capture: an Annotate recording's pen names its mode.
     pub(crate) badge: bool,
     pub(crate) reduced: bool,
@@ -810,9 +824,10 @@ impl Surface {
             pres: Pres::Hidden,
             clock: "0:00".into(),
             metered: false,
+            bottom: false,
             badge: false,
             reduced: false,
-            shell: pose(shell),
+            shell: pose(shell, false),
             shell_on: false,
             shell_motion: tuning::get().island,
             shell_fade: tuning::get().island_scale,
@@ -835,7 +850,11 @@ impl Surface {
     pub(crate) fn settled(mut self, pres: Pres) -> Self {
         let (rest, items) = layout_at(&pres, &self.clock, self.metered, self.badge);
         self.shell_on = !matches!(pres, Pres::Hidden);
-        self.shell = if self.shell_on { rest } else { pose(rest) };
+        self.shell = if self.shell_on {
+            rest
+        } else {
+            pose(rest, self.bottom)
+        };
         self.items = items
             .iter()
             .map(|item| self.shown(item, tuning::get().island))
@@ -939,7 +958,7 @@ impl Surface {
             // it fades, and every item leaves with it. Under Reduce Motion
             // it stays where it is and only fades.
             if !self.reduced {
-                self.shell = pose(self.shell);
+                self.shell = pose(self.shell, self.bottom);
             }
             let motion = tuning::get().island_scale;
             self.shell_on = false;
@@ -955,7 +974,11 @@ impl Surface {
             // Entry: this commit puts the capsule at its origin pose,
             // invisibly and instantly; the next frame springs it to rest.
             // Under Reduce Motion it starts at rest and only fades in.
-            self.shell = if self.reduced { rest } else { pose(rest) };
+            self.shell = if self.reduced {
+                rest
+            } else {
+                pose(rest, self.bottom)
+            };
             self.shell_on = false;
             self.instant = true;
             self.items.clear();
@@ -1109,18 +1132,45 @@ mod tests {
         })
     }
 
-    /// A recording that shows its microphone's level makes room for it
+    /// A recording that hears its microphone makes room for its field
     /// after the timer, and only then.
     #[test]
-    fn a_metered_recording_makes_room_for_its_level() {
+    fn a_metered_recording_makes_room_for_its_field() {
         let (plain, _) = layout_at(&recording(false), "0:07", false, false);
         let (metered, _) = layout_at(&recording(false), "0:07", true, false);
-        assert!((metered[2] - plain[2] - (LEVEL_GAP + LEVEL_W)).abs() < 1e-3);
+        let field = super::super::scope::GAP + super::super::scope::WIDTH;
+        assert!((metered[2] - plain[2] - field).abs() < 1e-3);
         let (processing, _) = layout_at(&Pres::Processing, "0:07", false, false);
         assert_eq!(
             layout_at(&Pres::Processing, "0:07", true, false).0,
             processing
         );
+    }
+
+    /// On the bottom edge the capsule unfolds from its bottom, the side
+    /// against the Dock, and leaves the same way; under the menu bar, from
+    /// its top.
+    #[test]
+    fn the_capsule_unfolds_from_the_edge_it_rests_on() {
+        for bottom in [false, true] {
+            let mut s = Surface::new();
+            s.bottom = bottom;
+            s.set(recording(false), 0.0);
+            let (rest, _) = layout_at(&s.pres, &s.clock, s.metered, s.badge);
+            let held = |shell: [f32; 4]| {
+                if bottom {
+                    shell[1] + shell[3]
+                } else {
+                    shell[1]
+                }
+            };
+            assert!(s.shell[3] < rest[3], "it enters from its pose");
+            assert!((held(s.shell) - held(rest)).abs() < 1e-3);
+            let now = run(&mut s, 0.0, 1.0);
+            assert_eq!(s.shell, rest);
+            s.set(Pres::Hidden, now);
+            assert!((held(s.shell) - held(rest)).abs() < 1e-3);
+        }
     }
 
     /// Under Reduce Motion the capsule never travels: it comes in at rest,

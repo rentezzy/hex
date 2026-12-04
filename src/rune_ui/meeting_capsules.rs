@@ -71,7 +71,7 @@ mod stage;
 mod state;
 mod stay;
 mod throw;
-mod waveform;
+pub(crate) mod waveform;
 
 use auto_started::dismiss_button;
 pub(super) use panel::meeting_agent_prompt;
