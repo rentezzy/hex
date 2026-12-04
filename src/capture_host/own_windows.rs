@@ -44,6 +44,23 @@ impl OwnWindowIds {
     }
 }
 
+/// The capsule's pill on screen while it shows, `[x, y, w, h]` in global
+/// points from the top left: where the ink leaves the pointer to the
+/// capsule. Reads the window list, so call it as drawing starts, not per
+/// frame.
+#[cfg(target_os = "macos")]
+pub fn capsule_pill_on_screen() -> Option<[f32; 4]> {
+    let pill = (*super::CAPSULE_PILL
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()))?;
+    let window = OWN_WINDOWS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .capsule?;
+    let [x, y] = super::panel_origin(&scrawl_capture::windows::raw_windows(), window)?;
+    Some([x as f32 + pill[0], y as f32 + pill[1], pill[2], pill[3]])
+}
+
 /// Which of Hex's windows a capture leaves out.
 #[derive(Clone, Copy, Debug)]
 pub enum OwnWindow {

@@ -29,13 +29,26 @@ impl Flow {
     pub(crate) fn click(&mut self, id: super::super::surface::Id, now: f64) -> Vec<Action> {
         let before = self.phase.clone();
         let cued = self.cues.len();
-        let actions = self.press(id, now);
+        let mut actions = self.press(id, now);
+        // Another of the recording capsule's tools puts the pen down, so
+        // the pointer is a pointer again for what it opens.
+        if self.drawing
+            && matches!(before, Phase::Recording { .. })
+            && matches!(
+                id,
+                super::super::surface::Id::Source
+                    | super::super::surface::Id::Cancel
+                    | super::super::surface::Id::Close
+                    | super::super::surface::Id::Mode(_)
+            )
+        {
+            actions.insert(0, Action::PenOff);
+        }
         // A click that became an input cued already.
         if self.cues.len() == cued {
             self.cue(&before, &actions);
         }
         self.track_undo(&actions, now);
-        let mut actions = actions;
         actions.extend(self.hold_countdown(now));
         actions
     }

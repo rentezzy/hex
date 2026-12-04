@@ -238,6 +238,15 @@ impl Drawing {
         self.mode = Mode::Off;
     }
 
+    /// The pen pressed before the starting capture attached its input: it
+    /// turns on at attach, and a second press before then takes it back.
+    fn toggle_pending(&mut self) {
+        self.mode = match self.mode {
+            Mode::PendingPen => Mode::Off,
+            _ => Mode::PendingPen,
+        };
+    }
+
     /// Called when the capture engine attaches its input sink. Returns `true`
     /// if a pending `hex annotate draw` pen just turned on.
     fn on_attach(&mut self) -> bool {
@@ -316,21 +325,52 @@ pub fn annotate_key_up() -> KeyUp {
     if ended {
         end_stroke();
     }
+    if up == KeyUp::Drew {
+        changed();
+    }
     up
+}
+
+/// Who hears at once that drawing stopped or started from a press, so the
+/// pen cursor goes or comes with it rather than on the ink's next idle look.
+static ON_CHANGE: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+/// Calls `hear` whenever the pen or Escape changes drawing; set once.
+pub fn on_drawing_change(hear: impl Fn() + Send + Sync + 'static) {
+    let _ = ON_CHANGE.set(Box::new(hear));
+}
+
+fn changed() {
+    if let Some(hear) = ON_CHANGE.get() {
+        hear();
+    }
 }
 
 /// The capsule's pen: drawing on until it's clicked again.
 pub fn toggle_pen() {
     let transition = {
         let mut s = state();
+        if !wants_input() {
+            s.toggle_pending();
+            return;
+        }
         let on = !s.pen_is_on();
-        s.set_pen(on, wants_input())
+        s.set_pen(on, true)
     };
     if transition.changed {
         tracing::info!(on = transition.on, "Annotate pen");
         if transition.end_stroke {
             end_stroke();
         }
+        changed();
+    }
+}
+
+/// Turns the capsule's pen off, as picking another of the capsule's tools
+/// does; nothing when it's off.
+pub fn pen_off() {
+    if state().pen_is_on() {
+        toggle_pen();
     }
 }
 
@@ -343,6 +383,7 @@ pub fn exit_drawing() -> bool {
     if drew {
         end_stroke();
     }
+    changed();
     drew
 }
 
@@ -537,6 +578,18 @@ pub fn draw(x: f32, y: f32, scale: f32, space: InkSpace) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pen_pressed_before_attach_turns_on_at_attach() {
+        let mut drawing = Drawing::new();
+        drawing.toggle_pending();
+        assert!(drawing.on_attach());
+        assert!(drawing.drawing(true, Instant::now()));
+        let mut taken_back = Drawing::new();
+        taken_back.toggle_pending();
+        taken_back.toggle_pending();
+        assert!(!taken_back.on_attach());
+    }
 
     #[test]
     fn capture_end_while_key_held_resets_so_next_tap_stops() {

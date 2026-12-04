@@ -96,7 +96,10 @@ use drawing::end_stroke;
 use drawing::ink_points;
 #[cfg(target_os = "linux")]
 pub use drawing::{InkSpace, draw, pen_button};
-pub use drawing::{KeyUp, annotate_key_down, annotate_key_up, drawing, exit_drawing, toggle_pen};
+pub use drawing::{
+    KeyUp, annotate_key_down, annotate_key_up, drawing, exit_drawing, on_drawing_change, pen_off,
+    toggle_pen,
+};
 #[cfg(test)]
 use outcomes::Feed;
 #[cfg(target_os = "macos")]
@@ -110,6 +113,8 @@ pub use outcomes::{FinishingCapture, RecordingCapture};
 pub use own_windows::DIM_WINDOWS;
 #[cfg(target_os = "macos")]
 use own_windows::OwnWindowIds;
+#[cfg(target_os = "macos")]
+pub use own_windows::capsule_pill_on_screen;
 use own_windows::{OWN_WINDOWS, own_windows_of};
 pub use own_windows::{OwnWindow, exclude_window, own_windows_recorded, record_own_windows};
 
@@ -2104,18 +2109,20 @@ impl LiveInput {
                 #[cfg(not(target_os = "macos"))]
                 Tapped::Key { .. } => continue,
             };
-            let event = target.rules.translate(t_ms, input);
+            // A press or scroll on the capsule's pill is Hex's, asked before
+            // the pen so a click on the capsule never puts it down; anywhere
+            // else on its panel it's the app's beneath.
+            let event = target.rules.translate(t_ms, input).filter(|event| {
+                !matches!(
+                    *event,
+                    scrawl_capture::capture::InputEvent::ButtonDown { x, y, .. }
+                        | scrawl_capture::capture::InputEvent::Scroll { x, y, .. }
+                        if pill.contains(x, y)
+                )
+            });
             let Some(event) = event.and_then(|e| picker.pen(e)) else {
                 continue;
             };
-            // A press or scroll on the capsule's pill is Hex's; anywhere
-            // else on its panel it's the app's beneath.
-            if let scrawl_capture::capture::InputEvent::ButtonDown { x, y, .. }
-            | scrawl_capture::capture::InputEvent::Scroll { x, y, .. } = event
-                && pill.contains(x, y)
-            {
-                continue;
-            }
             let worked = matches!(
                 event,
                 scrawl_capture::capture::InputEvent::ButtonDown { .. }

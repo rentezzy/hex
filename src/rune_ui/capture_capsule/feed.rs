@@ -600,6 +600,10 @@ pub(crate) fn act(action: Action) {
             crate::capture_host::toggle_pen();
             return;
         }
+        Action::PenOff => {
+            crate::capture_host::pen_off();
+            return;
+        }
         Action::Copy(bundle) => vec![command(CaptureCommand::Copy(bundle))],
         Action::Paste(bundle) => vec![command(CaptureCommand::Paste(bundle))],
         Action::Inspect => vec![command(CaptureCommand::Inspect)],

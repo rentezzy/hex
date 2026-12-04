@@ -364,6 +364,8 @@ pub(crate) enum Action {
     Inspect,
     /// The pen: drawing on until it's clicked again.
     Pen,
+    /// The pen down, for another of the capsule's tools.
+    PenOff,
 }
 
 /// The glyph before the finished capsule's label.
