@@ -61,6 +61,19 @@ impl Recorder {
     /// already exists in the directory, or a `ScreenCaptureKit` failure. A failed start removes
     /// every file it created.
     pub fn start(plan: Plan) -> Result<Recording, Error> {
+        Self::start_with(plan, None)
+    }
+
+    /// [`Recorder::start`] with `ScreenCaptureKit` content the caller just fetched, so a
+    /// start doesn't wait on a second fetch of the same windows and displays.
+    ///
+    /// # Errors
+    ///
+    /// As [`Recorder::start`].
+    pub fn start_with(
+        plan: Plan,
+        content: Option<&SCShareableContent>,
+    ) -> Result<Recording, Error> {
         let Plan {
             sources,
             cursor,
@@ -94,11 +107,18 @@ impl Recorder {
         {
             return Err(Error::MicrophoneUnavailable(id.clone()));
         }
-        let content = SCShareableContent::get()
-            .map_err(|error| Error::ShareableContent(error.to_string()))?;
+        let fetched;
+        let content = match content {
+            Some(content) => content,
+            None => {
+                fetched = SCShareableContent::get()
+                    .map_err(|error| Error::ShareableContent(error.to_string()))?;
+                &fetched
+            }
+        };
         let targets = sources
             .iter()
-            .map(|source| Target::find(&content, *source, &exclude))
+            .map(|source| Target::find(content, *source, &exclude))
             .collect::<Result<Vec<_>, _>>()?;
 
         let anchor = HostTime::now();
