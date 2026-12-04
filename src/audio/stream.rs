@@ -71,6 +71,10 @@ pub struct AudioInput {
     /// Whether this stream's first chunk has reported how often it delivers
     /// audio.
     pub(super) reported_period: AtomicBool,
+    /// The headset's hold on Stereo HFP (Labs › High-quality AirPods audio).
+    /// Declared last so it drops after the stream stops.
+    #[cfg(target_os = "macos")]
+    pub(super) _stereo_hfp: Option<super::stereo_hfp::Engagement>,
 }
 
 /// A running stream delivers audio every few milliseconds, even silence. One
@@ -179,6 +183,8 @@ impl AudioInput {
                 stall_after: None,
                 last_delivery: Mutex::new(Instant::now()),
                 reported_period: AtomicBool::new(false),
+                #[cfg(target_os = "macos")]
+                _stereo_hfp: None,
             },
             sender,
         )
@@ -269,6 +275,13 @@ impl AudioInput {
         watch_input_devices();
         let transport = super::transport::transport(&device);
         let uid = device.id().ok().map(|id| id.id().to_owned());
+        // Switched before the stream starts, so the headset brings its
+        // microphone up in Stereo HFP rather than call audio.
+        #[cfg(target_os = "macos")]
+        let stereo_hfp = match (transport, uid.as_deref()) {
+            (super::transport::Transport::Bluetooth, Some(uid)) => super::stereo_hfp::engage(uid),
+            _ => None,
+        };
         let restart_generation = audio_service_restart_generation();
         // Taken before the stream runs, so CoreAudio's real-time thread reads
         // an initialized clock.
@@ -337,6 +350,8 @@ impl AudioInput {
             stall_after: Some(STREAM_STALL_TIMEOUT),
             last_delivery: Mutex::new(Instant::now()),
             reported_period: AtomicBool::new(false),
+            #[cfg(target_os = "macos")]
+            _stereo_hfp: stereo_hfp,
         })
     }
 
@@ -369,6 +384,8 @@ impl AudioInput {
             stall_after: Some(STREAM_STALL_TIMEOUT),
             last_delivery: Mutex::new(Instant::now()),
             reported_period: AtomicBool::new(false),
+            #[cfg(target_os = "macos")]
+            _stereo_hfp: None,
         }
     }
 

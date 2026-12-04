@@ -40,6 +40,11 @@ const DEADLINE: Duration = Duration::from_secs(5);
 /// recording.
 const MEETING_DEADLINE: Duration = Duration::from_secs(30);
 
+/// How long quitting waits for a headset to switch back from Stereo HFP to
+/// A2DP (Labs › High-quality AirPods audio), inside [`DEADLINE`].
+#[cfg(target_os = "macos")]
+const STEREO_HFP_DEADLINE: Duration = Duration::from_millis(2500);
+
 /// How long a Linux stop may drain before the process ends anyway. Shorter
 /// than the unit's `TimeoutStopSec=30`, with room for a CPU transcription to
 /// finish.
@@ -144,6 +149,8 @@ fn finish_within(drain: &Drain, deadline: Duration, code: i32) -> ! {
             end_process(code);
         });
     drain.run();
+    #[cfg(target_os = "macos")]
+    crate::audio::stereo_hfp::settle(STEREO_HFP_DEADLINE);
     tracing::info!("Hex stopped");
     end_process(code)
 }
