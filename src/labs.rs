@@ -206,6 +206,10 @@ static DICTATION_STYLE_CHOICE: LazyLock<RwLock<DictationStyle>> =
 static MEETING_AUDIO_SOURCE_CHOICE: LazyLock<RwLock<crate::meeting::audio_source::SourceChoice>> =
     LazyLock::new(|| RwLock::new(crate::meeting::audio_source::SourceChoice::All));
 
+/// The endpoint and knobs Labs › Post-process with your own model uses.
+static POST_PROCESS_BACKEND: LazyLock<RwLock<crate::app_settings::PostProcessBackend>> =
+    LazyLock::new(|| RwLock::new(crate::app_settings::PostProcessBackend::default()));
+
 /// Normalized watched names or topics for Labs › Meeting radar.
 static MEETING_RADAR_TERMS: LazyLock<RwLock<Vec<String>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
@@ -353,6 +357,9 @@ fn store_all(settings: &LabsSettings) {
     store_dictation_style_choice(settings.dictation_style_choice);
     store_meeting_audio_source_choice(settings.meeting_audio_source_choice.clone());
     store_meeting_radar_terms(&settings.meeting_radar_terms);
+    *POST_PROCESS_BACKEND
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = settings.post_process_backend.clone();
     for (slot, word) in BANK.iter().zip(bank.0) {
         slot.store(word, Ordering::Release);
     }

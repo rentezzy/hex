@@ -244,6 +244,23 @@ pub fn prompt_rewrite() -> bool {
     feature_on(Feature::PromptRewrite)
 }
 
+/// Labs › Post-process with your own model: each dictation in a mode without
+/// an OpenCode rewrite goes through [`post_process_backend`]'s chat endpoint
+/// (read as each dictation's processing starts, and for the HUD's processing
+/// stage).
+pub fn post_process() -> bool {
+    feature_on(Feature::PostProcess)
+}
+
+/// The endpoint and knobs [`post_process`] uses, as last saved.
+pub fn post_process_backend() -> crate::app_settings::PostProcessBackend {
+    ensure_loaded();
+    POST_PROCESS_BACKEND
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
 /// Labs › Paste short dictations fast: a dictation under its
 /// mode's word cutoff pastes without the OpenCode rewrite (read as each
 /// dictation's processing starts).

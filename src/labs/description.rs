@@ -58,6 +58,9 @@ impl Feature {
             Self::PromptRewrite => {
                 "Turn dictations in chosen modes into a short prompt for coding agents on this Mac with Apple Intelligence: the goal first, then constraints, done when, and open questions as lists; short dictations and failed rewrites paste as heard (macOS)"
             }
+            Self::PostProcess => {
+                "Send each dictation in a mode without an OpenCode rewrite to an OpenAI-compatible chat endpoint (labs.post_process_backend.*: endpoint, model, api_key, prompt with ${output}, temperature, max_tokens, thinking, timeout_ms), such as s1-mini in llama-server or Ollama, instead of the Apple Intelligence cleanup; a failure or timeout pastes the transcript as it was (macOS)"
+            }
             Self::ModelSwitchShortcut => {
                 "One shortcut that swaps dictation to another model and language (model_switch_other), and back"
             }

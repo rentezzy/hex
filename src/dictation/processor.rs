@@ -448,6 +448,7 @@ impl Profiles {
         profile.ai_enabled
             || !profile.transformations.is_empty()
             || crate::dictation::apple_cleanup::runs_here()
+            || crate::dictation::post_process::runs_here()
             || (profile.neutral_voice && crate::dictation::neutral_voice::runs_here())
             || (profile.prompt_rewrite && crate::dictation::prompt_rewrite::runs_here())
     }
@@ -706,6 +707,10 @@ impl Profiles {
             // for one on-device pass; a mode that rewrites keeps its model.
             let (text, observation) = if profile.ai_enabled || source != Source::Dictation {
                 (corrected, None)
+            } else if crate::dictation::post_process::runs_here() {
+                // Labs › Post-process with your own model takes the
+                // cleanup's place.
+                crate::dictation::post_process::stage(&corrected, numbers_only, cancelled)
             } else {
                 crate::dictation::apple_cleanup::stage(&corrected, numbers_only, cancelled)
             };

@@ -60,6 +60,7 @@ pub(crate) mod paste_picker;
 mod picker;
 mod platform;
 mod platform_settings;
+mod post_process;
 mod practice;
 mod scenes;
 #[cfg(hex_capture)]
@@ -571,6 +572,8 @@ pub(crate) struct Ui {
     found: found::FoundState,
     explainer: explainer::Explainer,
     sound_sets: sound_sets::SoundSets,
+    /// Labs › Post-process with your own model's sheet drafts.
+    post_process: post_process::PostProcessSheet,
     /// Meetings › Settings' Calls sheet and the calls Hex has seen.
     calls: calls::Calls,
     /// Meetings › Computer audio's app and output lists (Labs).
@@ -714,6 +717,7 @@ impl Ui {
             found: found::FoundState::default(),
             explainer: explainer::Explainer::default(),
             sound_sets: sound_sets::SoundSets::default(),
+            post_process: post_process::PostProcessSheet::default(),
             calls: calls::Calls::default(),
             meeting_audio: meetings::audio_source::Listing::default(),
             #[cfg(hex_capture)]
@@ -1113,6 +1117,7 @@ impl Ui {
             Modal::Vocabulary => vocabulary::on_close(self),
             Modal::Calls => calls::on_close(self),
             Modal::HistoryStats => {}
+            Modal::PostProcess => post_process::on_close(self),
             #[cfg(hex_capture)]
             Modal::RoutingRules => scrawl::routing_rules::on_close(self),
         }
@@ -1531,6 +1536,7 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
         Some(Modal::SoundSets) => layer.extend(sound_sets::modal(ui, p)),
         Some(Modal::Vocabulary) => layer.extend(vocabulary::modal(ui, p)),
         Some(Modal::Calls) => layer.extend(calls::modal(ui, p)),
+        Some(Modal::PostProcess) => layer.extend(post_process::modal(ui, p)),
         Some(Modal::HistoryStats) => {
             layer.extend(history::stats_modal(ui, p, cx).into_iter().flatten());
         }

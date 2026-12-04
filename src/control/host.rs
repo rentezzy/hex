@@ -374,7 +374,7 @@ fn set_setting(host: &dyn Host, key: &str, value: &str) -> Result<ControlReply, 
     let before = load()?;
     let change = settings::apply(&before, key, value, &host.shortcut_rules())?;
     commit(host, &before, change, || {
-        format!("{key} is already {value}")
+        settings::unchanged_message(key, value)
     })
 }
 

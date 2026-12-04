@@ -499,6 +499,62 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: turn dictations in chosen modes into a short prompt for coding agents on this Mac: the goal, then constraints, done when, and open questions (macOS)",
     ),
     key(
+        "labs.post_process",
+        Kind::Bool,
+        "Labs: send each dictation in a mode without an OpenCode rewrite to your own \
+         OpenAI-compatible chat endpoint (labs.post_process_backend.*); a failure or timeout \
+         pastes the transcript as it was (macOS)",
+    ),
+    key(
+        "labs.post_process_backend.endpoint",
+        Kind::Text,
+        "Labs: the OpenAI-compatible base URL, such as http://127.0.0.1:8080/v1 for \
+         llama-server or http://127.0.0.1:11434/v1 for Ollama",
+    ),
+    key(
+        "labs.post_process_backend.model",
+        Kind::Text,
+        "Labs: the model name each request carries; empty leaves it out",
+    ),
+    key(
+        "labs.post_process_backend.api_key",
+        Kind::Text,
+        "Labs: a bearer token, sent only over https or to this computer; reads as (set)",
+    ),
+    key(
+        "labs.post_process_backend.prompt",
+        Kind::Text,
+        "Labs: the user message, with ${output} where the transcript goes; without it the \
+         transcript follows on its own line",
+    ),
+    key(
+        "labs.post_process_backend.temperature",
+        Kind::Number { min: 0.0, max: 2.0 },
+        "Labs: the sampling temperature, from 0 to 2",
+    ),
+    key(
+        "labs.post_process_backend.max_tokens",
+        Kind::Integer {
+            min: 0,
+            max: 32_768,
+        },
+        "Labs: the most tokens an answer may use; 0 leaves it to the server",
+    ),
+    key(
+        "labs.post_process_backend.thinking",
+        Kind::Choice(&["off", "on", "server_default"]),
+        "Labs: whether a reasoning model thinks first (chat_template_kwargs.enable_thinking); \
+         server_default sends nothing",
+    ),
+    key(
+        "labs.post_process_backend.timeout_ms",
+        Kind::Integer {
+            min: 500,
+            max: 60_000,
+        },
+        "Labs: how long Hex waits for the answer before it pastes the transcript as it was",
+    ),
+    key(
         "labs.skip_short_rewrites",
         Kind::Bool,
         "Labs: paste dictations shorter than a mode's word cutoff without the OpenCode rewrite; set the cutoff for each mode in Modes",

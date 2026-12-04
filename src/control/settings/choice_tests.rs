@@ -117,6 +117,9 @@ fn every_choice_key_matches_its_enum_serde_names() {
             "vocabulary_boost" => serde_names(&crate::dictation::vocabulary::VocabularyBoost::ALL),
             "history_retention" => serde_names(&crate::history::HistoryRetention::ALL),
             "labs.caps_lock_light" => serde_names(&CapsLockLight::ALL),
+            "labs.post_process_backend.thinking" => {
+                serde_names(&crate::app_settings::Thinking::ALL)
+            }
             "labs.appearance_theme" => serde_names(&AppearanceTheme::ALL),
             "labs.dictation_style_choice" => serde_names(&DictationStyle::ALL),
             "meetings.summaries" => {

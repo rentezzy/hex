@@ -198,6 +198,28 @@ fn value_of(key: &Key, json: &Value) -> SettingValue {
     describe(key, json, &access::Environment::current())
 }
 
+/// The redacted placeholder returned when a secret setting is non-empty.
+const REDACTED_SECRET: &str = "(set)";
+
+/// Whether `key` holds a secret value that must never be echoed back.
+pub fn is_secret(key: &str) -> bool {
+    key == "labs.post_process_backend.api_key"
+}
+
+/// The message `hex settings set` and `/control` return when `key` already
+/// has `value`, without echoing secrets.
+pub fn unchanged_message(key: &str, value: &str) -> String {
+    if is_secret(key) {
+        if value.trim().is_empty() {
+            format!("{key} is already empty")
+        } else {
+            format!("{key} is already set")
+        }
+    } else {
+        format!("{key} is already {value}")
+    }
+}
+
 fn describe(key: &Key, json: &Value, environment: &access::Environment<'_>) -> SettingValue {
     let access = access::setting_access(key, environment);
     let raw = json
@@ -210,6 +232,10 @@ fn describe(key: &Key, json: &Value, environment: &access::Environment<'_>) -> S
             _ => Value::Null,
         },
         Kind::NumberChoice(_) => Value::String(raw.to_string()),
+        // A saved API key is never read back, here or over `/control`.
+        _ if is_secret(key.key) && raw.as_str().is_some_and(|key| !key.trim().is_empty()) => {
+            Value::String(REDACTED_SECRET.into())
+        }
         _ => raw,
     };
     SettingValue {
@@ -414,6 +440,38 @@ pub fn apply(
             if let Some(why) = crate::labs::Feature::ParakeetUltra.off_refusal(settings) {
                 return Err(invalid(name, why));
             }
+        }
+        "labs.post_process_backend.endpoint" => {
+            let trimmed = candidate
+                .labs
+                .post_process_backend
+                .endpoint
+                .trim()
+                .to_owned();
+            crate::dictation::post_process::chat_url(&trimmed)
+                .map_err(|reason| invalid(name, &reason))?;
+            candidate.labs.post_process_backend.endpoint = trimmed;
+        }
+        "labs.post_process_backend.model" => {
+            candidate.labs.post_process_backend.model =
+                candidate.labs.post_process_backend.model.trim().to_owned();
+        }
+        "labs.post_process_backend.api_key" => {
+            let trimmed = candidate
+                .labs
+                .post_process_backend
+                .api_key
+                .trim()
+                .to_owned();
+            if trimmed == REDACTED_SECRET {
+                return Err(invalid(
+                    name,
+                    "pass the actual API key rather than the redacted placeholder \"(set)\"",
+                ));
+            }
+            crate::dictation::post_process::validate_api_key(&trimmed)
+                .map_err(|reason| invalid(name, &reason))?;
+            candidate.labs.post_process_backend.api_key = trimmed;
         }
         "show_dock_icon" => effects.push(Effect::DockIcon),
         "updates.channel" => effects.push(Effect::CheckForUpdates),
@@ -2265,5 +2323,97 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn post_process_settings_validate_endpoint_and_redact_api_key() {
+        let base = AppSettings::default();
+        assert_eq!(
+            apply(
+                &base,
+                "labs.post_process_backend.endpoint",
+                "not a url",
+                &rules()
+            )
+            .unwrap_err()
+            .code,
+            "invalid-value"
+        );
+        assert_eq!(
+            apply(
+                &base,
+                "labs.post_process_backend.endpoint",
+                "http://user:pass@127.0.0.1:8080/v1",
+                &rules()
+            )
+            .unwrap_err()
+            .code,
+            "invalid-value"
+        );
+        let updated = apply(
+            &base,
+            "labs.post_process_backend.endpoint",
+            "  http://127.0.0.1:11434/v1  ",
+            &rules(),
+        )
+        .unwrap()
+        .settings;
+        assert_eq!(
+            updated.labs.post_process_backend.endpoint,
+            "http://127.0.0.1:11434/v1"
+        );
+
+        let keyed = apply(
+            &updated,
+            "labs.post_process_backend.api_key",
+            "  sk-secret-value  ",
+            &rules(),
+        )
+        .unwrap()
+        .settings;
+        assert_eq!(keyed.labs.post_process_backend.api_key, "sk-secret-value");
+        assert_eq!(
+            get(&keyed, "labs.post_process_backend.api_key").unwrap()[0].value,
+            Value::String("(set)".into())
+        );
+        let listed = list(&keyed)
+            .into_iter()
+            .find(|entry| entry.key == "labs.post_process_backend.api_key")
+            .unwrap();
+        assert_eq!(listed.value, Value::String("(set)".into()));
+
+        let unchanged = unchanged_message("labs.post_process_backend.api_key", "sk-secret-value");
+        assert!(!unchanged.contains("sk-secret-value"));
+        assert_eq!(
+            unchanged,
+            "labs.post_process_backend.api_key is already set"
+        );
+        assert_eq!(
+            unchanged_message("labs.post_process_backend.api_key", " "),
+            "labs.post_process_backend.api_key is already empty"
+        );
+
+        assert_eq!(
+            apply(
+                &keyed,
+                "labs.post_process_backend.api_key",
+                "(set)",
+                &rules()
+            )
+            .unwrap_err()
+            .code,
+            "invalid-value"
+        );
+        assert_eq!(
+            apply(
+                &keyed,
+                "labs.post_process_backend.api_key",
+                "bad\nkey",
+                &rules()
+            )
+            .unwrap_err()
+            .code,
+            "invalid-value"
+        );
     }
 }
