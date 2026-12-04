@@ -1638,7 +1638,7 @@ impl CaptureHost {
         };
         tracing::info!(bundle = %bundle.display(), ?target, "capture started");
         if let Some(microphone) = &microphone {
-            microphone.show_level(clip);
+            microphone.show_level();
         }
         self.active = Some(Active {
             bundle,
