@@ -144,6 +144,9 @@ impl Compositor<CapsuleState> for TwinFrames {
         let Some(([x, y, w, h], opacity)) = f.rt.presented(TWIN_KEY) else {
             return;
         };
+        let Some((shell, _)) = f.rt.presented("shell") else {
+            return;
+        };
         let Some(mut drawn) = self.wave.take() else {
             return;
         };
@@ -152,9 +155,6 @@ impl Compositor<CapsuleState> for TwinFrames {
         // Room for the plate's shadow, kept inside the capsule's walls.
         let pad = 48.0;
         let scale = f.rt.env.scale;
-        let Some((shell, _)) = f.rt.presented("shell") else {
-            return;
-        };
         let [sx, sy, sw, sh] = shell.map(|v| v * scale);
         let target = Target {
             viewport: [x - pad, y - pad, w + 2.0 * pad, h + 2.0 * pad].map(|v| v * scale),

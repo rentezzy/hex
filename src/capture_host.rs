@@ -121,7 +121,7 @@ pub use own_windows::{
     set_capsule_pill,
 };
 #[cfg(target_os = "macos")]
-pub use own_windows::{capsule_pill_on_screen, capsule_pill_revision};
+pub use own_windows::{capsule_pill_on_screen, capsule_pill_revision, capsule_pill_shown};
 
 pub use library::{
     explain as explain_capture, list as list_captures, send as send_capture, show as show_capture,

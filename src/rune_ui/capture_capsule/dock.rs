@@ -31,8 +31,10 @@ impl Docked {
     /// ends.
     pub(super) fn measure(&mut self, bottom: bool) {
         self.on = Some(overlay_dock::pointer_display());
-        self.floor = bottom
-            .then(|| overlay_dock::pointer_bottom_inset() + crate::labs::hud_bottom_gap() as f32);
+        self.floor = bottom.then(|| {
+            let (inset, visible_top) = overlay_dock::pointer_bottom_bounds();
+            clamp_floor(inset, crate::labs::hud_bottom_gap() as f32, visible_top)
+        });
     }
 
     /// The edge the panel rests on.
@@ -80,6 +82,16 @@ impl Docked {
             self.shift = shift;
         }
         moved
+    }
+}
+
+/// Clamps the bottom-edge pill floor so the panel (including upward-opening
+/// routing lists and popovers) stays within the display's visible frame.
+fn clamp_floor(inset: f32, gap: f32, visible_top: Option<f32>) -> f32 {
+    let raw = inset + gap;
+    match visible_top {
+        Some(top) => raw.min((top - PANEL_H + TOP).max(inset)),
+        None => raw,
     }
 }
 

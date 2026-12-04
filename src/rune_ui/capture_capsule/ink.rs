@@ -336,9 +336,11 @@ fn poll(s: &mut InkState, _now: f64, tx: &mut Tx) -> bool {
     if s.drawing {
         let rev = crate::capture_host::capsule_pill_revision();
         if drawing_changed || target_moved || rev != s.hole_rev {
-            let new_hole =
-                crate::capture_host::capsule_pill_on_screen().and_then(|pill| hole_in(rect, pill));
-            s.hole_rev = rev;
+            let pill = crate::capture_host::capsule_pill_on_screen();
+            let new_hole = pill.and_then(|pill| hole_in(rect, pill));
+            if pill.is_some() || !crate::capture_host::capsule_pill_shown() {
+                s.hole_rev = rev;
+            }
             if new_hole != s.hole {
                 s.hole = new_hole;
                 changed = true;

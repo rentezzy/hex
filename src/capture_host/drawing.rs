@@ -404,7 +404,7 @@ pub fn exit_drawing() -> bool {
 pub(super) fn reset() {
     let was_active = {
         let mut s = state();
-        let active = s.drawing(wants_input(), Instant::now()) || s.pen_is_on();
+        let active = s.drawing(true, Instant::now()) || s.pen_is_on();
         s.reset();
         active
     };

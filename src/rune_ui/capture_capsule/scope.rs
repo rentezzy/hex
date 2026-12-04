@@ -65,9 +65,10 @@ pub(super) fn feed(
 /// lead has gone, the field goes with it.
 pub(super) fn paint(painter: &mut Field, f: &mut Frame<'_, CapsuleState>) {
     let Some((rect, opacity)) = f.rt.presented(KEY) else {
-        if !matches!(f.rt.state.surface.pres, Pres::Recording { .. }) {
+        *painter = Field::default();
+        if !matches!(f.rt.state.surface.pres, Pres::Recording { .. }) || !f.rt.state.surface.metered
+        {
             f.rt.state.scope = None;
-            *painter = Field::default();
         }
         return;
     };

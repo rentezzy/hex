@@ -435,6 +435,9 @@ pub(crate) struct CapsuleState {
     dock: dock::Docked,
     /// The recording's listening field, while it hears a microphone.
     scope: Option<Box<crate::rune_ui::meeting_capsules::waveform::Listening>>,
+    /// `place()` queued a window move; notify `capture_host` on the next
+    /// poll after Rune's `sync()` has moved the `NSWindow`.
+    pill_moved: bool,
     /// The keys Hex's tap hands the capsule ([`Flow::keys`]): the overlay
     /// never takes focus.
     keys: Option<(
@@ -480,6 +483,7 @@ impl CapsuleState {
             presence: Presence::Down,
             dock: dock::Docked::default(),
             scope: None,
+            pill_moved: false,
             keys: None,
             hovering: [false; 2],
             caret_since: None,
@@ -704,6 +708,9 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
     if s.still {
         return false;
     }
+    if std::mem::take(&mut s.pill_moved) {
+        crate::capture_host::capsule_pill_moved();
+    }
     s.now = now;
     s.surface.reduced = s.reduced.get();
     // The edge is read for each show and kept while it shows.
@@ -735,15 +742,17 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
     }
     // Set before the recording shows, so it comes in with its level, and
     // kept while it stops, so its width changes once.
-    if s.overlay.is_some() {
-        let metered = crate::capture_host::recording_level().is_some();
+    let level = if s.overlay.is_some() {
+        let level = crate::capture_host::recording_level();
+        let metered = level.is_some();
         if metered || !matches!(s.surface.pres, Pres::Recording { .. }) {
             changed |= s.surface.set_metered(metered, now);
         }
         changed |= s.surface.set_badge(crate::labs::unified_capture(), now);
-        let level = crate::capture_host::recording_level();
-        changed |= scope::feed(s, std::time::Instant::now(), level, tx);
-    }
+        level
+    } else {
+        None
+    };
     changed |= s.flow.tick(now);
     s.sound();
     let caret_state = s
@@ -756,6 +765,9 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
     }
     changed |= s.present(now);
     changed |= s.surface.tick(now);
+    if s.overlay.is_some() {
+        changed |= scope::feed(s, std::time::Instant::now(), level, tx);
+    }
     let search_open = matches!(
         &s.surface.pres,
         Pres::Done(Done {
@@ -825,6 +837,7 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
     {
         s.dock.measure(s.surface.bottom);
         place(overlay, s.dock.edge(), s.dock.margin());
+        s.pill_moved = true;
     }
 
     let earliest = |wake: Option<f64>, at: Option<f64>| match (wake, at) {
@@ -857,6 +870,7 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
             float_on_xwayland(overlay);
             overlay.show();
         } else {
+            s.scope = None;
             overlay.hide();
         }
     }
@@ -881,6 +895,10 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
         && let Some(overlay) = &s.overlay
     {
         place(overlay, s.dock.edge(), s.dock.margin());
+        s.pill_moved = true;
+    }
+    if s.pill_moved {
+        wake = earliest(wake, Some(0.02));
     }
     // The picker follows the pointer between displays.
     if prev.follow() != next.follow()
@@ -921,7 +939,6 @@ fn place(overlay: &OverlayHandle<CapsuleState>, edge: rune::ScreenEdge, margin: 
         align: Align::Center,
         inset: 0.0,
     }));
-    crate::capture_host::capsule_pill_moved();
 }
 
 /// Takes, changes, or lets go of the keys the capsule wants from Hex's tap.

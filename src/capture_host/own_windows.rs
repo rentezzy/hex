@@ -76,6 +76,15 @@ pub fn capsule_pill_revision() -> u64 {
     CAPSULE_PILL_REV.load(Ordering::Acquire)
 }
 
+/// Whether the capsule currently reports a shown pill rect.
+#[cfg(target_os = "macos")]
+pub fn capsule_pill_shown() -> bool {
+    CAPSULE_PILL
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .is_some()
+}
+
 /// The capsule's pill in its panel's points, while it shows.
 #[cfg(target_os = "linux")]
 pub fn capsule_pill() -> Option<[f32; 4]> {
