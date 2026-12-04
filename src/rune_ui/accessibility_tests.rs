@@ -395,6 +395,64 @@ fn airpods_direct_capture_lab_switch_is_off_by_default_and_flips_through_accessi
 }
 
 #[test]
+fn bluetooth_audio_switches_are_off_by_default_and_flip_through_accessibility() {
+    let mut rt = runtime("mac-settings-advanced");
+    for (key, title) in [
+        ("airpods-high-quality", "High-quality AirPods audio"),
+        ("keep-bluetooth-mic-warm", "Keep Bluetooth microphone warm"),
+    ] {
+        let row = node(&rt, key);
+        assert_eq!(row["role"], "switch");
+        assert_eq!(name(&row), title);
+        assert!(row["description"].as_str().is_some_and(|d| !d.is_empty()));
+        assert!(!states(&row).contains(&"checked"), "{key} starts off");
+    }
+    assert!(!rt.state.settings.airpods_high_quality);
+    assert!(!rt.state.settings.keep_bluetooth_mic_warm);
+
+    assert!(rt.accessibility_action("airpods-high-quality", Action::Click, None));
+    settle(&mut rt);
+    assert!(rt.state.settings.airpods_high_quality);
+    assert!(!rt.state.settings.keep_bluetooth_mic_warm);
+    assert!(states(&node(&rt, "airpods-high-quality")).contains(&"checked"));
+
+    assert!(rt.accessibility_action("keep-bluetooth-mic-warm", Action::Click, None));
+    settle(&mut rt);
+    assert!(rt.state.settings.keep_bluetooth_mic_warm);
+    assert!(states(&node(&rt, "keep-bluetooth-mic-warm")).contains(&"checked"));
+}
+
+#[test]
+fn the_warm_timeout_shows_only_while_the_microphone_stays_warm() {
+    let mut rt = runtime("mac-settings-advanced");
+    assert!(rt.find("bluetooth-warm-timeout-control-trigger").is_none());
+
+    assert!(rt.accessibility_action("keep-bluetooth-mic-warm", Action::Click, None));
+    settle(&mut rt);
+    let select = node(&rt, "bluetooth-warm-timeout-control-trigger");
+    assert_eq!(name(&select), "Warm timeout");
+    assert_eq!(
+        a11y_value(&rt, "bluetooth-warm-timeout-control-trigger").as_deref(),
+        Some("10 min")
+    );
+
+    assert!(rt.accessibility_action("keep-bluetooth-mic-warm", Action::Click, None));
+    settle(&mut rt);
+    assert!(rt.find("bluetooth-warm-timeout-control-trigger").is_none());
+}
+
+#[test]
+fn the_bluetooth_scene_reads_its_timeout_and_status_note() {
+    let rt = runtime("mac-settings-bluetooth");
+    assert_eq!(
+        a11y_value(&rt, "bluetooth-warm-timeout-control-trigger").as_deref(),
+        Some("30 min")
+    );
+    assert!(rt.find("bluetooth-status").is_some());
+    assert!(rt.find("avoid-bluetooth-microphone").is_some());
+}
+
+#[test]
 fn classic_indicator_lab_switch_is_off_by_default_and_flips_through_accessibility() {
     let mut rt = runtime("mac-labs");
     assert!(!rt.state.settings.labs.classic_indicator);

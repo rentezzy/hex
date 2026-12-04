@@ -29,6 +29,7 @@ use crate::desktop::login_item::LoginItemStatus;
 use crate::desktop::onboarding::PermissionKind;
 use crate::transcription::models as transcription_models;
 
+pub(in crate::rune_ui) mod bluetooth;
 pub(in crate::rune_ui) mod chinese;
 mod model_switch;
 mod page;
@@ -758,25 +759,6 @@ pub(super) fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> 
             },
         ));
     }
-    rows.push(
-        icon_toggle_row(
-            p,
-            "avoid-bluetooth-microphone",
-            &BLUETOOTH,
-            if ui.platform.caps.os == super::platform::Os::Macos {
-                tr("Use the Mac's microphone instead of Bluetooth")
-            } else {
-                tr("Use another microphone instead of Bluetooth")
-            },
-            tr("Keeps AirPods and other headsets out of call-quality audio"),
-            settings.avoid_bluetooth_microphone,
-            |ui: &mut Ui| {
-                let enabled = !ui.settings.avoid_bluetooth_microphone;
-                ui.update(|settings| settings.avoid_bluetooth_microphone = enabled);
-            },
-        )
-        .into(),
-    );
     if ui.platform.caps.screen_vocabulary {
         rows.push(
             icon_toggle_row(

@@ -145,6 +145,37 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
         },
         tr("Keeps AirPods and other headsets out of call-quality audio"),
     );
+    if caps.bluetooth_audio {
+        add(
+            g,
+            "airpods-high-quality",
+            true,
+            tr("High-quality AirPods audio"),
+            tr(
+                "Keeps AirPods Pro 2, AirPods 4, and later in 48 kHz stereo instead of call quality while Hex uses their microphone",
+            ),
+        );
+        add(
+            g,
+            "keep-bluetooth-mic-warm",
+            true,
+            tr("Keep Bluetooth microphone warm"),
+            tr(
+                "Keeps a Bluetooth headset's microphone open between dictations so recording starts right away",
+            ),
+        );
+        if ui.settings.keep_bluetooth_mic_warm {
+            add(
+                g,
+                "bluetooth-warm-timeout",
+                true,
+                tr("Warm timeout"),
+                tr(
+                    "Lets the headset go back to music audio after this long away from the keyboard and mouse with nothing playing",
+                ),
+            );
+        }
+    }
     if caps.screen_vocabulary {
         add(
             g,

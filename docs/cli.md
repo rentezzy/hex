@@ -717,16 +717,29 @@ support this lab.
   opening it, so the headset may still switch to hands-free mode; see
   [Bluetooth headsets](linux.md#bluetooth-headsets)). A saved microphone and
   `--device` are always used as named.
-- `labs.airpods_high_quality` (default off, macOS 26) keeps AirPods Pro 2,
-  AirPods 4, and later in 48 kHz stereo (Stereo HFP) instead of call audio
-  while Hex records from their microphone, then switches them back to A2DP
-  music audio. With it on, System default records from such a headset instead
-  of passing it over. With `labs.keep_bluetooth_mic_warm` off the switch ends
-  as each dictation ends. With it on, the headset stays in Stereo HFP while
-  the microphone is held open. It uses a private BTAudioHALPlugin property
-  (`btfo`), so a macOS update can stop it working. While it is engaged, a stem
-  squeeze mutes instead of pausing, bass is slightly lighter, and Spatial
-  Audio is off.
+- `airpods_high_quality` (default off, macOS 26; General › Advanced ›
+  Bluetooth audio) keeps AirPods Pro 2, AirPods 4, and later in 48 kHz stereo
+  (Stereo HFP) instead of call audio while Hex records from their microphone,
+  then switches them back to A2DP music audio. With it on, System default
+  records from such a headset instead of passing it over. Hex switches only
+  while playback is paused, since switching during playback lands in 24 kHz.
+  A dictation that can't wait records without the switch, and the headset is
+  switched at the next pause. A headset that still settles in 24 kHz is
+  switched again at the next pause. It uses a private BTAudioHALPlugin
+  property (`btfo`), so a macOS update can stop it working. While it is
+  engaged, a stem squeeze mutes instead of pausing, bass is slightly lighter,
+  and Spatial Audio is off.
+- `keep_bluetooth_mic_warm` (default off, macOS) keeps a Bluetooth headset's
+  microphone open between dictations. Off, a headset `airpods_high_quality`
+  switched goes back to A2DP as each dictation ends. On, it stays in Stereo
+  HFP while the microphone is held open.
+- `bluetooth_warm_timeout_minutes` (`5`, `10` by default, `30`, or `0` for
+  never) lets a warm headset go once you've been away from the keyboard and
+  mouse that long with nothing playing, and holds it again when you're back.
+  Sleep, a locked screen, or a sleeping display let it go at once.
+- `labs.airpods_high_quality` and `labs.keep_bluetooth_mic_warm` still work
+  as names for the two switches, as do `hex labs on|off airpods-high-quality`
+  and `keep-bluetooth-mic-warm`.
 - Shortcuts take text such as `option`, `right-command`, `option+shift+v`,
   `control+space`, `fn`, `f5`, or `left-option+right-option` (both Options
   held together). `left-` and `right-` apply to shortcuts without a key. On macOS, Windows and X11, `mouse4` and `option+mouse4`

@@ -19,6 +19,11 @@ pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     if advanced_open(ui, Pane::General) {
         for (key, title, rows) in [
             ("more-dictation", tr("Dictation"), dictation(ui, p, layer)),
+            (
+                "bluetooth-audio",
+                tr("Bluetooth audio"),
+                bluetooth::rows(ui, p, layer),
+            ),
             ("output", tr("Output"), output(ui, p, layer)),
             ("application", tr("Application"), application(ui, p, layer)),
         ] {

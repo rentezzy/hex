@@ -52,8 +52,7 @@ pub(super) fn entries(
             super::unified_capture::FRENCH,
             super::classic_indicator::FRENCH,
             super::meet_app::FRENCH,
-            super::bluetooth_warm::FRENCH,
-            super::airpods_quality::FRENCH,
+            super::bluetooth_audio::FRENCH,
             super::airpods_direct::FRENCH,
         ],
         Language::Portuguese => &[
@@ -85,8 +84,7 @@ pub(super) fn entries(
             super::unified_capture::PORTUGUESE,
             super::classic_indicator::PORTUGUESE,
             super::meet_app::PORTUGUESE,
-            super::bluetooth_warm::PORTUGUESE,
-            super::airpods_quality::PORTUGUESE,
+            super::bluetooth_audio::PORTUGUESE,
             super::airpods_direct::PORTUGUESE,
         ],
         Language::Russian => &[
@@ -118,8 +116,7 @@ pub(super) fn entries(
             super::unified_capture::RUSSIAN,
             super::classic_indicator::RUSSIAN,
             super::meet_app::RUSSIAN,
-            super::bluetooth_warm::RUSSIAN,
-            super::airpods_quality::RUSSIAN,
+            super::bluetooth_audio::RUSSIAN,
             super::airpods_direct::RUSSIAN,
         ],
         Language::Hungarian => &[
@@ -151,8 +148,7 @@ pub(super) fn entries(
             super::unified_capture::HUNGARIAN,
             super::classic_indicator::HUNGARIAN,
             super::meet_app::HUNGARIAN,
-            super::bluetooth_warm::HUNGARIAN,
-            super::airpods_quality::HUNGARIAN,
+            super::bluetooth_audio::HUNGARIAN,
             super::airpods_direct::HUNGARIAN,
         ],
         Language::Turkish => &[
@@ -184,8 +180,7 @@ pub(super) fn entries(
             super::unified_capture::TURKISH,
             super::classic_indicator::TURKISH,
             super::meet_app::TURKISH,
-            super::bluetooth_warm::TURKISH,
-            super::airpods_quality::TURKISH,
+            super::bluetooth_audio::TURKISH,
             super::airpods_direct::TURKISH,
         ],
     };

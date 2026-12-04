@@ -528,6 +528,8 @@ pub(crate) struct Ui {
     microphones_listing:
         Option<std::sync::mpsc::Receiver<Result<crate::audio::InputDevices, String>>>,
     mic_level: general::MicLevel,
+    /// General › Advanced › Bluetooth audio's status note.
+    bluetooth_note: general::bluetooth::Note,
     /// General's search, while Labs › Settings search is on.
     find: find_popover::Find,
     /// The panes whose Advanced fold is open.
@@ -685,6 +687,7 @@ impl Ui {
             input_sources_listed_at: f64::NEG_INFINITY,
             microphones_listing: None,
             mic_level: general::MicLevel::default(),
+            bluetooth_note: Default::default(),
             find: Default::default(),
             advanced: Vec::new(),
             labs_open: false,
@@ -1421,6 +1424,7 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     changed |= onboarding::poll(ui);
     changed |= onboarding_kit::live::poll(ui, tx);
     changed |= general::poll_level(ui, clock, tx);
+    changed |= general::bluetooth::poll(ui, on_screen);
     changed |= explainer::poll(ui, clock, on_screen, tx);
     changed |= sound_sets::poll(ui, clock, tx);
     changed |= calls::poll(ui, clock, on_screen);

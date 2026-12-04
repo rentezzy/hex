@@ -619,6 +619,15 @@ pub(super) const SCENES: &[Scene] = &[
         *ui = mac_fixture();
         ui.advanced = vec![Pane::General];
     }),
+    // Bluetooth audio with both switches on: the warm timeout and a note.
+    ("mac-settings-bluetooth", |ui| {
+        *ui = mac_fixture();
+        ui.advanced = vec![Pane::General];
+        ui.settings.airpods_high_quality = true;
+        ui.settings.keep_bluetooth_mic_warm = true;
+        ui.settings.bluetooth_warm_timeout_minutes = 30;
+        ui.bluetooth_note = general::bluetooth::Note::BlockedByMacos;
+    }),
     ("mac-settings-dev-channel", |ui| {
         *ui = mac_fixture();
         ui.settings.updates.channel = Some(crate::app_settings::UpdateChannel::Dev);

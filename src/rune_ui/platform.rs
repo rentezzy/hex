@@ -86,6 +86,10 @@ pub(super) struct Capabilities {
     /// Labs › AirPods direct microphone: direct Linux Bluetooth L2CAP/DoAP
     /// dictation capture without switching A2DP into hands-free call audio.
     pub(super) airpods_direct_capture: bool,
+    /// Bluetooth audio: hold AirPods in high-quality stereo while Hex
+    /// records and keep a headset's microphone warm between dictations
+    /// (macOS CoreAudio).
+    pub(super) bluetooth_audio: bool,
 }
 
 impl Capabilities {
@@ -111,6 +115,7 @@ impl Capabilities {
         meeting_speaker_names: false,
         meeting_import: false,
         airpods_direct_capture: true,
+        bluetooth_audio: false,
     };
 
     pub(super) const MACOS: Self = Self {
@@ -135,6 +140,7 @@ impl Capabilities {
         meeting_speaker_names: true,
         meeting_import: true,
         airpods_direct_capture: false,
+        bluetooth_audio: true,
     };
 
     pub(super) const WINDOWS: Self = Self {
@@ -159,6 +165,7 @@ impl Capabilities {
         meeting_speaker_names: true,
         meeting_import: false,
         airpods_direct_capture: false,
+        bluetooth_audio: false,
     };
 
     /// This OS's capabilities, with the rows its window host decides.
@@ -1014,12 +1021,19 @@ const DIFFERENCES: &[(&str, Difference)] = &[
             "direct userspace Bluetooth L2CAP/DoAP capture uses Linux AF_BLUETOOTH sockets and BlueZ; macOS negotiates high-quality AirPods capture in CoreAudio",
         ),
     ),
+    (
+        "bluetooth_audio",
+        Difference::OsPattern(
+            "Stereo HFP and the warm headset microphone drive CoreAudio Bluetooth device \
+             properties; Linux reaches AirPods through BlueZ instead",
+        ),
+    ),
 ];
 
 impl Capabilities {
     /// Every capability by name. Destructuring makes a new capability a
     /// compile error here until it is named.
-    pub(super) fn fields(self) -> [(&'static str, bool); 20] {
+    pub(super) fn fields(self) -> [(&'static str, bool); 21] {
         let Self {
             os: _,
             meetings,
@@ -1042,6 +1056,7 @@ impl Capabilities {
             meeting_speaker_names,
             meeting_import,
             airpods_direct_capture,
+            bluetooth_audio,
         } = self;
         [
             ("meetings", meetings),
@@ -1064,6 +1079,7 @@ impl Capabilities {
             ("meeting_speaker_names", meeting_speaker_names),
             ("meeting_import", meeting_import),
             ("airpods_direct_capture", airpods_direct_capture),
+            ("bluetooth_audio", bluetooth_audio),
         ]
     }
 }
