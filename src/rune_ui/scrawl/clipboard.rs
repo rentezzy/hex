@@ -1,12 +1,14 @@
 //! What a finished annotation copies (`capture.clipboard_template`) and the
-//! hex-annotate skill to copy by hand. Hex never writes the skill anywhere
-//! from here: the person pastes it where their agent reads skills.
+//! hex-annotate skill to inspect and copy by hand. Hex never writes the skill
+//! anywhere from here: the person pastes it where their agent reads skills.
 
-use rune::{El, TextEdit, row};
-use rune_kit::TextInput;
+use rune::{TextEdit, col, row, text};
+use rune_kit::TextArea;
 
 use super::super::Ui;
-use super::super::controls::{ButtonKind, METRICS, Paint, button, icon_row, note};
+use super::super::controls::{
+    ButtonKind, CardRow, DESCRIPTION, METRICS, Paint, button, folding, icon_row,
+};
 use super::super::icons::{BOOK, TERMINAL};
 use crate::capture_host::clipboard_text::{DEFAULT_TEMPLATE, PLACEHOLDERS};
 use crate::desktop::i18n::{tr, tr_fill};
@@ -18,6 +20,8 @@ pub(in crate::rune_ui) struct TemplateDraft {
     synced: bool,
     /// Copy was just pressed for the skill.
     skill_copied: bool,
+    /// Inline collapsible preview of the bundled `SKILL.md` is open.
+    pub(in crate::rune_ui) skill_open: bool,
 }
 
 impl TemplateDraft {
@@ -52,13 +56,15 @@ impl TemplateDraft {
     }
 }
 
-/// The template field, what it can name, and the skill's copy row.
-pub(super) fn rows(ui: &Ui, p: Paint) -> Vec<El> {
+/// The multiline template editor, its placeholders, and the skill's
+/// collapsible inline viewer + copy row.
+pub(super) fn rows(ui: &Ui, p: Paint) -> Vec<CardRow> {
     let draft = &ui.annotate_clipboard;
-    let field = TextInput::new(&draft.edit)
+    let field = TextArea::new(&draft.edit)
         .label(tr("Clipboard text"))
         .placeholder(DEFAULT_TEMPLATE)
-        .width(Some(METRICS.copy_w))
+        .rows(3)
+        .width(None)
         .on_edit(|ui: &mut Ui| {
             ui.annotate_clipboard.synced = true;
             ui.annotate_clipboard.skill_copied = false;
@@ -71,28 +77,66 @@ pub(super) fn rows(ui: &Ui, p: Paint) -> Vec<El> {
         .map(|name| format!("{{{name}}}"))
         .collect::<Vec<_>>()
         .join(" ");
+    let template_row = col()
+        .key("capture-clipboard")
+        .px(METRICS.row_px)
+        .py(12.0)
+        .gap(8.0)
+        .child(
+            row()
+                .key("header")
+                .center_y()
+                .gap(12.0)
+                .child(
+                    rune::icon(&TERMINAL, 16.0)
+                        .color(p.muted())
+                        .key("icon")
+                        .a11y_hidden(),
+                )
+                .child(
+                    col()
+                        .key("copy")
+                        .gap(2.0)
+                        .child(text(tr("Clipboard text")).font(p.k.ty.ui).color(p.text()))
+                        .child(
+                            text(tr("What a finished annotation copies"))
+                                .font(DESCRIPTION)
+                                .color(p.muted())
+                                .wrap(),
+                        ),
+                ),
+        )
+        .child(field)
+        .child(
+            text(tr_fill("Placeholders: {}", &names))
+                .key("capture-clipboard-placeholders")
+                .font(DESCRIPTION)
+                .color(p.muted())
+                .wrap(),
+        );
+
     let copied = draft.skill_copied;
-    vec![
-        icon_row(
-            p,
-            "capture-clipboard",
-            &TERMINAL,
-            tr("Clipboard text"),
-            Some(tr("What a finished annotation copies")),
-            field,
-        ),
-        note(
-            "capture-clipboard-placeholders",
-            &tr_fill("Placeholders: {}", &names),
-            p.muted(),
-        ),
-        icon_row(
-            p,
-            "capture-skill",
-            &BOOK,
-            tr("Annotation skill"),
-            Some(tr("Give it to any agent that reads your annotations")),
-            row().key("controls").center_y().child(button(
+    let skill_open = draft.skill_open;
+    let skill_row = icon_row(
+        p,
+        "capture-skill",
+        &BOOK,
+        tr("Annotation skill"),
+        Some(tr("Give it to any agent that reads your annotations")),
+        row()
+            .key("controls")
+            .center_y()
+            .gap(8.0)
+            .child(button(
+                p,
+                "capture-skill-toggle",
+                if skill_open { tr("Hide") } else { tr("Show") },
+                ButtonKind::Secondary,
+                |ui: &mut Ui, _| {
+                    ui.annotate_clipboard.skill_open = !ui.annotate_clipboard.skill_open;
+                },
+            ))
+            .child(button(
                 p,
                 "capture-skill-copy",
                 if copied { tr("Copied") } else { tr("Copy") },
@@ -102,7 +146,41 @@ pub(super) fn rows(ui: &Ui, p: Paint) -> Vec<El> {
                     ui.annotate_clipboard.skill_copied = true;
                 },
             )),
-        ),
+    );
+
+    let skill_body = skill_open.then(|| {
+        let content = crate::agent_install::SKILL.replace("\r\n", "\n");
+        col()
+            .key("capture-skill-preview")
+            .px(METRICS.row_px)
+            .pb(12.0)
+            .pt(4.0)
+            .child(
+                col()
+                    .key("capture-skill-scroll")
+                    .fill(p.k.c.layer_01)
+                    .radius(p.k.radius.md)
+                    .border(p.hair, p.k.c.border_weak)
+                    .max_h(260.0)
+                    .scroll(rune::ScrollSpec {
+                        stick_bottom: false,
+                    })
+                    .px(12.0)
+                    .py(12.0)
+                    .child(
+                        text(&content)
+                            .key("capture-skill-text")
+                            .font(p.k.ty.mono)
+                            .color(p.muted())
+                            .wrap(),
+                    ),
+            )
+    });
+
+    vec![
+        template_row.into(),
+        skill_row.into(),
+        folding("capture-skill-fold", skill_body),
     ]
 }
 

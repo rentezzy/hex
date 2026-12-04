@@ -28,6 +28,8 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Placeholders: {}", ["Symbole zastępcze: {}", "占位符：{}", "プレースホルダー: {}", "Platzhalter: {}", "Marcadores: {}", "Заповнювачі: {}"]),
     ("Annotation skill", ["Umiejętność adnotacji", "标注技能", "注釈スキル", "Annotations-Skill", "Habilidad de anotación", "Навичка анотацій"]),
     ("Give it to any agent that reads your annotations", ["Przekaż ją dowolnemu agentowi, który czyta Twoje adnotacje", "交给任何读取你标注的助手", "注釈を読むエージェントに渡してください", "Gib ihn jedem Agenten, der deine Annotationen liest", "Dásela a cualquier agente que lea tus anotaciones", "Передайте її будь-якому агенту, що читає ваші анотації"]),
+    ("Show", ["Pokaż", "显示", "表示", "Anzeigen", "Mostrar", "Показати"]),
+    ("Hide", ["Ukryj", "隐藏", "隠す", "Ausblenden", "Ocultar", "Сховати"]),
 ];
 
 /// Brazilian Portuguese, for the strings above.
@@ -56,6 +58,8 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ("Placeholders: {}", "Marcadores: {}"),
     ("Annotation skill", "Habilidade de anotação"),
     ("Give it to any agent that reads your annotations", "Entregue a qualquer agente que leia suas anotações"),
+    ("Show", "Mostrar"),
+    ("Hide", "Ocultar"),
 ];
 
 /// French, for the strings above.
@@ -84,6 +88,8 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     ("Placeholders: {}", "Espaces réservés : {}"),
     ("Annotation skill", "Compétence d’annotation"),
     ("Give it to any agent that reads your annotations", "Donnez-la à tout agent qui lit vos annotations"),
+    ("Show", "Afficher"),
+    ("Hide", "Masquer"),
 ];
 
 /// Russian, for the strings above.
@@ -112,6 +118,8 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ("Placeholders: {}", "Подстановки: {}"),
     ("Annotation skill", "Навык аннотаций"),
     ("Give it to any agent that reads your annotations", "Передайте его любому агенту, который читает ваши аннотации"),
+    ("Show", "Показать"),
+    ("Hide", "Скрыть"),
 ];
 
 /// Hungarian, for the strings above.
@@ -140,6 +148,8 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Placeholders: {}", "Helyőrzők: {}"),
     ("Annotation skill", "Annotációs készség"),
     ("Give it to any agent that reads your annotations", "Adja oda bármely ügynöknek, amely olvassa az annotációit"),
+    ("Show", "Megjelenítés"),
+    ("Hide", "Elrejtés"),
 ];
 
 #[rustfmt::skip]
@@ -167,4 +177,6 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     ("Placeholders: {}", "Yer tutucular: {}"),
     ("Annotation skill", "Açıklama becerisi"),
     ("Give it to any agent that reads your annotations", "Açıklamalarınızı okuyan herhangi bir ajana verin"),
+    ("Show", "Göster"),
+    ("Hide", "Gizle"),
 ];

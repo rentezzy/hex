@@ -837,6 +837,11 @@ pub(super) const SCENES: &[Scene] = &[
     #[cfg(hex_capture)]
     ("mac-scrawl", |ui| scrawl_fixture(ui, true, |_| {})),
     #[cfg(hex_capture)]
+    ("mac-scrawl-skill", |ui| {
+        scrawl_fixture(ui, true, |_| {});
+        ui.annotate_clipboard.skill_open = true;
+    }),
+    #[cfg(hex_capture)]
     ("mac-routing-rules", |ui| {
         scrawl_fixture(ui, true, |_| {});
         scrawl::routing_rules::fixture(ui, true, false);
