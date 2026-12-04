@@ -64,6 +64,7 @@ use scrawl_capture::transcribe::Transcriber;
 
 pub(crate) mod annotate_read;
 mod capsule_keys;
+pub(crate) mod clipboard_text;
 pub(crate) mod drawing;
 // `hex annotate`'s folder commands; Windows has no control transport for
 // them yet.
@@ -2753,13 +2754,6 @@ fn inspect(bundle: &Path) -> anyhow::Result<()> {
     })
 }
 
-/// A written capture's summary, as the clipboard carries it.
-#[cfg(target_os = "linux")]
-fn summary(bundle: &Path) -> anyhow::Result<String> {
-    let (dir, loaded) = scrawl_capture::handoff::load_bundle(bundle)?;
-    Ok(scrawl_capture::sketch::summary_markdown(&loaded, &dir))
-}
-
 /// The process's one paster for captures. On X11 it serves the clipboard
 /// for as long as it lives, so a copied capture stays pasteable.
 #[cfg(target_os = "linux")]
@@ -2769,19 +2763,30 @@ pub(crate) fn with_linux_paster(
     crate::linux::paste::with_paster(use_it).map_err(|error| anyhow::anyhow!("{error:#}"))
 }
 
-/// Copies a written capture to the clipboard, as Scrawl does: its summary,
-/// ready to paste into an agent. The capsule says "Summary copied" only
+/// A written capture's clipboard text: `capture.clipboard_template` filled
+/// from its package (`clipboard_text`).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn clipboard_line(bundle: &Path) -> anyhow::Result<String> {
+    let (dir, loaded) = scrawl_capture::handoff::load_bundle(bundle)?;
+    let template = crate::app_settings::capture_settings().clipboard_template;
+    Ok(clipboard_text::render(&template, &loaded, &dir))
+}
+
+/// Copies a written capture to the clipboard: the clipboard template filled
+/// from it (by default one line naming the package for an agent's skill). The capsule says "Summary copied" only
 /// once this is `Ok`.
 pub(crate) fn copy_to_clipboard(bundle: &Path) -> anyhow::Result<()> {
     if cfg!(test) {
         return Ok(());
     }
     #[cfg(target_os = "macos")]
-    let copied =
-        objc2::rc::autoreleasepool(|_| scrawl_capture::handoff::copy_bundle_to_clipboard(bundle));
+    let copied = clipboard_line(bundle).and_then(|text| {
+        objc2::rc::autoreleasepool(|_| scrawl_capture::handoff::copy_string_to_clipboard(&text))
+            .map_err(|error| anyhow::anyhow!("{error:#}"))
+    });
     #[cfg(target_os = "linux")]
     let copied =
-        summary(bundle).and_then(|summary| with_linux_paster(|paster| paster.copy(&summary)));
+        clipboard_line(bundle).and_then(|text| with_linux_paster(|paster| paster.copy(&text)));
     #[cfg(target_os = "windows")]
     let copied = scrawl_capture::handoff::copy_bundle_to_clipboard(bundle);
     if let Err(error) = &copied {

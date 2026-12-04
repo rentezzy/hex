@@ -23,6 +23,11 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Couldn't link the command-line tool: {}", ["Nie udało się dodać narzędzia wiersza poleceń: {}", "无法链接命令行工具：{}", "コマンドラインツールをリンクできませんでした: {}", "Das Befehlszeilenwerkzeug konnte nicht verlinkt werden: {}", "No se pudo enlazar la herramienta de línea de comandos: {}", "Не вдалося додати інструмент командного рядка: {}"]),
     ("Install agent skill from Annotate", ["Zainstaluj umiejętność agenta z Annotate", "从 Annotate 安装助手技能", "Annotate からエージェントスキルをインストール", "Agenten-Skill aus Annotate installieren", "Instalar la habilidad de agente desde Annotate", "Встановлення навички агента з Annotate"]),
     ("Adds an Agents section to the Annotate pane that writes the hex-annotate skill into Claude Code, Codex, OpenCode, or Pi, and on macOS links hex onto PATH", ["Dodaje sekcję Agenci w panelu Annotate, która zapisuje umiejętność hex-annotate w Claude Code, Codex, OpenCode lub Pi, a w macOS dodaje hex do PATH", "在 Annotate 面板中加入“助手”部分，把 hex-annotate 技能写入 Claude Code、Codex、OpenCode 或 Pi，并在 macOS 上把 hex 加入 PATH", "Annotate パネルに「エージェント」セクションを追加し、hex-annotate スキルを Claude Code、Codex、OpenCode、Pi に書き込み、macOS では hex を PATH にリンクします", "Fügt dem Annotate-Bereich einen Abschnitt „Agenten“ hinzu, der den hex-annotate-Skill in Claude Code, Codex, OpenCode oder Pi schreibt und unter macOS hex in den PATH verlinkt", "Añade una sección Agentes al panel Annotate que escribe la habilidad hex-annotate en Claude Code, Codex, OpenCode o Pi, y en macOS enlaza hex en el PATH", "Додає розділ «Агенти» до панелі Annotate, який записує навичку hex-annotate у Claude Code, Codex, OpenCode або Pi, а на macOS додає hex до PATH"]),
+    ("Clipboard text", ["Tekst w schowku", "剪贴板文本", "クリップボードのテキスト", "Text in der Zwischenablage", "Texto del portapapeles", "Текст у буфері обміну"]),
+    ("What a finished annotation copies", ["Co kopiuje ukończona adnotacja", "完成的标注会复制的内容", "完了した注釈がコピーする内容", "Was eine fertige Annotation kopiert", "Lo que copia una anotación terminada", "Що копіює завершена анотація"]),
+    ("Placeholders: {}", ["Symbole zastępcze: {}", "占位符：{}", "プレースホルダー: {}", "Platzhalter: {}", "Marcadores: {}", "Заповнювачі: {}"]),
+    ("Annotation skill", ["Umiejętność adnotacji", "标注技能", "注釈スキル", "Annotations-Skill", "Habilidad de anotación", "Навичка анотацій"]),
+    ("Give it to any agent that reads your annotations", ["Przekaż ją dowolnemu agentowi, który czyta Twoje adnotacje", "交给任何读取你标注的助手", "注釈を読むエージェントに渡してください", "Gib ihn jedem Agenten, der deine Annotationen liest", "Dásela a cualquier agente que lea tus anotaciones", "Передайте її будь-якому агенту, що читає ваші анотації"]),
 ];
 
 /// Brazilian Portuguese, for the strings above.
@@ -46,6 +51,11 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ("Couldn't link the command-line tool: {}", "Não foi possível vincular a ferramenta de linha de comando: {}"),
     ("Install agent skill from Annotate", "Instalar a habilidade de agente do Annotate"),
     ("Adds an Agents section to the Annotate pane that writes the hex-annotate skill into Claude Code, Codex, OpenCode, or Pi, and on macOS links hex onto PATH", "Adiciona uma seção Agentes ao painel Annotate que escreve a habilidade hex-annotate no Claude Code, Codex, OpenCode ou Pi e, no macOS, vincula o hex ao PATH"),
+    ("Clipboard text", "Texto da área de transferência"),
+    ("What a finished annotation copies", "O que uma anotação concluída copia"),
+    ("Placeholders: {}", "Marcadores: {}"),
+    ("Annotation skill", "Habilidade de anotação"),
+    ("Give it to any agent that reads your annotations", "Entregue a qualquer agente que leia suas anotações"),
 ];
 
 /// French, for the strings above.
@@ -69,6 +79,11 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     ("Couldn't link the command-line tool: {}", "Impossible de lier l'outil en ligne de commande : {}"),
     ("Install agent skill from Annotate", "Installer la compétence d'agent depuis Annotate"),
     ("Adds an Agents section to the Annotate pane that writes the hex-annotate skill into Claude Code, Codex, OpenCode, or Pi, and on macOS links hex onto PATH", "Ajoute une section Agents au panneau Annotate qui écrit la compétence hex-annotate dans Claude Code, Codex, OpenCode ou Pi, et sous macOS lie hex au PATH"),
+    ("Clipboard text", "Texte du presse-papiers"),
+    ("What a finished annotation copies", "Ce que copie une annotation terminée"),
+    ("Placeholders: {}", "Espaces réservés : {}"),
+    ("Annotation skill", "Compétence d’annotation"),
+    ("Give it to any agent that reads your annotations", "Donnez-la à tout agent qui lit vos annotations"),
 ];
 
 /// Russian, for the strings above.
@@ -92,6 +107,11 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ("Couldn't link the command-line tool: {}", "Не удалось связать инструмент командной строки: {}"),
     ("Install agent skill from Annotate", "Установка навыка агента из Annotate"),
     ("Adds an Agents section to the Annotate pane that writes the hex-annotate skill into Claude Code, Codex, OpenCode, or Pi, and on macOS links hex onto PATH", "Добавляет раздел «Агенты» на панель Annotate, который записывает навык hex-annotate в Claude Code, Codex, OpenCode или Pi, а на macOS добавляет hex в PATH"),
+    ("Clipboard text", "Текст в буфере обмена"),
+    ("What a finished annotation copies", "Что копирует завершённая аннотация"),
+    ("Placeholders: {}", "Подстановки: {}"),
+    ("Annotation skill", "Навык аннотаций"),
+    ("Give it to any agent that reads your annotations", "Передайте его любому агенту, который читает ваши аннотации"),
 ];
 
 /// Hungarian, for the strings above.
@@ -115,6 +135,11 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Couldn't link the command-line tool: {}", "Nem sikerült összekapcsolni a parancssori eszközt: {}"),
     ("Install agent skill from Annotate", "Ügynökkészség telepítése az Annotálásból"),
     ("Adds an Agents section to the Annotate pane that writes the hex-annotate skill into Claude Code, Codex, OpenCode, or Pi, and on macOS links hex onto PATH", "Hozzáad egy Ügynökök szakaszt az Annotálás panelhez, amely beírja a hex-annotate készséget a Claude Code-ba, a Codexbe, az OpenCode-ba vagy a Pibe, és macOS-en a hexet a PATH-hoz adja"),
+    ("Clipboard text", "Vágólap szövege"),
+    ("What a finished annotation copies", "Amit egy kész annotáció másol"),
+    ("Placeholders: {}", "Helyőrzők: {}"),
+    ("Annotation skill", "Annotációs készség"),
+    ("Give it to any agent that reads your annotations", "Adja oda bármely ügynöknek, amely olvassa az annotációit"),
 ];
 
 #[rustfmt::skip]
@@ -137,4 +162,9 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     ("Couldn't link the command-line tool: {}", "Komut satırı aracı bağlanamadı: {}"),
     ("Install agent skill from Annotate", "Ajan becerisini Annotate'ten yükle"),
     ("Adds an Agents section to the Annotate pane that writes the hex-annotate skill into Claude Code, Codex, OpenCode, or Pi, and on macOS links hex onto PATH", "Annotate bölmesine, hex-annotate becerisini Claude Code, Codex, OpenCode veya Pi'ye yazan bir Ajanlar bölümü ekler ve macOS'te hex'i PATH'e bağlar"),
+    ("Clipboard text", "Pano metni"),
+    ("What a finished annotation copies", "Biten bir açıklamanın kopyaladığı"),
+    ("Placeholders: {}", "Yer tutucular: {}"),
+    ("Annotation skill", "Açıklama becerisi"),
+    ("Give it to any agent that reads your annotations", "Açıklamalarınızı okuyan herhangi bir ajana verin"),
 ];
