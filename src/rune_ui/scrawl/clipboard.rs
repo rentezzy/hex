@@ -2,16 +2,18 @@
 //! hex-annotate skill to inspect and copy by hand. Hex never writes the skill
 //! anywhere from here: the person pastes it where their agent reads skills.
 
-use rune::{TextEdit, col, row, text};
+use rune::{El, TextEdit, col, row, text};
 use rune_kit::TextArea;
 
 use super::super::Ui;
-use super::super::controls::{
-    ButtonKind, CardRow, DESCRIPTION, METRICS, Paint, button, folding, icon_row,
-};
+use super::super::controls::{ButtonKind, DESCRIPTION, METRICS, Paint, button, folds, icon_row};
 use super::super::icons::{BOOK, TERMINAL};
 use crate::capture_host::clipboard_text::{DEFAULT_TEMPLATE, PLACEHOLDERS};
 use crate::desktop::i18n::{tr, tr_fill};
+
+/// Max height for the inline scrollable `SKILL.md` viewer inside the card.
+const SKILL_PREVIEW_MAX_H: f32 = 260.0;
+const SKILL_PREVIEW_PAD: f32 = 12.0;
 
 /// The template field's typing, saved when it pauses like other drafts.
 #[derive(Default)]
@@ -58,7 +60,7 @@ impl TemplateDraft {
 
 /// The multiline template editor, its placeholders, and the skill's
 /// collapsible inline viewer + copy row.
-pub(super) fn rows(ui: &Ui, p: Paint) -> Vec<CardRow> {
+pub(super) fn rows(ui: &Ui, p: Paint) -> Vec<El> {
     let draft = &ui.annotate_clipboard;
     let field = TextArea::new(&draft.edit)
         .label(tr("Clipboard text"))
@@ -86,16 +88,19 @@ pub(super) fn rows(ui: &Ui, p: Paint) -> Vec<CardRow> {
             row()
                 .key("header")
                 .center_y()
-                .gap(12.0)
+                .gap(METRICS.icon_lead - METRICS.icon)
                 .child(
-                    rune::icon(&TERMINAL, 16.0)
-                        .color(p.muted())
+                    rune::icon(&TERMINAL, METRICS.icon)
+                        .color(p.k.c.icon_base)
                         .key("icon")
                         .a11y_hidden(),
                 )
                 .child(
                     col()
                         .key("copy")
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
                         .gap(2.0)
                         .child(text(tr("Clipboard text")).font(p.k.ty.ui).color(p.text()))
                         .child(
@@ -153,35 +158,44 @@ pub(super) fn rows(ui: &Ui, p: Paint) -> Vec<CardRow> {
         col()
             .key("capture-skill-preview")
             .px(METRICS.row_px)
-            .pb(12.0)
-            .pt(4.0)
+            .pb(SKILL_PREVIEW_PAD)
             .child(
                 col()
                     .key("capture-skill-scroll")
                     .fill(p.k.c.layer_01)
                     .radius(p.k.radius.md)
                     .border(p.hair, p.k.c.border_weak)
-                    .max_h(260.0)
+                    .max_h(SKILL_PREVIEW_MAX_H)
                     .scroll(rune::ScrollSpec {
                         stick_bottom: false,
                     })
-                    .px(12.0)
-                    .py(12.0)
                     .child(
-                        text(&content)
-                            .key("capture-skill-text")
-                            .font(p.k.ty.mono)
-                            .color(p.muted())
-                            .wrap(),
+                        col()
+                            .key("capture-skill-content")
+                            .px(SKILL_PREVIEW_PAD)
+                            .py(SKILL_PREVIEW_PAD)
+                            .child(
+                                text(&content)
+                                    .key("capture-skill-text")
+                                    .font(p.k.ty.mono)
+                                    .color(p.muted())
+                                    .wrap(),
+                            ),
                     ),
             )
+            .transition(folds())
     });
 
-    vec![
-        template_row.into(),
-        skill_row.into(),
-        folding("capture-skill-fold", skill_body),
-    ]
+    // Keep the skill row and its collapsible preview inside one card row so no
+    // hairline separator splits the header from the expanded viewer.
+    let skill_group = col().key("capture-skill-group").child(skill_row).child(
+        col()
+            .key("capture-skill-fold")
+            .clip_soft(0.0)
+            .children(skill_body),
+    );
+
+    vec![template_row, skill_group]
 }
 
 #[cfg(test)]

@@ -117,7 +117,13 @@ pub(super) fn capsule(p: Paint, s: &CapsuleState, cx: &mut Cx<CapsuleState>) -> 
         .on_hover_change(|s: &mut CapsuleState, on, tx| s.hover(Part::Pill, on, tx))
         .on_pointer_move_local(|s: &mut CapsuleState, _, tx| s.pointer_moved(tx));
     if matches!(surface.pres, Pres::Recording { .. }) && surface.metered {
-        clip = clip.child(scope::backdrop(w, h, surface.shell_motion));
+        clip = clip.child(scope::backdrop(
+            w,
+            h,
+            surface.shell_on,
+            surface.shell_motion,
+            surface.shell_fade,
+        ));
     }
     root = root.child(clip.child(inner.child(content)));
     if let Pres::Done(Done {

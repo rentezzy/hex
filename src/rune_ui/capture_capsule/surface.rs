@@ -17,7 +17,7 @@ use super::flow::{Done, Lead, Mode, Pen, Pres};
 use super::tuning;
 use crate::desktop::i18n::tr;
 use crate::rune_hud::spring::REDUCED_FADE;
-use crate::rune_ui::controls::{CAPSULE, Paint};
+use crate::rune_ui::controls::CAPSULE;
 
 /// The overlay's panel: wide enough for the open list, and tall enough for
 /// it and the shadow under it.
@@ -121,10 +121,6 @@ pub(crate) fn small() -> TextStyle {
 /// "Processing…" in the interface's language.
 pub(crate) fn processing() -> &'static str {
     tr("Processing…")
-}
-/// Tabular digits, so a new second never changes the timer's width.
-pub(crate) fn clock_style() -> TextStyle {
-    Paint::new(false, 1.0).clock()
 }
 
 /// A shortcut as the capsule says it: one quiet word, "⌥⇧V". Symbols run
@@ -430,10 +426,6 @@ pub(crate) fn keyed_width(keys: &[&str], label: &str, style: TextStyle) -> f32 {
         return chip_width(measure(label, style));
     }
     chip_width(measure(label, style) + HINT_GAP + measure(&chord(keys), small()))
-}
-
-pub(crate) fn clock_width(clock: &str) -> f32 {
-    measure(clock, clock_style())
 }
 
 /// The widest a row gets: the panel, less room for the shadow.
@@ -883,21 +875,6 @@ impl Surface {
             active: true,
             motion,
         })
-    }
-
-    /// The timer reads `clock`. True when the capsule re-lays out for it (a
-    /// longer timer); the view draws the digits from a `LiveText`.
-    pub(crate) fn set_clock(&mut self, clock: &str, now: f64) -> bool {
-        if self.clock == clock {
-            return false;
-        }
-        let resize = (clock_width(&self.clock) - clock_width(clock)).abs() > 0.01;
-        self.clock = clock.to_owned();
-        if resize && matches!(self.pres, Pres::Recording { .. }) {
-            let same = self.pres.clone();
-            self.transition(same, now);
-        }
-        resize
     }
 
     /// Whether a recording shows its microphone's level. True when the

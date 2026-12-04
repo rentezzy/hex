@@ -375,7 +375,7 @@ fn screen_recording_row(ui: &Ui, p: Paint, view: &ScrawlView) -> Option<El> {
 }
 
 /// Keep, then the folder.
-fn after_rows(ui: &Ui, p: Paint, view: &ScrawlView, layer: &mut Vec<El>) -> Vec<CardRow> {
+fn after_rows(ui: &Ui, p: Paint, view: &ScrawlView, layer: &mut Vec<El>) -> Vec<El> {
     let policy = ui.settings.capture.retention();
     let mut choices: Vec<Choice> = Preset::ALL
         .into_iter()
@@ -399,8 +399,8 @@ fn after_rows(ui: &Ui, p: Paint, view: &ScrawlView, layer: &mut Vec<El>) -> Vec<
     }
     let kept = retention_description(policy);
     let folder = folder_label(&ui.settings.capture.captures_dir());
-    let mut rows: Vec<CardRow> = vec![
-        routing_rules::settings_row(ui, p).into(),
+    let mut rows = vec![
+        routing_rules::settings_row(ui, p),
         icon_row(
             p,
             "capture-retention",
@@ -420,8 +420,7 @@ fn after_rows(ui: &Ui, p: Paint, view: &ScrawlView, layer: &mut Vec<El>) -> Vec<
                 },
                 layer,
             ),
-        )
-        .into(),
+        ),
         icon_row(
             p,
             "capture-folder",
@@ -446,11 +445,10 @@ fn after_rows(ui: &Ui, p: Paint, view: &ScrawlView, layer: &mut Vec<El>) -> Vec<
                     ButtonKind::Secondary,
                     |ui: &mut Ui, _| choose_folder(ui),
                 )),
-        )
-        .into(),
+        ),
     ];
     if let Some(error) = &view.folder_error {
-        rows.push(note("capture-folder-error", error, p.danger()).into());
+        rows.push(note("capture-folder-error", error, p.danger()));
     }
     rows.extend(clipboard::rows(ui, p));
     rows

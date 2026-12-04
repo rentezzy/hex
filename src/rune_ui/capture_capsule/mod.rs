@@ -47,7 +47,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use rune::{
-    Color, Compositor, Cx, El, Frame, LineCap, Live, LiveText, OverlayHandle, Path, Runtime, Shape,
+    Color, Compositor, Cx, El, Frame, LineCap, Live, OverlayHandle, Path, Runtime, Shape,
     SpringPair, Transition, Tx, canvas, col, el, row, text,
 };
 
@@ -293,9 +293,6 @@ fn level_ink(level: f32) -> f32 {
 /// timer's text.
 pub(crate) struct Animated {
     meter: Meter,
-    /// The timer, so a new second redraws without re-running the view; only
-    /// a change of length (9:59 → 10:00) re-lays the capsule out.
-    clock: LiveText,
     /// `surface.morphs` as last passed to the meter's edge glow.
     morphs: u32,
     /// The shown capture's first frame, decoded, for [`Lead::Thumbnail`].
@@ -312,18 +309,10 @@ impl Animated {
         }
         Self {
             meter,
-            clock: LiveText::new(surface.clock.clone()),
             morphs: surface.morphs,
             thumb: None,
             ring: None,
         }
-    }
-
-    /// Shows `clock`; the surface re-lays out only when its length changes.
-    /// True when the view must re-run.
-    fn set_clock(&self, surface: &mut Surface, clock: &str, now: f64) -> bool {
-        self.clock.set(clock.to_owned());
-        surface.set_clock(clock, now)
     }
 
     /// Tells the meter what the surface shows: which loops run, at what
@@ -420,8 +409,6 @@ pub(crate) struct CapsuleState {
     live: Animated,
     /// Inputs from other threads, applied on the next poll.
     inbox: Vec<Input>,
-    /// Clock seconds the recording started at, for the timer.
-    recording_since: Option<f64>,
     /// The latest poll's clock.
     now: f64,
     /// Reduce Motion, as the view last saw it.
@@ -474,7 +461,6 @@ impl CapsuleState {
             surface,
             live,
             inbox: Vec::new(),
-            recording_since: None,
             now: 0.0,
             reduced: Cell::new(false),
             act: None,
@@ -511,10 +497,8 @@ impl CapsuleState {
         any(not(test), not(target_os = "macos")),
         allow(dead_code, reason = "headless stills and motion runs")
     )]
-    pub(crate) fn still(pres: Pres, clock: &str, thumb: Option<rune::Image>) -> Self {
+    pub(crate) fn still(pres: Pres, _clock: &str, thumb: Option<rune::Image>) -> Self {
         let mut state = Self::new(false);
-        state.surface.clock = clock.to_owned();
-        state.live.clock.set(clock.to_owned());
         state.live.thumb = thumb;
         let pres = state.with_thumb(pres);
         state.surface = std::mem::take(&mut state.surface).settled(pres);
@@ -561,7 +545,6 @@ impl CapsuleState {
             input,
             Input::Stage(scrawl_capture::capture::Stage::Recording)
         ) {
-            self.recording_since = Some(now);
             self.live.thumb = None;
         }
         let actions = self.flow.input(input, now);
@@ -639,9 +622,6 @@ impl CapsuleState {
     /// Moves the surface to what the flow shows. True when it changed.
     fn present(&mut self, now: f64) -> bool {
         let pres = self.with_thumb(self.flow.pres(now));
-        if !matches!(pres, Pres::Recording { .. } | Pres::Selecting { .. }) {
-            self.recording_since = None;
-        }
         if pres == self.surface.pres {
             return false;
         }
@@ -846,13 +826,6 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
     let mut wake = s.surface.next_due().map(|due| due - now);
     wake = earliest(wake, s.flow.next_due(now).map(|due| due - now));
     wake = earliest(wake, caret_wake);
-    if let Some(since) = s.recording_since {
-        let secs = (now - since).max(0.0);
-        let whole = secs as u64;
-        let clock = format!("{}:{:02}", whole / 60, whole % 60);
-        changed |= s.live.set_clock(&mut s.surface, &clock, now);
-        wake = earliest(wake, Some(whole as f64 + 1.0 - secs));
-    }
     changed |= s.live.sync(&s.surface, now);
 
     // The overlay stays up while the capsule leaves, then hides; placed

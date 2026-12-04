@@ -1,7 +1,7 @@
 //! The recording's listening field: the dictation HUD's dithered Dot scope
 //! drawn as the pill's background behind its controls via Rune's effect-mark
-//! pass (`f.ui.draw_with`). The pill's rounded clip masks it automatically,
-//! and the recording's buttons render directly on top of it.
+//! pass (`f.ui.draw_with`). The field tracks the pill's live animated width
+//! and fades with `shell_fade` on entry and exit.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -11,11 +11,13 @@ use rune::compose::{DeviceKey, Frame};
 use super::CapsuleState;
 use super::flow::Pres;
 use crate::rune_hud::dot_scope::Hold;
+use crate::rune_hud::hud_placement::Layout;
 use crate::rune_hud::{Painter, Target};
 use crate::rune_ui::meeting_capsules::waveform::Listening;
 
 /// Rune effect mark for the recording pill's background dot-scope wave.
 pub(super) const MARK: u32 = 0x4800_0100;
+const KEY: &str = "annotate-scope";
 /// Horizontal inset from the pill's curved ends so dots stay comfortably
 /// inside the semicircle caps.
 const END_INSET: f32 = 10.0;
@@ -48,15 +50,25 @@ impl Default for Style {
 }
 
 /// The full-pill effect-mark slot placed inside `clip` before `inner`, so
-/// the wave paints over the pill's shell and behind every control.
-pub(super) fn backdrop(w: f32, h: f32, motion: rune::Spring) -> rune::El {
+/// the wave paints over the pill's shell and behind every control, fading
+/// with `shell_on` / `fade` on entry and exit.
+pub(super) fn backdrop(
+    w: f32,
+    h: f32,
+    shell_on: bool,
+    motion: rune::Spring,
+    fade: rune::Spring,
+) -> rune::El {
     rune::effect(MARK)
-        .key("annotate-scope")
+        .key(KEY)
         .role("none")
         .mark(MARK)
         .absolute(0.0, 0.0)
         .size(w, h)
+        .opacity(if shell_on { 1.0 } else { 0.0 })
         .motion(motion)
+        .opacity_motion(fade)
+        .transition(rune::Transition::opacity().springs(rune::SpringPair::new(fade, fade)))
         .a11y_hidden()
 }
 
@@ -87,7 +99,6 @@ pub(super) fn feed(
     }
     let span = span_for(s.surface.shell[2]);
     let wave = s.scope.get_or_insert_with(|| field(now, span));
-    wave.fit(span, Hold::Middle);
     wave.set_reduced(s.surface.reduced);
     let changed = wave.sample(now, [level.unwrap_or(0.0), 0.0]);
     tx.wake_after(Duration::from_millis(if wave.moving() { 16 } else { 50 }));
@@ -140,23 +151,32 @@ pub(super) fn render_frame_with(
 ) {
     let active =
         matches!(f.rt.state.surface.pres, Pres::Recording { .. }) && f.rt.state.surface.metered;
-    if !active {
+    if !active && f.rt.state.scope.is_none() {
         backdrop.reset();
-        f.rt.state.scope = None;
         f.draw_ui();
         return;
     }
 
     let dark = f.rt.env.system_dark;
-    let scale = f.rt.env.scale;
+    let fallback_scale = f.rt.env.scale;
     let dev = f.device_key();
     let reduced = f.rt.reduced_motion || f.rt.state.surface.reduced;
+    // Fit to the slot's live presented width so the wave tracks pill morphs
+    // smoothly and stays inset inside the rounded caps.
+    let live_span =
+        f.rt.presented(KEY)
+            .map(|([_, _, w, _], _)| span_for(w))
+            .unwrap_or_else(|| span_for(f.rt.state.surface.shell[2]));
     let mut drawn = f.rt.state.scope.as_mut().and_then(|wave| {
+        wave.fit(live_span, Hold::Middle);
         wave.set_reduced(reduced);
         wave.take()
     });
     if drawn.is_none() {
         backdrop.reset();
+        if !active {
+            f.rt.state.scope = None;
+        }
         f.draw_ui();
         return;
     }
@@ -185,7 +205,7 @@ pub(super) fn render_frame_with(
         let top = (cy.max(y) - oy).clamp(0.0, th).floor();
         let right = (right.min(x + w) - ox).clamp(0.0, tw).ceil();
         let bottom = (bottom.min(y + h) - oy).clamp(0.0, th).ceil();
-        if w < 1.0 || h < 1.0 || right <= left || bottom <= top {
+        if w < 1.0 || h < 1.0 || tw < 1.0 || th < 1.0 || right <= left || bottom <= top {
             return;
         }
         let opacity = if dark {
@@ -196,6 +216,11 @@ pub(super) fn render_frame_with(
         if opacity < 0.001 {
             return;
         }
+        let scale = if site.scale > 0.0 {
+            site.scale
+        } else {
+            fallback_scale
+        };
         drew = true;
         frame.pose.fail = if dark {
             style.tint_dark
@@ -203,8 +228,19 @@ pub(super) fn render_frame_with(
             style.tint_light
         };
         frame.pose.opacity = opacity;
+        // Full-target viewport with clamped scissor and Layout::center avoids
+        // wgpu viewport bounds failures when an isolated layer clips the slot.
+        let vx = x - ox;
+        let vy = y - oy;
+        let layout = Layout {
+            center: [
+                (vx + w * 0.5 - tw * 0.5) / scale,
+                (vy + h * 0.5 - th * 0.5) / scale,
+            ],
+            ..Layout::default()
+        };
         let target = Target {
-            viewport: [x - ox, y - oy, w, h],
+            viewport: [0.0, 0.0, tw, th],
             clip: [
                 left as u32,
                 top as u32,
@@ -214,15 +250,15 @@ pub(super) fn render_frame_with(
             scale,
         };
         let painter = backdrop.painter_for(dev, device, site.format, !site.srgb_blend);
-        let uniforms = painter.write(frame, Default::default(), target, |buf, bytes| {
+        let uniforms = painter.write(frame, layout, target, |buf, bytes| {
             queue.write_buffer(buf, 0, bytes)
         });
         painter.draw_slot(pass, target, &uniforms);
     });
-    if !drew {
+    if !drew && !active {
         backdrop.reset();
-    }
-    if let (Some(wave), Some(frame)) = (f.rt.state.scope.as_mut(), drawn) {
+        f.rt.state.scope = None;
+    } else if let (Some(wave), Some(frame)) = (f.rt.state.scope.as_mut(), drawn) {
         wave.put(frame);
     }
 }
