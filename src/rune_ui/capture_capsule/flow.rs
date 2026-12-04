@@ -364,6 +364,8 @@ pub(crate) enum Action {
     Inspect,
     /// The pen: drawing on until it's clicked again.
     Pen,
+    /// The pen down, for another of the capsule's tools.
+    PenOff,
 }
 
 /// The glyph before the finished capsule's label.
@@ -962,6 +964,7 @@ pub(crate) struct Flow {
     arrow_suggestions: bool,
     /// Annotate draws now.
     drawing: bool,
+    pen_armed: bool,
     /// The active recording is a Screenshots video clip.
     clip: bool,
     /// A capture that just finished with no screen asked for the
@@ -998,6 +1001,7 @@ impl Flow {
             shortcut_pastes: false,
             arrow_suggestions: false,
             drawing: false,
+            pen_armed: false,
             clip: false,
             helper_next: None,
             rule_match: None,
@@ -1292,8 +1296,7 @@ impl Flow {
             }
             phase => {
                 let was_permission = matches!(phase, Phase::Permission { .. });
-                let due = !self.hovered
-                    && hold_until(phase).is_some_and(|at| now >= at.max(self.hold_floor));
+                let due = self.hold(now).is_some_and(|at| now >= at);
                 if due {
                     self.undo = Undo::Idle;
                     self.phase = if let Some((need, asked_by)) = self.helper_next.take() {
@@ -1353,9 +1356,7 @@ impl Flow {
             Phase::Sent(sent) if sent.undoable => undo_at(sent.at),
             _ => None,
         };
-        let hold = hold_until(&self.phase)
-            .map(|at| at.max(self.hold_floor))
-            .filter(|_| !self.hovered);
+        let hold = self.hold(now);
         let undo_reply = self.undo.deadline().filter(|&at| at > now);
         [due, hold, undo_reply]
             .into_iter()
@@ -3339,6 +3340,42 @@ mod tests {
         flow.input(Input::Stage(Stage::Done), 3.0);
         flow.input(Input::Routed(Route::Nothing { recent: Vec::new() }), 3.0);
         assert_eq!(done(&flow, 3.0).why, None);
+    }
+
+    /// A copied annotation with nothing to pick folds away the moment it's
+    /// written, even under the pointer that pressed stop, as the dictation
+    /// HUD does; a failed copy and a list to pick from stay.
+    #[test]
+    fn a_copied_annotation_folds_away_at_once() {
+        let written = |routing| Input::Written {
+            bundle: "sample.hexannotation".into(),
+            routing,
+        };
+        let mut plain = Flow::new();
+        plain.input(Input::Stage(Stage::Recording), 0.0);
+        plain.hover(true, 1.0);
+        plain.input(written(false), 1.0);
+        assert_eq!(plain.next_due(1.0), Some(1.0));
+        assert!(plain.tick(1.0));
+        assert_eq!(plain.pres(1.0), Pres::Hidden);
+
+        let mut unreachable = Flow::new();
+        unreachable.input(written(true), 0.0);
+        assert!(!unreachable.tick(0.5), "still looking for sessions");
+        unreachable.input(
+            Input::Routed(Route::Unreachable {
+                why: "OpenCode isn't running".into(),
+            }),
+            0.5,
+        );
+        assert!(unreachable.tick(0.5));
+        assert_eq!(unreachable.pres(0.5), Pres::Hidden);
+
+        let mut failed = Flow::new();
+        failed.input(Input::CopyFailed, 0.0);
+        failed.input(written(false), 0.0);
+        assert!(!failed.tick(1.0));
+        assert_eq!(done(&failed, 1.0).text, "Couldn't copy");
     }
 
     /// The capsule says what reached the clipboard, the summary, and only

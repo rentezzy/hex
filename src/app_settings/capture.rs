@@ -29,6 +29,10 @@ pub struct CaptureSettings {
     /// overlays: the capture capsule, picker, and ink, the dictation HUD,
     /// and the meeting capsules. Off keeps them out (`capture_host`).
     pub show_overlays_in_recordings: bool,
+    /// What Copy and the finished capture put on the clipboard, with
+    /// `{placeholder}`s (`capture_host::clipboard_text`). Blank copies the
+    /// default.
+    pub clipboard_template: String,
 }
 
 #[cfg(hex_capture)]
@@ -45,6 +49,7 @@ impl Default for CaptureSettings {
             bundle_days: week.bundle_days,
             routing: CaptureRouting::default(),
             show_overlays_in_recordings: false,
+            clipboard_template: crate::capture_host::clipboard_text::DEFAULT_TEMPLATE.into(),
         }
     }
 }

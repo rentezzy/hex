@@ -15,8 +15,9 @@ use super::sink::{CaptureAudio, CaptureSinkClosed};
 use crate::audio::CaptureInstant;
 use crate::audio::input_level::{self, Peak};
 
-/// Whose level the recording capsule shows: none (Annotate, or a recording
-/// that keeps no microphone), dictation's input, or the recording's own.
+/// Whose level the recording capsule shows: none (a recording that keeps no
+/// microphone), dictation's input, or the recording's own. Annotate's corner
+/// bloom and the Screenshots toolbar's meter both read it.
 static LEVEL: AtomicU8 = AtomicU8::new(NO_LEVEL);
 const NO_LEVEL: u8 = 0;
 const DICTATION_LEVEL: u8 = 1;
@@ -107,11 +108,10 @@ impl Microphone {
         }
     }
 
-    /// Shows this microphone's level on the recording capsule while
-    /// `shown`, or none.
-    pub(super) fn show_level(&self, shown: bool) {
+    /// Shows this microphone's level on the recording capsule, or none for
+    /// a recording that keeps no microphone.
+    pub(super) fn show_level(&self) {
         let level = match self {
-            _ if !shown => NO_LEVEL,
             Self::Timeline => DICTATION_LEVEL,
             Self::Silent(_) => NO_LEVEL,
             #[cfg(target_os = "macos")]

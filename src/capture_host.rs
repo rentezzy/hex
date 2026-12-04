@@ -64,6 +64,7 @@ use scrawl_capture::transcribe::Transcriber;
 
 pub(crate) mod annotate_read;
 mod capsule_keys;
+pub(crate) mod clipboard_text;
 pub(crate) mod drawing;
 // `hex annotate`'s folder commands; Windows has no control transport for
 // them yet.
@@ -95,7 +96,10 @@ use drawing::end_stroke;
 use drawing::ink_points;
 #[cfg(target_os = "linux")]
 pub use drawing::{InkSpace, draw, pen_button};
-pub use drawing::{KeyUp, annotate_key_down, annotate_key_up, drawing, exit_drawing, toggle_pen};
+pub use drawing::{
+    KeyUp, annotate_key_down, annotate_key_up, drawing, exit_drawing, on_drawing_change, pen_off,
+    toggle_pen,
+};
 #[cfg(test)]
 use outcomes::Feed;
 #[cfg(target_os = "macos")]
@@ -109,8 +113,15 @@ pub use outcomes::{FinishingCapture, RecordingCapture};
 pub use own_windows::DIM_WINDOWS;
 #[cfg(target_os = "macos")]
 use own_windows::OwnWindowIds;
-use own_windows::{OWN_WINDOWS, own_windows_of};
-pub use own_windows::{OwnWindow, exclude_window, own_windows_recorded, record_own_windows};
+#[cfg(target_os = "linux")]
+pub use own_windows::capsule_pill;
+use own_windows::{CAPSULE_PILL, OWN_WINDOWS, own_windows_of};
+pub use own_windows::{
+    OwnWindow, capsule_pill_moved, exclude_window, own_windows_recorded, record_own_windows,
+    set_capsule_pill,
+};
+#[cfg(target_os = "macos")]
+pub use own_windows::{capsule_pill_on_screen, capsule_pill_revision, capsule_pill_shown};
 
 pub use library::{
     explain as explain_capture, list as list_captures, send as send_capture, show as show_capture,
@@ -580,26 +591,6 @@ impl Host for HexHost {
                 .unwrap_or_else(|error| error.into_inner()),
         )
     }
-}
-
-/// The capsule's pill `[x, y, w, h]` in its panel's points while it shows.
-static CAPSULE_PILL: Mutex<Option<[f32; 4]>> = Mutex::new(None);
-
-/// Where the capsule's pill is in its panel while it shows, `None` when it
-/// hides: the capsule's panel is far larger than the pill and lets clicks
-/// through everywhere else.
-pub fn set_capsule_pill(pill: Option<[f32; 4]>) {
-    *CAPSULE_PILL
-        .lock()
-        .unwrap_or_else(|error| error.into_inner()) = pill;
-}
-
-/// The capsule's pill in its panel's points, while it shows.
-#[cfg(target_os = "linux")]
-pub fn capsule_pill() -> Option<[f32; 4]> {
-    *CAPSULE_PILL
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
 }
 
 /// The engine's units per overlay point: Windows' targets, windows, and
@@ -1647,7 +1638,7 @@ impl CaptureHost {
         };
         tracing::info!(bundle = %bundle.display(), ?target, "capture started");
         if let Some(microphone) = &microphone {
-            microphone.show_level(clip);
+            microphone.show_level();
         }
         self.active = Some(Active {
             bundle,
@@ -2103,18 +2094,20 @@ impl LiveInput {
                 #[cfg(not(target_os = "macos"))]
                 Tapped::Key { .. } => continue,
             };
-            let event = target.rules.translate(t_ms, input);
+            // A press or scroll on the capsule's pill is Hex's, asked before
+            // the pen so a click on the capsule never puts it down; anywhere
+            // else on its panel it's the app's beneath.
+            let event = target.rules.translate(t_ms, input).filter(|event| {
+                !matches!(
+                    *event,
+                    scrawl_capture::capture::InputEvent::ButtonDown { x, y, .. }
+                        | scrawl_capture::capture::InputEvent::Scroll { x, y, .. }
+                        if pill.contains(x, y)
+                )
+            });
             let Some(event) = event.and_then(|e| picker.pen(e)) else {
                 continue;
             };
-            // A press or scroll on the capsule's pill is Hex's; anywhere
-            // else on its panel it's the app's beneath.
-            if let scrawl_capture::capture::InputEvent::ButtonDown { x, y, .. }
-            | scrawl_capture::capture::InputEvent::Scroll { x, y, .. } = event
-                && pill.contains(x, y)
-            {
-                continue;
-            }
             let worked = matches!(
                 event,
                 scrawl_capture::capture::InputEvent::ButtonDown { .. }
@@ -2753,13 +2746,6 @@ fn inspect(bundle: &Path) -> anyhow::Result<()> {
     })
 }
 
-/// A written capture's summary, as the clipboard carries it.
-#[cfg(target_os = "linux")]
-fn summary(bundle: &Path) -> anyhow::Result<String> {
-    let (dir, loaded) = scrawl_capture::handoff::load_bundle(bundle)?;
-    Ok(scrawl_capture::sketch::summary_markdown(&loaded, &dir))
-}
-
 /// The process's one paster for captures. On X11 it serves the clipboard
 /// for as long as it lives, so a copied capture stays pasteable.
 #[cfg(target_os = "linux")]
@@ -2769,19 +2755,30 @@ pub(crate) fn with_linux_paster(
     crate::linux::paste::with_paster(use_it).map_err(|error| anyhow::anyhow!("{error:#}"))
 }
 
-/// Copies a written capture to the clipboard, as Scrawl does: its summary,
-/// ready to paste into an agent. The capsule says "Summary copied" only
+/// A written capture's clipboard text: `capture.clipboard_template` filled
+/// from its package (`clipboard_text`).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn clipboard_line(bundle: &Path) -> anyhow::Result<String> {
+    let (dir, loaded) = scrawl_capture::handoff::load_bundle(bundle)?;
+    let template = crate::app_settings::capture_settings().clipboard_template;
+    Ok(clipboard_text::render(&template, &loaded, &dir))
+}
+
+/// Copies a written capture to the clipboard: the clipboard template filled
+/// from it (by default one line naming the package for an agent's skill). The capsule says "Summary copied" only
 /// once this is `Ok`.
 pub(crate) fn copy_to_clipboard(bundle: &Path) -> anyhow::Result<()> {
     if cfg!(test) {
         return Ok(());
     }
     #[cfg(target_os = "macos")]
-    let copied =
-        objc2::rc::autoreleasepool(|_| scrawl_capture::handoff::copy_bundle_to_clipboard(bundle));
+    let copied = clipboard_line(bundle).and_then(|text| {
+        objc2::rc::autoreleasepool(|_| scrawl_capture::handoff::copy_string_to_clipboard(&text))
+            .map_err(|error| anyhow::anyhow!("{error:#}"))
+    });
     #[cfg(target_os = "linux")]
     let copied =
-        summary(bundle).and_then(|summary| with_linux_paster(|paster| paster.copy(&summary)));
+        clipboard_line(bundle).and_then(|text| with_linux_paster(|paster| paster.copy(&text)));
     #[cfg(target_os = "windows")]
     let copied = scrawl_capture::handoff::copy_bundle_to_clipboard(bundle);
     if let Err(error) = &copied {

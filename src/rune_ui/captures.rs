@@ -476,9 +476,7 @@ fn copy_entry(entry: &Listed) -> anyhow::Result<()> {
         Listed::Saved(saved) => {
             crate::screenshots::save::copy_saved(&saved.file, saved.kind == CaptureKind::Recording)
         }
-        Listed::Annotated(annotation) => objc2::rc::autoreleasepool(|_| {
-            scrawl_capture::handoff::copy_bundle_to_clipboard(&annotation.bundle)
-        }),
+        Listed::Annotated(annotation) => crate::capture_host::copy_to_clipboard(&annotation.bundle),
     }
 }
 

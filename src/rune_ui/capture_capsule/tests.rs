@@ -1023,9 +1023,54 @@ fn the_capsule_draws_keycaps_only_on_search_and_hints() {
     }
 }
 
-/// `HEX_CAPSULE_RENDERS=<folder>` draws a recording that shows its
-/// microphone's level, quiet and speaking, light and dark. No golden checks
-/// it; the plain recording's golden covers the capsule without one.
+/// Over the Dock the panel turns over: the pill rests `TOP` above the
+/// panel's bottom, and the list and the Always… popover stand over it as
+/// far as they hang under it at the top, their order inside unchanged.
+#[test]
+fn over_the_dock_the_list_opens_upward() {
+    let rect = |rt: &Runtime<CapsuleState>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .map(|e| e.rect)
+            .unwrap_or_else(|| panic!("{key} drawn"))
+    };
+    for (from, hanging) in [("list-guess", "list"), ("always-open", "always-popover")] {
+        let (_, pres) = stills().into_iter().find(|(n, _)| *n == from).unwrap();
+        let top = runtime(pres.clone(), true);
+        let mut state = CapsuleState::still(pres, "0:07", None);
+        state.surface.bottom = true;
+        let mut bottom =
+            crate::rune_ui::offscreen::runtime(state, view, (PANEL_W, PANEL_H), env(true), text());
+        bottom.settle_all();
+        bottom.frame(0.0);
+        let (pill, list) = (rect(&bottom, "shell"), rect(&bottom, hanging));
+        let (top_pill, top_list) = (rect(&top, "shell"), rect(&top, hanging));
+        assert!((PANEL_H - (pill[1] + pill[3]) - TOP).abs() < 0.01, "{from}");
+        let under = top_list[1] - (top_pill[1] + top_pill[3]);
+        assert!(
+            (pill[1] - (list[1] + list[3]) - under).abs() < 0.01,
+            "{from}"
+        );
+        assert_eq!(list[3], top_list[3], "{from}");
+        assert!(list[1] >= 0.0, "{from}");
+        // Inside, every word keeps its place: the order is the same.
+        let words = |rt: &Runtime<CapsuleState>, [_, y, _, h]: [f32; 4]| {
+            rt.elements()
+                .into_iter()
+                .filter(|e| !e.exiting && e.text.is_some())
+                .filter(|e| e.rect[1] >= y && e.rect[1] < y + h)
+                .map(|e| (e.text.unwrap(), (e.rect[1] - y).round()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(words(&bottom, list), words(&top, top_list), "{from}");
+    }
+}
+
+/// `HEX_CAPSULE_RENDERS=<folder>` draws a recording whose field hears its
+/// microphone, quiet and speaking, light and dark, through the overlay's
+/// compositor. No golden checks it: the field is the dictation HUD's, and
+/// the plain recording's golden covers the capsule without one.
 #[test]
 #[ignore = "writes stills only when asked"]
 fn renders_the_recording_level() {
@@ -1042,10 +1087,13 @@ fn renders_the_recording_level() {
         .into_iter()
         .find(|(name, _)| *name == "recording")
         .unwrap();
-    for (name, level) in [("quiet", 0.0), ("speaking", 0.8)] {
+    for (name, levels) in [
+        ("quiet", vec![0.0; 90]),
+        ("speaking", super::scope::phrase(90, 0.12)),
+    ] {
         for dark in [false, true] {
             let theme = if dark { "dark" } else { "light" };
-            let state = CapsuleState::still(pres.clone(), "0:07", None).hearing(level);
+            let state = CapsuleState::still(pres.clone(), "0:07", None).hearing(levels.clone());
             let mut rt = crate::rune_ui::offscreen::runtime(
                 state,
                 view,
@@ -1055,7 +1103,8 @@ fn renders_the_recording_level() {
             );
             rt.settle_all();
             rt.frame(0.0);
-            let (w, h, pixels) = draw(&gpu, &mut rt, TOP + 40.0 + 36.0);
+            let mut frames = super::TraceFrames::default();
+            let (w, h, pixels) = composed(&gpu, &mut rt, &mut frames, TOP + 40.0 + 36.0);
             let path = folder.join(format!("capsule-level-{name}-{theme}.png"));
             rune::render::write_png(&path, w, h, &pixels).unwrap();
         }
@@ -1152,6 +1201,38 @@ fn draw(
     );
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     renderer.draw(&mut encoder, &target.view, rt.clear_color());
+    target.copy(&mut encoder);
+    gpu.queue.submit([encoder.finish()]);
+    let full = target.read(&gpu.device);
+    let crop = ((height * 2.0).ceil() as u32).min(h);
+    (w, crop, full[..(4 * w * crop) as usize].to_vec())
+}
+
+/// As [`draw`], through `compositor` as the overlay draws: the recording's
+/// field over its slot.
+fn composed(
+    gpu: &rune::render::Gpu,
+    rt: &mut Runtime<CapsuleState>,
+    compositor: &mut impl rune::compose::Compositor<CapsuleState>,
+    height: f32,
+) -> (u32, u32, Vec<u8>) {
+    let (w, h) = ((PANEL_W * 2.0) as u32, (PANEL_H * 2.0) as u32);
+    let mut renderer = crate::rune_ui::offscreen::renderer(&gpu.device);
+    let target = crate::rune_ui::offscreen::target(&gpu.device, w, h);
+    renderer.upload_images(&gpu.device, &gpu.queue, &mut rt.images);
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    compositor.render(&mut rune::compose::Frame {
+        device: &gpu.device,
+        queue: &gpu.queue,
+        encoder: &mut encoder,
+        target: &target.view,
+        format: crate::rune_ui::offscreen::format(),
+        size: (w, h),
+        dt: 1.0 / 60.0,
+        update_ms: 0.0,
+        rt,
+        ui: &mut renderer,
+    });
     target.copy(&mut encoder);
     gpu.queue.submit([encoder.finish()]);
     let full = target.read(&gpu.device);
@@ -1360,3 +1441,6 @@ fn the_search_field_draws_a_caret_advances_with_edits_and_shows_ibeam_cursor() {
 
 #[cfg(target_os = "macos")]
 include!("tests/motion.rs");
+
+#[cfg(target_os = "macos")]
+include!("tests/bottom.rs");

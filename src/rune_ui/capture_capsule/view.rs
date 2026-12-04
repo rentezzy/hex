@@ -16,12 +16,27 @@ pub(super) fn tone(cue: Cue) -> crate::feedback::Tone {
 
 pub(super) fn view(s: &CapsuleState, cx: &mut Cx<CapsuleState>) -> El {
     s.reduced.set(cx.is_reduced_motion());
-    let p = glass::paint(cx.system_dark(), cx.env().scale);
+    let system = glass::paint(cx.system_dark(), cx.env().scale);
+    // From recording until it leaves, the capsule is the dictation HUD's
+    // dark plate on any desktop, its corner bloom behind bright controls; it
+    // keeps it through the finished line and the exit fade, so a light
+    // desktop never sees it flash white on the way out.
+    let plate = match s.surface.pres {
+        Pres::Recording { .. } | Pres::Processing => true,
+        Pres::Done(_) | Pres::Hidden => s.plate.get(),
+        Pres::Selecting { .. } => false,
+    };
+    s.plate.set(plate);
+    let p = if plate {
+        glass::paint(true, cx.env().scale)
+    } else {
+        system
+    };
     let capsule = capsule(p, s, cx);
     if s.backdrop {
         return el()
             .size(PANEL_W, PANEL_H)
-            .fill(p.k.c.layer_03)
+            .fill(system.k.c.layer_03)
             .child(capsule);
     }
     capsule
@@ -59,6 +74,8 @@ pub(super) fn capsule(p: Paint, s: &CapsuleState, cx: &mut Cx<CapsuleState>) -> 
     if surface.reduced {
         cx.reduced_motion(true);
     }
+    // On the bottom edge the pill rests at the panel's bottom ([`edge`]).
+    let bottom = surface.bottom;
     let mut root = el()
         .key("panel")
         .size(PANEL_W, PANEL_H)
@@ -67,10 +84,10 @@ pub(super) fn capsule(p: Paint, s: &CapsuleState, cx: &mut Cx<CapsuleState>) -> 
     // shell's rect and spring clips to its rounded shape, and the box
     // inside it moves back by the same amount on the same spring, so the
     // content stays where it's laid out while the walls pass over it.
-    let [x, y, w, h] = surface.shell;
+    let [x, y, w, h] = edge::pill(surface.shell, bottom);
     let mut inner = el()
         .key("inner")
-        .absolute(-x, -y)
+        .absolute(-x, -surface.shell[1])
         .size(PANEL_W, PANEL_H)
         .motion(surface.shell_motion);
     if let Some(highlight) = &surface.highlight {
@@ -106,7 +123,7 @@ pub(super) fn capsule(p: Paint, s: &CapsuleState, cx: &mut Cx<CapsuleState>) -> 
         let transition = presence(surface, shown.rect, reduced);
         content = content.child(item(p, s, shown, caret_on).transition(transition));
     }
-    let clip = el()
+    let mut clip = el()
         .key("clip")
         .absolute(x, y)
         .size(w, h)
@@ -114,6 +131,15 @@ pub(super) fn capsule(p: Paint, s: &CapsuleState, cx: &mut Cx<CapsuleState>) -> 
         .clip_rounded(corner(h))
         .on_hover_change(|s: &mut CapsuleState, on, tx| s.hover(Part::Pill, on, tx))
         .on_pointer_move_local(|s: &mut CapsuleState, _, tx| s.pointer_moved(tx));
+    if matches!(surface.pres, Pres::Recording { .. }) && surface.metered {
+        clip = clip.child(scope::backdrop(
+            w,
+            h,
+            surface.shell_on,
+            surface.shell_motion,
+            surface.shell_fade,
+        ));
+    }
     root = root.child(clip.child(inner.child(content)));
     if let Pres::Done(Done {
         open: Some((typed, list)),
@@ -121,14 +147,14 @@ pub(super) fn capsule(p: Paint, s: &CapsuleState, cx: &mut Cx<CapsuleState>) -> 
     }) = &surface.pres
     {
         let typed = s.search_edit(typed);
-        root = root.child(list_view(p, list, typed, caret_on, x, w, reduced));
+        root = root.child(list_view(p, list, typed, caret_on, [x, w], bottom, reduced));
     }
     if let Pres::Done(Done {
         always_popover: Some(config),
         ..
     }) = &surface.pres
     {
-        root = root.child(always_view::always_view(p, config, x, w, reduced));
+        root = root.child(always_view::always_view(p, config, x, w, bottom, reduced));
     }
     root
 }
@@ -153,7 +179,7 @@ pub(super) fn rim(k: &rune_kit::Kit, w: f32, h: f32, radius: f32) -> El {
 
 pub(super) fn shell(p: Paint, surface: &Surface, meter: &Meter) -> El {
     let k = p.k;
-    let [x, y, w, h] = surface.shell;
+    let [x, y, w, h] = edge::pill(surface.shell, surface.bottom);
     let mut body = el()
         .key("shell")
         .trace_name("shell")
@@ -238,7 +264,7 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown, caret_on: bool) ->
         // drawing. Later tools join it, before the divider.
         Id::Pen => {
             let lit = shown.active;
-            let ink = if lit { c.bg_base } else { p.muted() };
+            let ink = if lit { c.bg_base } else { p.text() };
             let button = icon_button(p, mark(id, 16.0, ink));
             let button = if lit { button.fill(p.accent()) } else { button };
             base.child(
@@ -254,7 +280,7 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown, caret_on: bool) ->
         // Beside the pen: Area, Window, Screen and iPhone on demand, so
         // recording starts at once and another target is one click away.
         Id::Source => base.child(
-            icon_button(p, mark(id, 16.0, p.muted()))
+            icon_button(p, mark(id, 16.0, p.text()))
                 .role("button")
                 .label(tr("Source"))
                 .help(tr("Source"))
@@ -278,7 +304,7 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown, caret_on: bool) ->
         }
         // Cancel: ✕, which asks before discarding.
         Id::Cancel => base.child(
-            icon_button(p, close_glyph(p))
+            icon_button(p, rune::icon(p.k.glyph.close, 16.0).color(p.text()))
                 .role("button")
                 .label(tr("Discard"))
                 .help(tr("Discard"))
@@ -327,17 +353,9 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown, caret_on: bool) ->
                 .hit()
                 .on_press_tx(press(id)),
         ),
-        Id::Lead => {
-            let lead = placed(el(), shown)
-                .trace_name("lead")
-                .child(dot(p, &live.meter))
-                .child(timer(p, surface, live));
-            if surface.metered {
-                lead.child(level(p, surface, &live.meter))
-            } else {
-                lead
-            }
-        }
+        Id::Lead => placed(el(), shown)
+            .trace_name("lead")
+            .child(dot(p, &live.meter)),
         Id::Processing => placed(el(), shown)
             .trace_name("processing")
             .child(spinner(p, &live.meter))
@@ -762,37 +780,6 @@ pub(super) fn thumbnail(p: Paint, pixels: &rune::Pixels) -> El {
                 .radius(THUMB_RADIUS)
                 .border(p.hair, p.k.alpha(p.k.c.text_base, 0.14)),
         )
-}
-
-/// The timer in tabular digits, bound to its `LiveText` in a box as wide
-/// as the clock.
-pub(super) fn timer(p: Paint, surface: &Surface, live: &Animated) -> El {
-    row().center_y().absolute(LEAD_TEXT_X, 0.0).h(CHIP_H).child(
-        label(&surface.clock, p.clock(), p.text())
-            .live_text(&live.clock)
-            .w(clock_width(&surface.clock)),
-    )
-}
-
-/// The microphone's level after the timer: three bars as tall as the
-/// recording hears it, dim while it hears nothing.
-pub(super) fn level(p: Paint, surface: &Surface, meter: &Meter) -> El {
-    let mut bars = el()
-        .absolute(LEAD_TEXT_X + clock_width(&surface.clock) + LEVEL_GAP, 0.0)
-        .size(LEVEL_W, CHIP_H)
-        .live_opacity(&meter.level_ink)
-        .a11y_hidden();
-    for live in &meter.level_bars {
-        let [x, y, w, h] = live.get();
-        bars = bars.child(
-            el().absolute(x, y)
-                .size(w, h)
-                .radius(1.0)
-                .fill(p.text())
-                .live_rect(live),
-        );
-    }
-    bars
 }
 
 /// "Processing…", each glyph at its place in the shaped label and lit by

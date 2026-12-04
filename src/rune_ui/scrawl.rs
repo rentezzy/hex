@@ -5,6 +5,7 @@
 //! for the transcriber, demos, and the replay Lab. Scrawl's own app keeps the
 //! shortcut while it runs until "Use Hex for annotations" asks it to quit.
 
+pub(super) mod clipboard;
 #[cfg(not(target_os = "macos"))]
 pub(super) mod folder;
 pub(super) mod routing_rules;
@@ -449,6 +450,7 @@ fn after_rows(ui: &Ui, p: Paint, view: &ScrawlView, layer: &mut Vec<El>) -> Vec<
     if let Some(error) = &view.folder_error {
         rows.push(note("capture-folder-error", error, p.danger()));
     }
+    rows.extend(clipboard::rows(ui, p));
     rows
 }
 

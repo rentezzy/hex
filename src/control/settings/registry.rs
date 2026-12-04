@@ -1230,6 +1230,11 @@ pub(super) const CAPTURE_KEYS: &[Key] = &[
         Kind::Bool,
         "Let screen recordings, captures included, show Hex's capsules, ink, and HUD (for demos)",
     ),
+    key(
+        "capture.clipboard_template",
+        Kind::Text,
+        "What a finished annotation copies, with placeholders: {path}, {url}, {summary_path}, {contact_sheet}, {duration}, {app}, {window}, {transcript}, {summary}, {id}",
+    ),
 ];
 #[cfg(not(hex_capture))]
 pub(super) const CAPTURE_KEYS: &[Key] = &[];

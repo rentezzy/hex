@@ -171,7 +171,7 @@ pub(super) fn start_recording(
             ..capture_core::Names::default()
         },
     };
-    match capture_core::Recorder::start(plan) {
+    match capture_core::Recorder::start_with(plan, Some(content)) {
         Ok(recording) => Ok((recording, path)),
         Err(error) => {
             let message = format!("Could not start the screen recording: {error}");

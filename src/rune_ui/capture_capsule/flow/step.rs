@@ -23,6 +23,7 @@ impl Flow {
         }
         if let Input::Drawing(on) = input {
             self.drawing = on;
+            self.pen_armed = false;
             return actions;
         }
         if input == Input::Stage(Stage::Recording) {
@@ -31,10 +32,14 @@ impl Flow {
             self.rule_match = None;
             if !matches!(self.phase, Phase::Recording { .. }) {
                 self.drawing = false;
+                self.pen_armed = false;
             }
         }
         if matches!(input, Input::Stage(_)) {
             self.undo = Undo::Idle;
+            if input != Input::Stage(Stage::Recording) {
+                self.pen_armed = false;
+            }
         }
         match (self.undo, &input) {
             // The earlier send's Undone, taken back before the pick went.

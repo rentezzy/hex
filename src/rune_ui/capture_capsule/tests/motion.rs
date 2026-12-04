@@ -596,11 +596,18 @@ fn clicks_on_the_capsule_do_what_they_say() {
             bundle: "marked.scrawl".into(),
             routing: true,
         };
-        // Without suggestions, Paste acts directly on the saved capture.
-        let (mut rt, actions) = live(vec![Input::Written {
+        // Without suggestions or Shortcut-pastes, a copied-only capsule folds away at once.
+        let (rt, _) = live(vec![Input::Written {
             bundle: "marked.scrawl".into(),
             routing: false,
         }]);
+        assert!(matches!(rt.state.surface.pres, Pres::Hidden));
+
+        // When Paste stays up (e.g. Send to… is offered), Paste acts directly on the saved capture.
+        let (mut rt, actions) = live(vec![
+            written.clone(),
+            Input::Routed(Route::NoAnswer { recent: Vec::new() }),
+        ]);
         click_on(&mut rt, "paste", 0);
         assert_eq!(
             *actions.lock().unwrap(),

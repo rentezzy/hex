@@ -212,6 +212,10 @@ mod tests {
         for (answer, routing) in cases {
             let mut flow = written(true, routing);
             answer(&mut flow);
+            assert!(
+                !flow.tick(0.2),
+                "Shortcut pastes keeps the copied capsule open"
+            );
             assert!(shows_paste(&flow));
             assert_eq!(flow.keys(), CLAIMED, "the capsule takes the shortcut");
             assert_eq!(

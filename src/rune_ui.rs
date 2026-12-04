@@ -564,6 +564,8 @@ pub(crate) struct Ui {
     /// the hex link, read when the pane opens and after an install.
     #[cfg(hex_capture)]
     agents: scrawl::Agents,
+    #[cfg(hex_capture)]
+    annotate_clipboard: scrawl::clipboard::TemplateDraft,
     #[cfg(all(hex_capture, not(target_os = "macos")))]
     capture_folder: Option<crate::desktop::file_dialog::Pending>,
     modes: modes::ModesPane,
@@ -669,6 +671,10 @@ impl Ui {
         meetings
             .radar_terms
             .sync(&settings.labs.meeting_radar_terms);
+        #[cfg(hex_capture)]
+        let mut annotate_clipboard = scrawl::clipboard::TemplateDraft::default();
+        #[cfg(hex_capture)]
+        annotate_clipboard.sync(&settings.capture.clipboard_template);
         Self {
             settings,
             #[cfg(test)]
@@ -709,6 +715,8 @@ impl Ui {
             captures: captures::CapturesPane::default(),
             #[cfg(hex_capture)]
             agents: scrawl::Agents::default(),
+            #[cfg(hex_capture)]
+            annotate_clipboard,
             #[cfg(all(hex_capture, not(target_os = "macos")))]
             capture_folder: None,
             modes,
@@ -826,6 +834,11 @@ impl Ui {
             &submitted.labs.meeting_radar_terms,
             &candidate.labs.meeting_radar_terms,
         );
+        #[cfg(hex_capture)]
+        self.annotate_clipboard.rebase(
+            &submitted.capture.clipboard_template,
+            &candidate.capture.clipboard_template,
+        );
         self.settings = candidate;
         self.modes.committed(&self.settings);
         self.vocabulary.committed();
@@ -858,6 +871,10 @@ impl Ui {
         self.lab_store.project(&mut candidate);
         if let Some(terms) = self.meetings.radar_terms.project() {
             candidate.labs.meeting_radar_terms = terms;
+        }
+        #[cfg(hex_capture)]
+        if let Some(template) = self.annotate_clipboard.project() {
+            candidate.capture.clipboard_template = template;
         }
         candidate
     }
@@ -1072,6 +1089,15 @@ impl Ui {
                     .radar_terms
                     .sync(&service.labs.meeting_radar_terms);
             }
+            #[cfg(hex_capture)]
+            if !self
+                .annotate_clipboard
+                .dirty(&self.settings.capture.clipboard_template)
+                && service.capture.clipboard_template != self.settings.capture.clipboard_template
+            {
+                self.annotate_clipboard
+                    .sync(&service.capture.clipboard_template);
+            }
             self.settings = service.clone();
             self.settings_changed();
         }
@@ -1148,6 +1174,8 @@ impl Ui {
         models::close(self);
         self.close_dialogs();
         self.output.prompt_copied = false;
+        #[cfg(hex_capture)]
+        self.annotate_clipboard.reset_copied();
         if self.pane == Pane::HudLab {
             self.ask(platform::PlatformRequest::EndHudDemo);
         }

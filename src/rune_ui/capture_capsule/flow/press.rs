@@ -29,13 +29,28 @@ impl Flow {
     pub(crate) fn click(&mut self, id: super::super::surface::Id, now: f64) -> Vec<Action> {
         let before = self.phase.clone();
         let cued = self.cues.len();
-        let actions = self.press(id, now);
+        let mut actions = self.press(id, now);
+        // Another of the recording capsule's tools puts the pen down (or
+        // disarms a pending pen), so the pointer stays a pointer for what it
+        // opens.
+        if (self.drawing || self.pen_armed)
+            && matches!(before, Phase::Recording { .. })
+            && matches!(
+                id,
+                super::super::surface::Id::Source
+                    | super::super::surface::Id::Cancel
+                    | super::super::surface::Id::Close
+                    | super::super::surface::Id::Mode(_)
+            )
+        {
+            self.pen_armed = false;
+            actions.insert(0, Action::PenOff);
+        }
         // A click that became an input cued already.
         if self.cues.len() == cued {
             self.cue(&before, &actions);
         }
         self.track_undo(&actions, now);
-        let mut actions = actions;
         actions.extend(self.hold_countdown(now));
         actions
     }
@@ -76,7 +91,12 @@ impl Flow {
                 }
             },
             (Phase::Recording { .. }, Id::Finish) => vec![Action::Finish],
-            (Phase::Recording { .. }, Id::Pen) => vec![Action::Pen],
+            (Phase::Recording { .. }, Id::Pen) => {
+                if !self.drawing {
+                    self.pen_armed = !self.pen_armed;
+                }
+                vec![Action::Pen]
+            }
             // The source button opens the target chips on demand.
             (Phase::Recording { discard_until, .. }, Id::Source) => {
                 self.phase = Phase::Recording {

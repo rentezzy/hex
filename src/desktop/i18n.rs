@@ -829,6 +829,8 @@ mod tests {
         #[cfg(hex_capture)]
         include_str!("../rune_ui/scrawl.rs"),
         #[cfg(hex_capture)]
+        include_str!("../rune_ui/scrawl/clipboard.rs"),
+        #[cfg(hex_capture)]
         include_str!("../rune_ui/capture_capsule/mod.rs"),
         #[cfg(hex_capture)]
         include_str!("../rune_ui/capture_capsule/flow.rs"),

@@ -309,6 +309,27 @@ pub(crate) fn pointer_display() -> (Display, Option<f32>) {
     (Display::Primary, None)
 }
 
+/// How far above the bottom of the display under the pointer its visible
+/// frame starts and ends, in points: `(dock_inset, visible_top)`. Rune
+/// measures a bottom edge's margin from the display's frame on macOS, while
+/// the dictation HUD rests on the visible frame. Elsewhere Rune already
+/// places inside the taskbar's work area, so `(0.0, None)` is returned. Main
+/// thread on macOS.
+pub(crate) fn pointer_bottom_bounds() -> (f32, Option<f32>) {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some((screen, _, _, _)) =
+            objc2::MainThreadMarker::new().and_then(crate::rune_hud::pointer_screen)
+        {
+            let inset = (screen.visible.y - screen.frame.y).max(0.0) as f32;
+            let visible_top = (screen.visible.y + screen.visible.height - screen.frame.y)
+                .max(inset as f64) as f32;
+            return (inset, Some(visible_top));
+        }
+    }
+    (0.0, None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

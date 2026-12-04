@@ -14,8 +14,8 @@ pub(super) fn list_view(
     list: &List,
     typed: &rune::TextEdit,
     caret_on: bool,
-    x: f32,
-    w: f32,
+    [x, w]: [f32; 2],
+    bottom: bool,
     reduced: bool,
 ) -> El {
     let k = p.k;
@@ -140,7 +140,7 @@ pub(super) fn list_view(
         // Send is on the highlighted row; the footer keeps the rules.
         (_, Footer::Search { .. }) => Some(search_hints(p, false, false, list.queued, w)),
     };
-    list_panel(p, body, footer, x, w, h, blur)
+    list_panel(p, body, footer, [x, w, h], bottom, blur)
 }
 
 /// What ⏎ does on the highlighted row: the word on the names' baseline,
@@ -477,16 +477,17 @@ pub(super) fn list_panel(
     p: Paint,
     body: El,
     hints: Option<El>,
-    x: f32,
-    w: f32,
-    h: f32,
+    [x, w, h]: [f32; 3],
+    bottom: bool,
     blur: f32,
 ) -> El {
     let k = p.k;
+    let y = LIST_Y + super::edge::hanging(bottom, h);
+    let drop = if bottom { LIST_DROP } else { -LIST_DROP };
     let mut panel = el()
         .key("list")
         .trace_name("list")
-        .absolute(x, LIST_Y)
+        .absolute(x, y)
         .size(w, h)
         .radius(LIST_RADIUS);
     let glass = glass::on();
@@ -522,7 +523,7 @@ pub(super) fn list_panel(
         .on_hover_change(|s: &mut CapsuleState, on, tx| s.hover(Part::List, on, tx))
         .on_pointer_move_local(|s: &mut CapsuleState, _, tx| s.pointer_moved(tx))
         .transition(
-            Transition::offset(0.0, -LIST_DROP)
+            Transition::offset(0.0, drop)
                 .combined(Transition::opacity())
                 .combined(Transition::blur(blur))
                 .springs(SpringPair::new(

@@ -44,6 +44,43 @@ pub(super) fn permission_lines(need: CaptureNeed, grant: Grant) -> Done {
     }
 }
 
+impl Flow {
+    /// When the finished capsule leaves, unless the pointer holds it. An
+    /// annotation that was only copied, with nothing left to choose, folds
+    /// away at once, as the dictation HUD does, pointer or not; one looking
+    /// for sessions, offering them, or whose copy failed keeps its hold.
+    pub(super) fn hold(&self, now: f64) -> Option<f64> {
+        let settled = match &self.phase {
+            Phase::Saved { at } | Phase::Routed(Routed { at, .. }) => Some(*at),
+            _ => None,
+        };
+        if let Some(at) = settled
+            && !self.shortcut_pastes_now()
+            && let Pres::Done(done) = self.pres(now)
+            && only_copied(&done)
+        {
+            return Some(at);
+        }
+        hold_until(&self.phase)
+            .map(|at| at.max(self.hold_floor))
+            .filter(|_| !self.hovered)
+    }
+}
+
+/// A finished line that only says the annotation was copied (with "no
+/// speech" at most): nothing to send, undo, retry, or pick.
+pub(super) fn only_copied(done: &Done) -> bool {
+    done.lead == Lead::Check
+        && done.text == annotation()
+        && done.why.as_deref().is_none_or(|why| why == tr("no speech"))
+        && done.ask.is_none()
+        && done.split.is_none()
+        && done.open.is_none()
+        && done.always_popover.is_none()
+        && !done.undo
+        && done.countdown.is_none()
+}
+
 pub(super) fn hold_until(phase: &Phase) -> Option<f64> {
     match phase {
         Phase::Routed(r)

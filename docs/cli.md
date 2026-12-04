@@ -800,9 +800,16 @@ support this lab.
   `capture.bundle_days`, `capture.routing`,
   `capture.routing.agent_host` (`hex settings set capture.routing.agent_host <ssh-host>`
   when OpenCode runs on another computer over SSH; `HEX_AGENT_HOST` overrides
-  at runtime), `capture.routing.agent_opencode` (`HEX_AGENT_OPENCODE`), and
+  at runtime), `capture.routing.agent_opencode` (`HEX_AGENT_OPENCODE`),
   `capture.show_overlays_in_recordings` (default off; on lets screen
-  recordings, Hex's captures included, show its overlays). Capture shortcuts
+  recordings, Hex's captures included, show its overlays), and
+  `capture.clipboard_template`, what a finished annotation copies (default
+  `Use the hex-annotate skill to check this annotation: {path}`; blank
+  copies the default). Its placeholders are `{path}` (the package folder),
+  `{url}` (the same as a `file://` URL), `{summary_path}`, `{contact_sheet}`,
+  `{duration}` (`m:ss`), `{app}`, `{window}`, `{transcript}`, `{summary}`
+  (the full `summary.md` text, the old clipboard), and `{id}`; an unknown
+  `{name}` stays as typed. `summary.md` itself is unchanged. Capture shortcuts
   require a non-modifier key and must not collide with active dictation or
   Paste Last bindings.
 - `meetings.retention` is `day`, `week`, `month`, `forever`, or `none` (the
