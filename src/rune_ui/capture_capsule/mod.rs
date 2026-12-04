@@ -31,6 +31,8 @@ pub(crate) mod picker;
 pub(crate) mod recording_dim;
 mod scope;
 pub(crate) mod surface;
+#[cfg(all(test, target_os = "macos"))]
+mod sweep;
 #[cfg(target_os = "macos")]
 pub(crate) mod toolbar;
 pub(crate) mod tuning;

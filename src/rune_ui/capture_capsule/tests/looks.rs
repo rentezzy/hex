@@ -110,3 +110,52 @@ fn renders_the_bottom_edge() {
         }
     }
 }
+
+/// `HEX_ANNOTATE_SWEEP=<folder>` draws Option B's dark plate with each
+/// corner-sweep shape (`sweep.rs`) through the real Dot scope painter:
+/// quiet and speaking stills, dark and light desktops, and a 2 s motion
+/// sequence per shape (`<name>-motion-NN.png`, dark).
+#[test]
+#[ignore = "writes previews only when asked"]
+fn annotate_sweep_options() {
+    use super::looks::{Look, LookFrames};
+    use super::sweep::{self, Sweep};
+    let Some(folder) = std::env::var_os("HEX_ANNOTATE_SWEEP") else {
+        return;
+    };
+    let folder = std::path::PathBuf::from(folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let Ok(gpu) = rune::render::Gpu::try_new(rune::render::Gpu::instance(), None) else {
+        eprintln!("skipping the sweep options: no GPU adapter");
+        return;
+    };
+    let height = TOP + 40.0 + 36.0;
+    let voice = super::scope::phrase(90, 0.14);
+    let shapes = [
+        ("option-1-ribbon", Sweep::Ribbon),
+        ("option-2-corner-bloom", Sweep::Bloom),
+        ("option-3-tide", Sweep::Tide),
+        ("option-4-cascade", Sweep::Cascade),
+    ];
+    let mut draw = |name: String, shape: Sweep, t: f32, level: f32, dark: bool| {
+        sweep::set(Some((shape, t, level)));
+        let mut rt = look_still(Look::HudPlate, &voice, dark);
+        let mut frames = LookFrames::for_look(Look::HudPlate);
+        let (w, h, pixels) = composed(&gpu, &mut rt, &mut frames, height);
+        rune::render::write_png(&folder.join(format!("{name}.png")), w, h, &pixels).unwrap();
+    };
+    for (name, shape) in shapes {
+        for dark in [true, false] {
+            let theme = if dark { "dark" } else { "light" };
+            draw(format!("{name}-quiet-{theme}"), shape, 1.0, 0.0, dark);
+            draw(format!("{name}-speaking-{theme}"), shape, 1.0, 0.8, dark);
+        }
+        for step in 0..24 {
+            let t = step as f32 / 12.0;
+            let level = (0.5 + 0.5 * (t * 2.6).sin()).powf(1.5) * 0.9;
+            draw(format!("{name}-motion-{step:02}"), shape, t, level, true);
+        }
+    }
+    sweep::set(None);
+    super::looks::set(Look::SubtleWave);
+}

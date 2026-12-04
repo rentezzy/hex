@@ -387,8 +387,9 @@ fn dot_scope_fragment(in: Varyings) -> @location(0) vec4f {
             let fresh = value.y;
             let row = abs(center.y) / half_size.y;
             var floor_alpha = unlit * (1.0 - 0.7 * sstep(0.35, 0.95, row)) * presence * u.grid;
-            // A quiet centreline, not a plate-shaped bed of inactive dots.
-            if (dots_only) { floor_alpha = select(0.0, 0.26, j == rows / 2); }
+            // A quiet centreline, not a plate-shaped bed of inactive dots;
+            // a field that draws its own resting shape (grid < 0) has none.
+            if (dots_only) { floor_alpha = select(0.0, 0.26, j == rows / 2 && u.grid >= 0.0); }
             let alpha = floor_alpha + (full - floor_alpha) * pow(power, curve * mix(1.4, 1.0, fresh));
             let dot_radius = (0.25 + 0.17 * pow(power, 0.6))
                 * mix(1.0, mix(0.82, 1.0, fresh), sstep(0.03, 0.2, power)) * pitch;

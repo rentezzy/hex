@@ -222,6 +222,8 @@ pub(super) fn render_frame_with(
             fallback_scale
         };
         drew = true;
+        #[cfg(all(test, target_os = "macos"))]
+        super::sweep::reshape(frame, w / scale, h / scale);
         frame.pose.fail = if dark {
             style.tint_dark
         } else {
