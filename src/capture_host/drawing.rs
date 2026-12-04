@@ -367,10 +367,22 @@ pub fn toggle_pen() {
 }
 
 /// Turns the capsule's pen off, as picking another of the capsule's tools
-/// does; nothing when it's off.
+/// does; clears an unattached pending pen too.
 pub fn pen_off() {
-    if state().pen_is_on() {
-        toggle_pen();
+    let transition = {
+        let mut s = state();
+        if matches!(s.mode, Mode::PendingPen) {
+            s.mode = Mode::Off;
+            return;
+        }
+        s.set_pen(false, wants_input())
+    };
+    if transition.changed {
+        tracing::info!(on = false, "Annotate pen");
+        if transition.end_stroke {
+            end_stroke();
+        }
+        changed();
     }
 }
 
@@ -382,15 +394,23 @@ pub fn exit_drawing() -> bool {
     };
     if drew {
         end_stroke();
+        changed();
     }
-    changed();
     drew
 }
 
 /// Forgets the key, pending pen, and active pen: called when a capture starts,
 /// ends, or detaches so stale presses never survive into the next capture.
 pub(super) fn reset() {
-    state().reset();
+    let was_active = {
+        let mut s = state();
+        let active = s.drawing(wants_input(), Instant::now()) || s.pen_is_on();
+        s.reset();
+        active
+    };
+    if was_active {
+        changed();
+    }
 }
 
 /// Called by [`super::LiveInput::attach`] once `TAP_RECORDING` is set: starts
@@ -398,6 +418,7 @@ pub(super) fn reset() {
 pub(super) fn on_attach() {
     if state().on_attach() {
         tracing::info!(on = true, "Annotate pen");
+        changed();
     }
 }
 

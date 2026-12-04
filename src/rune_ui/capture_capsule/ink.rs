@@ -215,6 +215,8 @@ pub(crate) struct InkState {
     /// leaves it the pointer and the arrow, so its buttons stay buttons.
     #[cfg(target_os = "macos")]
     hole: Option<[f32; 4]>,
+    #[cfg(target_os = "macos")]
+    hole_rev: u64,
 }
 
 impl InkState {
@@ -245,6 +247,8 @@ impl InkState {
             xwayland: false,
             #[cfg(target_os = "macos")]
             hole: None,
+            #[cfg(target_os = "macos")]
+            hole_rev: 0,
         }
     }
 }
@@ -257,12 +261,29 @@ fn poll(s: &mut InkState, _now: f64, tx: &mut Tx) -> bool {
     #[cfg(target_os = "linux")]
     place_pen(s);
     let Some(source) = &s.source else {
-        if s.shown {
+        let was_drawing = s.drawing;
+        if s.shown || was_drawing {
             s.shown = false;
+            s.drawing = false;
             s.placed = None;
             s.scene = Scene::default();
+            #[cfg(target_os = "macos")]
+            {
+                s.hole = None;
+                s.hole_rev = 0;
+            }
             if let Some(overlay) = &s.overlay {
+                if was_drawing {
+                    overlay.set_input(if s.xwayland {
+                        rune::OverlayInput::Regions
+                    } else {
+                        rune::OverlayInput::None
+                    });
+                }
                 overlay.hide();
+            }
+            if was_drawing && let Some(changed) = ON_DRAWING.get() {
+                changed(false);
             }
             return true;
         }
@@ -295,42 +316,62 @@ fn poll(s: &mut InkState, _now: f64, tx: &mut Tx) -> bool {
         scene.size[1],
     ];
     let drawing = crate::capture_host::drawing();
+    let target_moved = cfg!(not(target_os = "linux")) && s.placed != Some(rect);
+    let drawing_changed = drawing != s.drawing;
     // The drawing surface's hit regions come from the view, so a change
     // must lay it out again even when no ink changed: without it, the
     // overlay asked for its regions while it had none, and every click went
     // through to the app.
-    let mut changed = drawing != s.drawing;
-    if drawing != s.drawing {
+    let mut changed = drawing_changed;
+    let mut input_changed = drawing_changed;
+    if drawing_changed {
         s.drawing = drawing;
         #[cfg(target_os = "macos")]
-        {
-            s.hole = drawing
-                .then(crate::capture_host::capsule_pill_on_screen)
-                .flatten()
-                .and_then(|pill| hole_in(rect, pill));
+        if !drawing {
+            s.hole = None;
+            s.hole_rev = 0;
         }
-        if let Some(overlay) = &s.overlay {
-            overlay.set_input(if !drawing {
-                // XWayland can't turn a click-through surface back into one
-                // that takes the pointer, so it keeps regions with no hit
-                // area (`draw_surface`) while not drawing.
-                if s.xwayland {
-                    rune::OverlayInput::Regions
-                } else {
-                    rune::OverlayInput::None
-                }
-            } else if cfg!(target_os = "linux") || pill_hole(s) {
-                // Everything but the capsule's pill (`draw_surface`,
-                // `pen_regions`).
+    }
+    #[cfg(target_os = "macos")]
+    if s.drawing {
+        let rev = crate::capture_host::capsule_pill_revision();
+        if drawing_changed || target_moved || rev != s.hole_rev {
+            let new_hole =
+                crate::capture_host::capsule_pill_on_screen().and_then(|pill| hole_in(rect, pill));
+            s.hole_rev = rev;
+            if new_hole != s.hole {
+                s.hole = new_hole;
+                changed = true;
+                input_changed = true;
+            }
+        }
+    }
+    if input_changed && let Some(overlay) = &s.overlay {
+        overlay.set_input(if !drawing {
+            // XWayland can't turn a click-through surface back into one
+            // that takes the pointer, so it keeps regions with no hit
+            // area (`draw_surface`) while not drawing.
+            if s.xwayland {
                 rune::OverlayInput::Regions
             } else {
-                rune::OverlayInput::All
-            });
+                rune::OverlayInput::None
+            }
+        } else if cfg!(target_os = "linux") || pill_hole(s) {
+            // Everything but the capsule's pill (`draw_surface`,
+            // `pen_regions`).
+            rune::OverlayInput::Regions
+        } else {
+            rune::OverlayInput::All
+        });
+    }
+    if drawing_changed {
+        if drawing
+            && asks_for_keys(s.xwayland)
+            && let Some(overlay) = &s.overlay
+        {
             // For Escape, where the desktop gives the overlay the keyboard
             // (see `asks_for_keys`).
-            if drawing && asks_for_keys(s.xwayland) {
-                overlay.request_keys();
-            }
+            overlay.request_keys();
         }
         if let Some(changed) = ON_DRAWING.get() {
             changed(drawing);
@@ -339,7 +380,7 @@ fn poll(s: &mut InkState, _now: f64, tx: &mut Tx) -> bool {
     if let Some(overlay) = &s.overlay {
         // Linux keeps the whole screen: Wayland says nothing of where the
         // recorded screen is.
-        if cfg!(not(target_os = "linux")) && s.placed != Some(rect) {
+        if target_moved {
             s.placed = Some(rect);
             overlay.set_placement(Some(rune::OverlayPlacement::Rect {
                 x: rect[0],

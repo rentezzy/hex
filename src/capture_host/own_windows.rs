@@ -1,7 +1,7 @@
 //! Hex's own windows: which a capture leaves out of its recording, and
 //! which it looks through for clicks.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use scrawl_capture::capture::OwnWindows;
@@ -44,13 +44,53 @@ impl OwnWindowIds {
     }
 }
 
+/// The capsule's pill `[x, y, w, h]` in its panel's points while it shows.
+pub(super) static CAPSULE_PILL: Mutex<Option<[f32; 4]>> = Mutex::new(None);
+/// Bumped whenever the capsule's pill geometry, window id, or screen
+/// placement changes, so the macOS ink overlay refreshes its hole without
+/// polling the window list on every frame.
+static CAPSULE_PILL_REV: AtomicU64 = AtomicU64::new(0);
+
+/// Where the capsule's pill is in its panel while it shows, `None` when it
+/// hides: the capsule's panel is far larger than the pill and lets clicks
+/// through everywhere else.
+pub fn set_capsule_pill(pill: Option<[f32; 4]>) {
+    let mut slot = CAPSULE_PILL
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if *slot != pill {
+        *slot = pill;
+        CAPSULE_PILL_REV.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// Notes that the capsule panel moved on screen (e.g. docked or switched
+/// displays), so the ink overlay refreshes its hole over the pill.
+pub fn capsule_pill_moved() {
+    CAPSULE_PILL_REV.fetch_add(1, Ordering::Release);
+}
+
+/// Monotonic revision of the capsule pill's on-screen geometry.
+#[cfg(target_os = "macos")]
+pub fn capsule_pill_revision() -> u64 {
+    CAPSULE_PILL_REV.load(Ordering::Acquire)
+}
+
+/// The capsule's pill in its panel's points, while it shows.
+#[cfg(target_os = "linux")]
+pub fn capsule_pill() -> Option<[f32; 4]> {
+    *CAPSULE_PILL
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
 /// The capsule's pill on screen while it shows, `[x, y, w, h]` in global
 /// points from the top left: where the ink leaves the pointer to the
-/// capsule. Reads the window list, so call it as drawing starts, not per
-/// frame.
+/// capsule. Reads the window list, so call it when drawing starts or the
+/// pill/target moves, not per frame.
 #[cfg(target_os = "macos")]
 pub fn capsule_pill_on_screen() -> Option<[f32; 4]> {
-    let pill = (*super::CAPSULE_PILL
+    let pill = (*CAPSULE_PILL
         .lock()
         .unwrap_or_else(|error| error.into_inner()))?;
     let window = OWN_WINDOWS
@@ -84,7 +124,7 @@ pub fn exclude_window(role: OwnWindow, window: u32) {
     let mut own = OWN_WINDOWS
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    *match role {
+    let slot = match role {
         OwnWindow::Capsule => &mut own.capsule,
         OwnWindow::Ink => &mut own.ink,
         OwnWindow::Picker => &mut own.picker,
@@ -92,7 +132,12 @@ pub fn exclude_window(role: OwnWindow, window: u32) {
             Some(dim) => dim,
             None => return,
         },
-    } = Some(window);
+    };
+    let capsule_changed = matches!(role, OwnWindow::Capsule) && *slot != Some(window);
+    *slot = Some(window);
+    if capsule_changed {
+        CAPSULE_PILL_REV.fetch_add(1, Ordering::Release);
+    }
     let joined = own_windows_of(&own);
     drop(own);
     let Some(source) = super::ink_source() else {

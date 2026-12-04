@@ -55,10 +55,11 @@ impl Flow {
             _ => None,
         };
         if let Some(at) = settled
+            && !self.shortcut_pastes_now()
             && let Pres::Done(done) = self.pres(now)
             && only_copied(&done)
         {
-            return Some(at.max(self.hold_floor));
+            return Some(at);
         }
         hold_until(&self.phase)
             .map(|at| at.max(self.hold_floor))

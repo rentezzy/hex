@@ -113,10 +113,15 @@ pub use outcomes::{FinishingCapture, RecordingCapture};
 pub use own_windows::DIM_WINDOWS;
 #[cfg(target_os = "macos")]
 use own_windows::OwnWindowIds;
+#[cfg(target_os = "linux")]
+pub use own_windows::capsule_pill;
+use own_windows::{CAPSULE_PILL, OWN_WINDOWS, own_windows_of};
+pub use own_windows::{
+    OwnWindow, capsule_pill_moved, exclude_window, own_windows_recorded, record_own_windows,
+    set_capsule_pill,
+};
 #[cfg(target_os = "macos")]
-pub use own_windows::capsule_pill_on_screen;
-use own_windows::{OWN_WINDOWS, own_windows_of};
-pub use own_windows::{OwnWindow, exclude_window, own_windows_recorded, record_own_windows};
+pub use own_windows::{capsule_pill_on_screen, capsule_pill_revision};
 
 pub use library::{
     explain as explain_capture, list as list_captures, send as send_capture, show as show_capture,
@@ -586,26 +591,6 @@ impl Host for HexHost {
                 .unwrap_or_else(|error| error.into_inner()),
         )
     }
-}
-
-/// The capsule's pill `[x, y, w, h]` in its panel's points while it shows.
-static CAPSULE_PILL: Mutex<Option<[f32; 4]>> = Mutex::new(None);
-
-/// Where the capsule's pill is in its panel while it shows, `None` when it
-/// hides: the capsule's panel is far larger than the pill and lets clicks
-/// through everywhere else.
-pub fn set_capsule_pill(pill: Option<[f32; 4]>) {
-    *CAPSULE_PILL
-        .lock()
-        .unwrap_or_else(|error| error.into_inner()) = pill;
-}
-
-/// The capsule's pill in its panel's points, while it shows.
-#[cfg(target_os = "linux")]
-pub fn capsule_pill() -> Option<[f32; 4]> {
-    *CAPSULE_PILL
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
 }
 
 /// The engine's units per overlay point: Windows' targets, windows, and

@@ -30,9 +30,10 @@ impl Flow {
         let before = self.phase.clone();
         let cued = self.cues.len();
         let mut actions = self.press(id, now);
-        // Another of the recording capsule's tools puts the pen down, so
-        // the pointer is a pointer again for what it opens.
-        if self.drawing
+        // Another of the recording capsule's tools puts the pen down (or
+        // disarms a pending pen), so the pointer stays a pointer for what it
+        // opens.
+        if (self.drawing || self.pen_armed)
             && matches!(before, Phase::Recording { .. })
             && matches!(
                 id,
@@ -42,6 +43,7 @@ impl Flow {
                     | super::super::surface::Id::Mode(_)
             )
         {
+            self.pen_armed = false;
             actions.insert(0, Action::PenOff);
         }
         // A click that became an input cued already.
@@ -89,7 +91,12 @@ impl Flow {
                 }
             },
             (Phase::Recording { .. }, Id::Finish) => vec![Action::Finish],
-            (Phase::Recording { .. }, Id::Pen) => vec![Action::Pen],
+            (Phase::Recording { .. }, Id::Pen) => {
+                if !self.drawing {
+                    self.pen_armed = !self.pen_armed;
+                }
+                vec![Action::Pen]
+            }
             // The source button opens the target chips on demand.
             (Phase::Recording { discard_until, .. }, Id::Source) => {
                 self.phase = Phase::Recording {

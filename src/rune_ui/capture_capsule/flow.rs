@@ -964,6 +964,7 @@ pub(crate) struct Flow {
     arrow_suggestions: bool,
     /// Annotate draws now.
     drawing: bool,
+    pen_armed: bool,
     /// The active recording is a Screenshots video clip.
     clip: bool,
     /// A capture that just finished with no screen asked for the
@@ -1000,6 +1001,7 @@ impl Flow {
             shortcut_pastes: false,
             arrow_suggestions: false,
             drawing: false,
+            pen_armed: false,
             clip: false,
             helper_next: None,
             rule_match: None,
