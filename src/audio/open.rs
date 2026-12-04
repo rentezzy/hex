@@ -200,8 +200,21 @@ pub(super) fn resolve_input(
 pub(super) fn current_route() -> Route {
     Route {
         lid_closed: lid_closed(),
-        avoid_bluetooth: avoid_bluetooth_microphone(),
+        avoid_bluetooth: avoid_bluetooth_microphone() && !keeps_bluetooth_default_in_stereo(),
     }
+}
+
+/// Whether Labs › High-quality AirPods audio keeps the Bluetooth default
+/// input in 48 kHz stereo, so System default records from it rather than
+/// passing it over for call audio's sake.
+#[cfg(target_os = "macos")]
+fn keeps_bluetooth_default_in_stereo() -> bool {
+    avoid_bluetooth_microphone() && super::stereo_hfp::default_input_capable()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn keeps_bluetooth_default_in_stereo() -> bool {
+    false
 }
 
 /// Whether a MacBook's lid is closed, which switches its built-in microphone

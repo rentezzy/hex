@@ -717,6 +717,16 @@ support this lab.
   opening it, so the headset may still switch to hands-free mode; see
   [Bluetooth headsets](linux.md#bluetooth-headsets)). A saved microphone and
   `--device` are always used as named.
+- `labs.airpods_high_quality` (default off, macOS 26) keeps AirPods Pro 2,
+  AirPods 4, and later in 48 kHz stereo (Stereo HFP) instead of call audio
+  while Hex records from their microphone, then switches them back to A2DP
+  music audio. With it on, System default records from such a headset instead
+  of passing it over. With `labs.keep_bluetooth_mic_warm` off the switch ends
+  as each dictation ends. With it on, the headset stays in Stereo HFP while
+  the microphone is held open. It uses a private BTAudioHALPlugin property
+  (`btfo`), so a macOS update can stop it working. While it is engaged, a stem
+  squeeze mutes instead of pausing, bass is slightly lighter, and Spatial
+  Audio is off.
 - Shortcuts take text such as `option`, `right-command`, `option+shift+v`,
   `control+space`, `fn`, `f5`, or `left-option+right-option` (both Options
   held together). `left-` and `right-` apply to shortcuts without a key. On macOS, Windows and X11, `mouse4` and `option+mouse4`
