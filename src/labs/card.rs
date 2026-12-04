@@ -29,7 +29,6 @@ impl Feature {
             Self::CleanUpWithAppleIntelligence => "Clean up with Apple Intelligence",
             Self::NeutralVoice => "Neutral voice",
             Self::PromptRewrite => "Rewrite as a prompt",
-            Self::PostProcess => "Post-process with your own model",
             Self::SecondDictationShortcut => "Second dictation shortcut",
             Self::TerminalPasteShortcut => "Terminal paste shortcut",
             Self::SmartSpacing => "Smart spacing",
@@ -174,9 +173,6 @@ impl Feature {
             }
             Self::PromptRewrite => {
                 "Turn dictations in chosen modes into a short prompt for coding agents on this Mac: the goal first, then constraints, done when, and open questions as lists"
-            }
-            Self::PostProcess => {
-                "Send each dictation to a chat model you run, such as s1-mini in llama-server or Ollama, with your own prompt. If it fails or runs late, Hex pastes what you said."
             }
             Self::SecondDictationShortcut => {
                 "Another shortcut that dictates like the main one, such as a key on an external keyboard"

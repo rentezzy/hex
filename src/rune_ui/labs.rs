@@ -10,7 +10,6 @@ mod clipboard_phrase;
 mod group;
 #[cfg(target_os = "macos")]
 mod hud_height;
-mod post_process;
 #[cfg(all(target_os = "macos", hex_capture))]
 pub(super) mod screenshots;
 mod signature;
@@ -889,8 +888,6 @@ fn rows(ui: &Ui) -> Vec<Row> {
                 ..prompt
             },
         });
-        // Your own OpenAI-compatible endpoint in place of the cleanup.
-        rows.push(row(Feature::PostProcess, Some(&SPARKLES)));
     }
     rows.push(row(Feature::HistoryStats, None));
     rows.push(row(Feature::HistoryStatsStrip, None));
@@ -1091,7 +1088,6 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::CleanUpWithAppleIntelligence => "lab-clean-up",
         Feature::NeutralVoice => "lab-neutral-voice",
         Feature::PromptRewrite => "lab-prompt-rewrite",
-        Feature::PostProcess => "lab-post-process",
         Feature::SecondDictationShortcut => "lab-second-dictation-shortcut",
         Feature::MoreDictationShortcuts => "lab-more-dictation-shortcuts",
         Feature::TerminalPasteShortcut => "lab-terminal-paste-shortcut",
@@ -1317,7 +1313,6 @@ fn extras(ui: &Ui, p: Paint, entry: &Row, layer: &mut Vec<El>) -> Option<El> {
         Lab::Feature(Feature::VoicePrompt) => Some(voice_prompt::body(ui, p)),
         Lab::Feature(Feature::StopPhrase) => Some(stop_phrase::body(ui, p)),
         Lab::Feature(Feature::Signature) => Some(signature::body(ui, p)),
-        Lab::Feature(Feature::PostProcess) => Some(post_process::body(ui, p)),
         Lab::Feature(Feature::ClipboardPhrase) => Some(clipboard_phrase::body(ui, p)),
         #[cfg(target_os = "macos")]
         Lab::Feature(Feature::HudHeight) => Some(hud_height::body(ui, p)),

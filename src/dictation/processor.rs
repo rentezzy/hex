@@ -350,6 +350,9 @@ pub struct Profiles {
     contextual: Vec<ContextualProfile>,
     /// Global's corrections, run after speech preparation and before the mode's.
     global: ReplacementSet,
+    /// Output › Post-processing, read where a mode without an OpenCode
+    /// rewrite would run the Apple Intelligence cleanup.
+    post_process: crate::app_settings::PostProcessSettings,
 }
 
 impl Profiles {
@@ -360,6 +363,7 @@ impl Profiles {
         global.name = "Global".into();
         let replacements = std::mem::take(&mut global.replacements);
         let mut profiles = Self::new(global).global_replacements(replacements);
+        profiles.post_process = settings.post_process.clone();
         for mode in &settings.modes {
             let profile = Profile::from_mode(mode);
             for application in &mode.applications {
@@ -382,6 +386,7 @@ impl Profiles {
             default,
             contextual: Vec::new(),
             global: ReplacementSet::default(),
+            post_process: crate::app_settings::PostProcessSettings::default(),
         }
     }
 
@@ -448,7 +453,7 @@ impl Profiles {
         profile.ai_enabled
             || !profile.transformations.is_empty()
             || crate::dictation::apple_cleanup::runs_here()
-            || crate::dictation::post_process::runs_here()
+            || self.post_process.custom()
             || (profile.neutral_voice && crate::dictation::neutral_voice::runs_here())
             || (profile.prompt_rewrite && crate::dictation::prompt_rewrite::runs_here())
     }
@@ -707,10 +712,15 @@ impl Profiles {
             // for one on-device pass; a mode that rewrites keeps its model.
             let (text, observation) = if profile.ai_enabled || source != Source::Dictation {
                 (corrected, None)
-            } else if crate::dictation::post_process::runs_here() {
-                // Labs › Post-process with your own model takes the
+            } else if self.post_process.custom() {
+                // Output › Post-processing's Custom backend takes the
                 // cleanup's place.
-                crate::dictation::post_process::stage(&corrected, numbers_only, cancelled)
+                crate::dictation::post_process::stage(
+                    &self.post_process,
+                    &corrected,
+                    numbers_only,
+                    cancelled,
+                )
             } else {
                 crate::dictation::apple_cleanup::stage(&corrected, numbers_only, cancelled)
             };
@@ -2301,6 +2311,7 @@ mod tests {
     fn only_a_mode_that_asks_for_neutral_voice_carries_it() {
         use crate::app_settings::{DictationMode, DictationProcessingSettings};
         let profiles = Profiles::from_settings(&DictationProcessingSettings {
+            post_process: Default::default(),
             modes: vec![
                 DictationMode {
                     applications: vec!["Notes".into()],
@@ -2323,6 +2334,7 @@ mod tests {
     fn only_a_mode_that_asks_for_a_prompt_rewrite_carries_it() {
         use crate::app_settings::{DictationMode, DictationProcessingSettings};
         let profiles = Profiles::from_settings(&DictationProcessingSettings {
+            post_process: Default::default(),
             modes: vec![DictationMode {
                 applications: vec!["Terminal".into()],
                 prompt_rewrite: true,
@@ -2356,6 +2368,7 @@ mod tests {
             output: to.into(),
         };
         let profiles = Profiles::from_settings(&DictationProcessingSettings {
+            post_process: Default::default(),
             default_mode: DictationMode {
                 replacements: vec![pair("comma", "WRONG"), pair("thanks", "thank you")],
                 ..Default::default()

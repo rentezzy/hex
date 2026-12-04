@@ -1,8 +1,8 @@
-//! Labs › Post-process with your own model: the OpenAI-compatible chat
-//! endpoint each dictation goes to, and the knobs its request carries
-//! (`crate::dictation::post_process` sends it).
+//! Output › Post-processing: whether each dictation gets Hex's built-in
+//! cleanup or goes to your own OpenAI-compatible chat endpoint, and the knobs
+//! that request carries (`crate::dictation::post_process` sends it).
 //!
-//! The defaults are the s1-mini preset: a `llama-server` on this Mac serving
+//! Custom's defaults reach a `llama-server` on this Mac serving
 //! `superwhisper/s1-mini-GGUF` with thinking off, prompted with s1-mini's
 //! style tags. `llama-server --sleep-idle-seconds` loads the model on the
 //! first request and frees it when idle, so Hex never owns that process.
@@ -105,10 +105,38 @@ impl From<Temperature> for f64 {
     }
 }
 
-/// The endpoint, model, prompt, and knobs of one post-processing request.
+/// Which post-processing each dictation in a mode without an OpenCode
+/// rewrite gets.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PostProcessBackend {
+    /// Hex's own steps (and Labs › Clean up with Apple Intelligence when on).
+    #[default]
+    BuiltIn,
+    /// Your endpoint, in place of the Apple Intelligence cleanup; a failure
+    /// or timeout pastes the transcript as it was.
+    Custom,
+}
+
+impl PostProcessBackend {
+    /// Every choice, in the order the window shows them.
+    pub const ALL: [Self; 2] = [Self::BuiltIn, Self::Custom];
+
+    /// The English label the window shows.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::BuiltIn => "Built-in",
+            Self::Custom => "Custom",
+        }
+    }
+}
+
+/// The backend, and the endpoint, model, prompt, and knobs Custom's request
+/// carries.
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
-pub struct PostProcessBackend {
+pub struct PostProcessSettings {
+    pub backend: PostProcessBackend,
     /// The OpenAI-compatible base URL, ending before `/chat/completions`.
     pub endpoint: String,
     /// The model name the request carries; empty leaves it out, for servers
@@ -127,9 +155,10 @@ pub struct PostProcessBackend {
     pub timeout_ms: u32,
 }
 
-impl std::fmt::Debug for PostProcessBackend {
+impl std::fmt::Debug for PostProcessSettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PostProcessBackend")
+        f.debug_struct("PostProcessSettings")
+            .field("backend", &self.backend)
             .field("endpoint", &self.endpoint)
             .field("model", &self.model)
             .field(
@@ -149,13 +178,28 @@ impl std::fmt::Debug for PostProcessBackend {
     }
 }
 
-impl Default for PostProcessBackend {
+impl Default for PostProcessSettings {
     fn default() -> Self {
-        Preset::S1Mini.backend("")
+        Self {
+            backend: PostProcessBackend::BuiltIn,
+            endpoint: "http://127.0.0.1:8080/v1".into(),
+            model: "s1-mini".into(),
+            api_key: String::new(),
+            prompt: S1_MINI_PROMPT.into(),
+            temperature: Temperature::default(),
+            max_tokens: 0,
+            thinking: Thinking::Off,
+            timeout_ms: 8_000,
+        }
     }
 }
 
-impl PostProcessBackend {
+impl PostProcessSettings {
+    /// Whether dictations go to your endpoint.
+    pub fn custom(&self) -> bool {
+        self.backend == PostProcessBackend::Custom
+    }
+
     /// The wait, within [`POST_PROCESS_TIMEOUT_MS`] whatever the file says.
     pub fn timeout(&self) -> std::time::Duration {
         let (least, most) = POST_PROCESS_TIMEOUT_MS;
@@ -166,21 +210,13 @@ impl PostProcessBackend {
     pub fn max_tokens(&self) -> Option<u32> {
         (self.max_tokens > 0).then(|| self.max_tokens.min(POST_PROCESS_MAX_TOKENS))
     }
-
-    /// The preset these settings match, if every non-key field matches it.
-    pub fn preset(&self) -> Option<Preset> {
-        Preset::ALL
-            .into_iter()
-            .find(|preset| preset.backend(&self.api_key) == *self)
-    }
 }
 
-/// A starting point the window and `hex settings` offer.
+/// A starting point Custom's fields can be filled from. Hex serves neither;
+/// they fill the endpoint, model, prompt, and thinking for a server you run
+/// or an account you have.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Preset {
-    /// s1-mini behind `llama-server` on this Mac, as Handy's Custom provider
-    /// reaches it.
-    S1Mini,
     /// Ollama's OpenAI-compatible endpoint on this Mac.
     Ollama,
     /// OpenAI's API, with an API key.
@@ -188,26 +224,20 @@ pub enum Preset {
 }
 
 impl Preset {
-    pub const ALL: [Self; 3] = [Self::S1Mini, Self::Ollama, Self::OpenAi];
+    pub const ALL: [Self; 2] = [Self::Ollama, Self::OpenAi];
 
     /// The English label the window shows.
     pub const fn name(self) -> &'static str {
         match self {
-            Self::S1Mini => "s1-mini",
             Self::Ollama => "Ollama",
             Self::OpenAi => "OpenAI",
         }
     }
 
-    /// The preset's settings, keeping `api_key`.
-    pub fn backend(self, api_key: &str) -> PostProcessBackend {
+    /// `settings` with this preset's endpoint, model, prompt, and thinking,
+    /// keeping the backend, API key, and every other knob.
+    pub fn apply(self, settings: &mut PostProcessSettings) {
         let (endpoint, model, prompt, thinking) = match self {
-            Self::S1Mini => (
-                "http://127.0.0.1:8080/v1",
-                "s1-mini",
-                S1_MINI_PROMPT,
-                Thinking::Off,
-            ),
             Self::Ollama => (
                 "http://127.0.0.1:11434/v1",
                 "llama3.2",
@@ -221,16 +251,10 @@ impl Preset {
                 Thinking::ServerDefault,
             ),
         };
-        PostProcessBackend {
-            endpoint: endpoint.to_owned(),
-            model: model.to_owned(),
-            api_key: api_key.to_owned(),
-            prompt: prompt.to_owned(),
-            temperature: Temperature::default(),
-            max_tokens: 0,
-            thinking,
-            timeout_ms: 8_000,
-        }
+        settings.endpoint = endpoint.to_owned();
+        settings.model = model.to_owned();
+        settings.prompt = prompt.to_owned();
+        settings.thinking = thinking;
     }
 }
 
@@ -239,23 +263,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_is_the_s1_mini_preset_with_thinking_off() {
-        let backend = PostProcessBackend::default();
-        assert_eq!(backend.preset(), Some(Preset::S1Mini));
-        assert_eq!(backend.endpoint, "http://127.0.0.1:8080/v1");
-        assert_eq!(backend.thinking.enable_thinking(), Some(false));
-        assert_eq!(backend.temperature.get(), 0.0);
-        assert!(backend.prompt.contains(TRANSCRIPT_PLACEHOLDER));
+    fn built_in_is_the_default_and_custom_starts_at_s1_mini_with_thinking_off() {
+        let settings = PostProcessSettings::default();
+        assert!(!settings.custom());
+        assert_eq!(settings.endpoint, "http://127.0.0.1:8080/v1");
+        assert_eq!(settings.model, "s1-mini");
+        assert_eq!(settings.thinking.enable_thinking(), Some(false));
+        assert_eq!(settings.temperature.get(), 0.0);
+        assert!(settings.prompt.contains(TRANSCRIPT_PLACEHOLDER));
     }
 
     #[test]
-    fn a_partial_saved_backend_fills_the_rest_from_the_defaults() {
-        let backend: PostProcessBackend =
-            serde_json::from_str(r#"{"model":"llama3.2","temperature":0.35}"#).unwrap();
-        assert_eq!(backend.model, "llama3.2");
-        assert_eq!(backend.temperature.get(), 0.35);
-        assert_eq!(backend.endpoint, PostProcessBackend::default().endpoint);
-        assert_eq!(backend.preset(), None);
+    fn a_partial_saved_block_fills_the_rest_from_the_defaults() {
+        let settings: PostProcessSettings =
+            serde_json::from_str(r#"{"backend":"custom","model":"llama3.2","temperature":0.35}"#)
+                .unwrap();
+        assert!(settings.custom());
+        assert_eq!(settings.model, "llama3.2");
+        assert_eq!(settings.temperature.get(), 0.35);
+        assert_eq!(settings.endpoint, PostProcessSettings::default().endpoint);
     }
 
     #[test]
@@ -263,36 +289,47 @@ mod tests {
         assert_eq!(Temperature::from(9.0).get(), 2.0);
         assert_eq!(Temperature::from(-1.0).get(), 0.0);
         assert_eq!(Temperature::from(f64::NAN).get(), 0.0);
-        let mut backend = PostProcessBackend {
+        let mut settings = PostProcessSettings {
             timeout_ms: 0,
             max_tokens: u32::MAX,
             ..Default::default()
         };
-        assert_eq!(backend.timeout().as_millis(), 500);
-        assert_eq!(backend.max_tokens(), Some(POST_PROCESS_MAX_TOKENS));
-        backend.max_tokens = 0;
-        assert_eq!(backend.max_tokens(), None);
-        let saved = serde_json::to_value(&backend).unwrap();
+        assert_eq!(settings.timeout().as_millis(), 500);
+        assert_eq!(settings.max_tokens(), Some(POST_PROCESS_MAX_TOKENS));
+        settings.max_tokens = 0;
+        assert_eq!(settings.max_tokens(), None);
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(saved["backend"], "built_in");
         assert_eq!(saved["thinking"], "off");
         assert_eq!(saved["temperature"], 0.0);
     }
 
     #[test]
-    fn a_preset_keeps_the_api_key() {
-        let mut backend = Preset::OpenAi.backend("sk-test");
-        assert_eq!(backend.api_key, "sk-test");
-        assert_eq!(backend.preset(), Some(Preset::OpenAi));
-        backend.thinking = Thinking::On;
-        assert_eq!(backend.preset(), None);
+    fn a_preset_fills_the_request_and_keeps_the_rest() {
+        let mut settings = PostProcessSettings {
+            backend: PostProcessBackend::Custom,
+            api_key: "sk-test".into(),
+            timeout_ms: 3_000,
+            ..Default::default()
+        };
+        Preset::OpenAi.apply(&mut settings);
+        assert_eq!(settings.endpoint, "https://api.openai.com/v1");
+        assert_eq!(settings.thinking, Thinking::ServerDefault);
+        assert_eq!(settings.api_key, "sk-test");
+        assert_eq!(settings.timeout_ms, 3_000);
+        assert!(settings.custom());
     }
 
     #[test]
     fn debug_formatting_redacts_the_api_key() {
-        let backend = Preset::OpenAi.backend("sk-super-secret-value");
-        let debug = format!("{backend:?}");
+        let settings = PostProcessSettings {
+            api_key: "sk-super-secret-value".into(),
+            ..Default::default()
+        };
+        let debug = format!("{settings:?}");
         assert!(!debug.contains("sk-super-secret-value"));
         assert!(debug.contains("api_key: \"(set)\""));
-        let empty = format!("{:?}", PostProcessBackend::default());
+        let empty = format!("{:?}", PostProcessSettings::default());
         assert!(empty.contains("api_key: \"\""));
     }
 }

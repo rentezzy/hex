@@ -2,9 +2,6 @@
 
 use super::*;
 
-mod post_process;
-pub use post_process::*;
-
 /// How the Caps Lock light shows while a capture records (Labs › Caps Lock
 /// dictation, macOS).
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -442,12 +439,6 @@ pub struct LabsSettings {
     /// field returns to its default.
     #[serde(deserialize_with = "deserialize_phrase")]
     pub clipboard_phrase_text: String,
-    /// Each dictation in a mode without an OpenCode rewrite goes through
-    /// `post_process_backend`'s chat endpoint, instead of the Apple
-    /// Intelligence cleanup; a failure or a late answer pastes it as it was.
-    pub post_process: bool,
-    /// The endpoint, model, prompt, and knobs `post_process` uses.
-    pub post_process_backend: PostProcessBackend,
     /// A key or click joining a held modifier-only shortcut a second or more
     /// after it went down reaches the app in front and leaves the dictation
     /// recording, which the release still finishes (macOS and Windows).
@@ -676,8 +667,6 @@ impl Default for LabsSettings {
             signature_text: crate::dictation::signature::DEFAULT_TEXT.to_owned(),
             clipboard_phrase: false,
             clipboard_phrase_text: crate::dictation::clipboard_phrase::DEFAULT_PHRASE.to_owned(),
-            post_process: false,
-            post_process_backend: PostProcessBackend::default(),
             hold_through_keys: false,
             modes_editor: false,
             gnome_meeting_capsules: false,

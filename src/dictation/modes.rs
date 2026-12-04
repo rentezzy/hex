@@ -198,6 +198,7 @@ mod tests {
         host: Option<&str>,
     ) -> Option<String> {
         let settings = DictationProcessingSettings {
+            post_process: Default::default(),
             modes: modes
                 .iter()
                 .cloned()
@@ -393,6 +394,7 @@ mod tests {
             language: language.into(),
         };
         let settings = DictationProcessingSettings {
+            post_process: Default::default(),
             default_mode: DictationMode {
                 speech: Some(choice("en")),
                 ..DictationMode::default()

@@ -365,6 +365,63 @@ pub(super) const KEYS: &[Key] = &[
         "Modes for specific apps and websites, as a JSON array",
     ),
     key(
+        "dictation_processing.post_process.backend",
+        Kind::Choice(&["built_in", "custom"]),
+        "Output › Post-processing: built_in runs Hex's own steps; custom sends each dictation \
+         in a mode without an OpenCode rewrite to your OpenAI-compatible chat endpoint \
+         (dictation_processing.post_process.*), and a failure or timeout pastes the \
+         transcript as it was",
+    ),
+    key(
+        "dictation_processing.post_process.endpoint",
+        Kind::Text,
+        "Output › Post-processing: the OpenAI-compatible base URL, such as http://127.0.0.1:8080/v1 for \
+         llama-server or http://127.0.0.1:11434/v1 for Ollama",
+    ),
+    key(
+        "dictation_processing.post_process.model",
+        Kind::Text,
+        "Output › Post-processing: the model name each request carries; empty leaves it out",
+    ),
+    key(
+        "dictation_processing.post_process.api_key",
+        Kind::Text,
+        "Output › Post-processing: a bearer token, sent only over https or to this computer; reads as (set)",
+    ),
+    key(
+        "dictation_processing.post_process.prompt",
+        Kind::Text,
+        "Output › Post-processing: the user message, with ${output} where the transcript goes; without it the \
+         transcript follows on its own line",
+    ),
+    key(
+        "dictation_processing.post_process.temperature",
+        Kind::Number { min: 0.0, max: 2.0 },
+        "Output › Post-processing: the sampling temperature, from 0 to 2",
+    ),
+    key(
+        "dictation_processing.post_process.max_tokens",
+        Kind::Integer {
+            min: 0,
+            max: 32_768,
+        },
+        "Output › Post-processing: the most tokens an answer may use; 0 leaves it to the server",
+    ),
+    key(
+        "dictation_processing.post_process.thinking",
+        Kind::Choice(&["off", "on", "server_default"]),
+        "Output › Post-processing: whether a reasoning model thinks first (chat_template_kwargs.enable_thinking); \
+         server_default sends nothing",
+    ),
+    key(
+        "dictation_processing.post_process.timeout_ms",
+        Kind::Integer {
+            min: 500,
+            max: 60_000,
+        },
+        "Output › Post-processing: how long Hex waits for the answer before it pastes the transcript as it was",
+    ),
+    key(
         "history_retention",
         Kind::Choice(&["off", "day", "week", "month", "forever"]),
         "How long dictation history is kept",
@@ -497,62 +554,6 @@ pub(super) const KEYS: &[Key] = &[
         "labs.prompt_rewrite",
         Kind::Bool,
         "Labs: turn dictations in chosen modes into a short prompt for coding agents on this Mac: the goal, then constraints, done when, and open questions (macOS)",
-    ),
-    key(
-        "labs.post_process",
-        Kind::Bool,
-        "Labs: send each dictation in a mode without an OpenCode rewrite to your own \
-         OpenAI-compatible chat endpoint (labs.post_process_backend.*); a failure or timeout \
-         pastes the transcript as it was (macOS)",
-    ),
-    key(
-        "labs.post_process_backend.endpoint",
-        Kind::Text,
-        "Labs: the OpenAI-compatible base URL, such as http://127.0.0.1:8080/v1 for \
-         llama-server or http://127.0.0.1:11434/v1 for Ollama",
-    ),
-    key(
-        "labs.post_process_backend.model",
-        Kind::Text,
-        "Labs: the model name each request carries; empty leaves it out",
-    ),
-    key(
-        "labs.post_process_backend.api_key",
-        Kind::Text,
-        "Labs: a bearer token, sent only over https or to this computer; reads as (set)",
-    ),
-    key(
-        "labs.post_process_backend.prompt",
-        Kind::Text,
-        "Labs: the user message, with ${output} where the transcript goes; without it the \
-         transcript follows on its own line",
-    ),
-    key(
-        "labs.post_process_backend.temperature",
-        Kind::Number { min: 0.0, max: 2.0 },
-        "Labs: the sampling temperature, from 0 to 2",
-    ),
-    key(
-        "labs.post_process_backend.max_tokens",
-        Kind::Integer {
-            min: 0,
-            max: 32_768,
-        },
-        "Labs: the most tokens an answer may use; 0 leaves it to the server",
-    ),
-    key(
-        "labs.post_process_backend.thinking",
-        Kind::Choice(&["off", "on", "server_default"]),
-        "Labs: whether a reasoning model thinks first (chat_template_kwargs.enable_thinking); \
-         server_default sends nothing",
-    ),
-    key(
-        "labs.post_process_backend.timeout_ms",
-        Kind::Integer {
-            min: 500,
-            max: 60_000,
-        },
-        "Labs: how long Hex waits for the answer before it pastes the transcript as it was",
     ),
     key(
         "labs.skip_short_rewrites",

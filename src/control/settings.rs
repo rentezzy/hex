@@ -203,7 +203,7 @@ const REDACTED_SECRET: &str = "(set)";
 
 /// Whether `key` holds a secret value that must never be echoed back.
 pub fn is_secret(key: &str) -> bool {
-    key == "labs.post_process_backend.api_key"
+    key == "dictation_processing.post_process.api_key"
 }
 
 /// The message `hex settings set` and `/control` return when `key` already
@@ -441,25 +441,29 @@ pub fn apply(
                 return Err(invalid(name, why));
             }
         }
-        "labs.post_process_backend.endpoint" => {
+        "dictation_processing.post_process.endpoint" => {
             let trimmed = candidate
-                .labs
-                .post_process_backend
+                .dictation_processing
+                .post_process
                 .endpoint
                 .trim()
                 .to_owned();
             crate::dictation::post_process::chat_url(&trimmed)
                 .map_err(|reason| invalid(name, &reason))?;
-            candidate.labs.post_process_backend.endpoint = trimmed;
+            candidate.dictation_processing.post_process.endpoint = trimmed;
         }
-        "labs.post_process_backend.model" => {
-            candidate.labs.post_process_backend.model =
-                candidate.labs.post_process_backend.model.trim().to_owned();
+        "dictation_processing.post_process.model" => {
+            candidate.dictation_processing.post_process.model = candidate
+                .dictation_processing
+                .post_process
+                .model
+                .trim()
+                .to_owned();
         }
-        "labs.post_process_backend.api_key" => {
+        "dictation_processing.post_process.api_key" => {
             let trimmed = candidate
-                .labs
-                .post_process_backend
+                .dictation_processing
+                .post_process
                 .api_key
                 .trim()
                 .to_owned();
@@ -471,7 +475,7 @@ pub fn apply(
             }
             crate::dictation::post_process::validate_api_key(&trimmed)
                 .map_err(|reason| invalid(name, &reason))?;
-            candidate.labs.post_process_backend.api_key = trimmed;
+            candidate.dictation_processing.post_process.api_key = trimmed;
         }
         "show_dock_icon" => effects.push(Effect::DockIcon),
         "updates.channel" => effects.push(Effect::CheckForUpdates),
@@ -2331,7 +2335,7 @@ mod tests {
         assert_eq!(
             apply(
                 &base,
-                "labs.post_process_backend.endpoint",
+                "dictation_processing.post_process.endpoint",
                 "not a url",
                 &rules()
             )
@@ -2342,7 +2346,7 @@ mod tests {
         assert_eq!(
             apply(
                 &base,
-                "labs.post_process_backend.endpoint",
+                "dictation_processing.post_process.endpoint",
                 "http://user:pass@127.0.0.1:8080/v1",
                 &rules()
             )
@@ -2352,51 +2356,57 @@ mod tests {
         );
         let updated = apply(
             &base,
-            "labs.post_process_backend.endpoint",
+            "dictation_processing.post_process.endpoint",
             "  http://127.0.0.1:11434/v1  ",
             &rules(),
         )
         .unwrap()
         .settings;
         assert_eq!(
-            updated.labs.post_process_backend.endpoint,
+            updated.dictation_processing.post_process.endpoint,
             "http://127.0.0.1:11434/v1"
         );
 
         let keyed = apply(
             &updated,
-            "labs.post_process_backend.api_key",
+            "dictation_processing.post_process.api_key",
             "  sk-secret-value  ",
             &rules(),
         )
         .unwrap()
         .settings;
-        assert_eq!(keyed.labs.post_process_backend.api_key, "sk-secret-value");
         assert_eq!(
-            get(&keyed, "labs.post_process_backend.api_key").unwrap()[0].value,
+            keyed.dictation_processing.post_process.api_key,
+            "sk-secret-value"
+        );
+        assert_eq!(
+            get(&keyed, "dictation_processing.post_process.api_key").unwrap()[0].value,
             Value::String("(set)".into())
         );
         let listed = list(&keyed)
             .into_iter()
-            .find(|entry| entry.key == "labs.post_process_backend.api_key")
+            .find(|entry| entry.key == "dictation_processing.post_process.api_key")
             .unwrap();
         assert_eq!(listed.value, Value::String("(set)".into()));
 
-        let unchanged = unchanged_message("labs.post_process_backend.api_key", "sk-secret-value");
+        let unchanged = unchanged_message(
+            "dictation_processing.post_process.api_key",
+            "sk-secret-value",
+        );
         assert!(!unchanged.contains("sk-secret-value"));
         assert_eq!(
             unchanged,
-            "labs.post_process_backend.api_key is already set"
+            "dictation_processing.post_process.api_key is already set"
         );
         assert_eq!(
-            unchanged_message("labs.post_process_backend.api_key", " "),
-            "labs.post_process_backend.api_key is already empty"
+            unchanged_message("dictation_processing.post_process.api_key", " "),
+            "dictation_processing.post_process.api_key is already empty"
         );
 
         assert_eq!(
             apply(
                 &keyed,
-                "labs.post_process_backend.api_key",
+                "dictation_processing.post_process.api_key",
                 "(set)",
                 &rules()
             )
@@ -2407,7 +2417,7 @@ mod tests {
         assert_eq!(
             apply(
                 &keyed,
-                "labs.post_process_backend.api_key",
+                "dictation_processing.post_process.api_key",
                 "bad\nkey",
                 &rules()
             )

@@ -1,4 +1,4 @@
-//! Labs › Post-process with your own model: one chat request per dictation
+//! Output › Post-processing's Custom backend: one chat request per dictation
 //! to an OpenAI-compatible endpoint (`llama-server`, Ollama, vLLM, OpenAI),
 //! after speech preparation and the mode's corrections and instead of the
 //! Apple Intelligence cleanup. A mode with an OpenCode rewrite keeps its own
@@ -15,40 +15,39 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::app_settings::{PostProcessBackend, TRANSCRIPT_PLACEHOLDER};
+use crate::app_settings::{PostProcessSettings, TRANSCRIPT_PLACEHOLDER};
 use crate::dictation::processor::ProcessingObservation;
 
 /// The stage's name in History and the live log.
-pub(crate) const PROFILE: &str = "Post-process with your own model";
+pub(crate) const PROFILE: &str = "Custom post-processing";
 
 /// The largest answer Hex reads.
 const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
-
-/// Whether this process runs the pass: the lab is on. Read where the HUD
-/// decides whether a dictation shows its processing stage.
-pub(crate) fn runs_here() -> bool {
-    crate::labs::post_process()
-}
 
 /// The stage for one dictation: the words to paste and, when a request was
 /// sent, the observation History and the live log record. `numbers_only` is
 /// the mode's numbers-only transcript; `cancelled` is checked before any
 /// request so a cancelled job sends nothing.
 pub(crate) fn stage(
+    settings: &PostProcessSettings,
     text: &str,
     numbers_only: bool,
     cancelled: &AtomicBool,
 ) -> (String, Option<ProcessingObservation>) {
-    if !runs_here() || numbers_only || cancelled.load(Ordering::Acquire) || text.trim().is_empty() {
+    if !settings.custom()
+        || numbers_only
+        || cancelled.load(Ordering::Acquire)
+        || text.trim().is_empty()
+    {
         return (text.to_owned(), None);
     }
-    run_cancellable(&crate::labs::post_process_backend(), text, cancelled)
+    run_cancellable(settings, text, cancelled)
 }
 
-/// One request against `backend`, whatever the lab's switch says: `hex dev
+/// One request against `backend`, whichever backend is chosen: `hex dev
 /// post-process` and tests call it directly.
 pub(crate) fn run(
-    backend: &PostProcessBackend,
+    backend: &PostProcessSettings,
     text: &str,
 ) -> (String, Option<ProcessingObservation>) {
     run_cancellable(backend, text, &AtomicBool::new(false))
@@ -57,7 +56,7 @@ pub(crate) fn run(
 /// Runs one request on a helper thread so cancelling a dictation doesn't block
 /// the worker for the full timeout.
 fn run_cancellable(
-    backend: &PostProcessBackend,
+    backend: &PostProcessSettings,
     text: &str,
     cancelled: &AtomicBool,
 ) -> (String, Option<ProcessingObservation>) {
@@ -113,8 +112,8 @@ fn run_cancellable(
 pub(crate) fn run_cli(text: &str) -> color_eyre::Result<()> {
     let backend = crate::app_settings::AppSettings::read()
         .unwrap_or_default()
-        .labs
-        .post_process_backend;
+        .dictation_processing
+        .post_process;
     let (output, observation) = run(&backend, text);
     let observation = observation.unwrap_or_else(|| observation_of(0, None, None));
     println!(
@@ -221,7 +220,7 @@ pub(crate) fn user_message(prompt: &str, text: &str) -> String {
 
 /// The request body: one user message, the model when named, and each knob
 /// the settings set.
-pub(crate) fn request_body(backend: &PostProcessBackend, text: &str) -> Value {
+pub(crate) fn request_body(backend: &PostProcessSettings, text: &str) -> Value {
     let mut body = json!({
         "messages": [{ "role": "user", "content": user_message(&backend.prompt, text) }],
         "temperature": backend.temperature.get(),
@@ -242,7 +241,7 @@ pub(crate) fn request_body(backend: &PostProcessBackend, text: &str) -> Value {
 
 /// Sends the request and returns the model's text, or why it failed, in a
 /// person's words and without the URL.
-fn complete(backend: &PostProcessBackend, text: &str) -> Result<String, String> {
+fn complete(backend: &PostProcessSettings, text: &str) -> Result<String, String> {
     let url = chat_url(&backend.endpoint)?;
     let loopback = is_loopback(&url);
     let key = backend.api_key.trim();
@@ -364,11 +363,11 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::app_settings::{Preset, Thinking};
+    use crate::app_settings::{PostProcessBackend, Thinking};
 
     #[test]
     fn the_s1_mini_request_matches_handy_and_llama_server() {
-        let backend = Preset::S1Mini.backend("");
+        let backend = PostProcessSettings::default();
         let body = request_body(&backend, "so um lets ship it friday");
         assert_eq!(
             body["messages"][0]["content"],
@@ -383,7 +382,7 @@ mod tests {
 
     #[test]
     fn server_default_thinking_and_an_empty_model_send_neither() {
-        let backend = PostProcessBackend {
+        let backend = PostProcessSettings {
             model: " ".into(),
             thinking: Thinking::ServerDefault,
             max_tokens: 256,
@@ -471,7 +470,7 @@ mod tests {
 
     #[test]
     fn an_api_key_never_leaves_over_plain_http() {
-        let backend = PostProcessBackend {
+        let backend = PostProcessSettings {
             endpoint: "http://203.0.113.9:8080/v1".into(),
             api_key: "secret".into(),
             ..Default::default()
@@ -537,7 +536,7 @@ mod tests {
             "200 OK",
             r#"{"choices":[{"message":{"content":"Let's ship it on Friday."}}]}"#,
         );
-        let backend = PostProcessBackend {
+        let backend = PostProcessSettings {
             endpoint,
             api_key: "local-key".into(),
             ..Default::default()
@@ -557,7 +556,7 @@ mod tests {
     #[test]
     fn a_server_error_pastes_the_transcript() {
         let (endpoint, server) = serve_once("503 Service Unavailable", "{}");
-        let backend = PostProcessBackend {
+        let backend = PostProcessSettings {
             endpoint,
             ..Default::default()
         };
@@ -573,7 +572,7 @@ mod tests {
     #[test]
     fn a_late_answer_pastes_the_transcript() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let backend = PostProcessBackend {
+        let backend = PostProcessSettings {
             endpoint: format!("http://{}/v1", listener.local_addr().unwrap()),
             timeout_ms: 500,
             ..Default::default()
@@ -600,7 +599,7 @@ mod tests {
             let reply = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/never\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             stream.write_all(reply.as_bytes()).unwrap();
         });
-        let backend = PostProcessBackend {
+        let backend = PostProcessSettings {
             endpoint,
             ..Default::default()
         };
@@ -616,7 +615,7 @@ mod tests {
     #[test]
     fn cancelling_mid_request_returns_without_waiting_for_timeout() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let backend = PostProcessBackend {
+        let backend = PostProcessSettings {
             endpoint: format!("http://{}/v1", listener.local_addr().unwrap()),
             timeout_ms: 10_000,
             ..Default::default()
@@ -636,10 +635,23 @@ mod tests {
     }
 
     #[test]
-    fn the_stage_does_nothing_while_the_lab_is_off_or_cancelled() {
+    fn the_stage_does_nothing_for_built_in_numbers_or_a_cancelled_job() {
         let cancelled = AtomicBool::new(false);
-        assert_eq!(stage("hello", false, &cancelled), ("hello".into(), None));
+        let built_in = PostProcessSettings::default();
+        assert_eq!(
+            stage(&built_in, "hello", false, &cancelled),
+            ("hello".into(), None)
+        );
+        let custom = PostProcessSettings {
+            backend: PostProcessBackend::Custom,
+            endpoint: "http://127.0.0.1:9/v1".into(),
+            ..Default::default()
+        };
+        assert_eq!(stage(&custom, "42", true, &cancelled), ("42".into(), None));
         cancelled.store(true, Ordering::Release);
-        assert_eq!(stage("hello", false, &cancelled), ("hello".into(), None));
+        assert_eq!(
+            stage(&custom, "hello", false, &cancelled),
+            ("hello".into(), None)
+        );
     }
 }

@@ -165,16 +165,6 @@ define_features! {
     CleanUpWithAppleIntelligence => labs(clean_up_with_apple_intelligence), "clean-up-apple-intelligence", Output, Everyone, MACOS, 20261113;
     NeutralVoice => labs(neutral_voice), "neutral-voice", Output, Everyone, MACOS, 20261120;
     PromptRewrite => labs(prompt_rewrite), "prompt-rewrite", Output, Everyone, MACOS, 20261130;
-    PostProcess => labs(post_process), "post-process", Output, Everyone, MACOS, 20261204, extra: [
-        "labs.post_process_backend.endpoint",
-        "labs.post_process_backend.model",
-        "labs.post_process_backend.api_key",
-        "labs.post_process_backend.prompt",
-        "labs.post_process_backend.temperature",
-        "labs.post_process_backend.max_tokens",
-        "labs.post_process_backend.thinking",
-        "labs.post_process_backend.timeout_ms"
-    ];
     SecondDictationShortcut => labs(second_dictation_shortcut), "second-dictation-shortcut", Shortcuts, Everyone, EVERY, 20261031;
     TerminalPasteShortcut => labs(terminal_paste_shortcut), "terminal-paste-shortcut", Shortcuts, Everyone, WINDOWS_LINUX, 20261108;
     SmartSpacing => labs(smart_spacing), "smart-spacing", Output, Everyone, MACOS, 20261031;
