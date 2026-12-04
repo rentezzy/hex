@@ -54,10 +54,9 @@ use rune::{
 use self::flow::{Action, Cue, Done, Flow, Footer, Input, Lead, List, Mode, Pres};
 use self::list_view::*;
 use self::surface::{
-    CHIP_H, HEADER_H, HINT_GAP, Id, LEAD_TEXT_X, LEVEL_W, LIST_PAD, LIST_Y, PANEL_H, PANEL_W,
-    PROCESSING_TEXT_X, ROW_H, SEG_ICON, SEG_ICON_GAP, Shown, Surface, THUMB_H, THUMB_RADIUS,
-    THUMB_W, THUMB_X, chord, clock_width, corner, done_style, done_text_x, ellipsize, measure,
-    medium, processing, small,
+    CHIP_H, HEADER_H, HINT_GAP, Id, LEVEL_W, LIST_PAD, LIST_Y, PANEL_H, PANEL_W, PROCESSING_TEXT_X,
+    ROW_H, SEG_ICON, SEG_ICON_GAP, Shown, Surface, THUMB_H, THUMB_RADIUS, THUMB_W, THUMB_X, chord,
+    corner, done_style, done_text_x, ellipsize, measure, medium, processing, small,
 };
 use self::view::*;
 use super::controls::{CAPSULE, Paint};
@@ -503,7 +502,7 @@ impl CapsuleState {
         let pres = self.surface.pres.clone();
         self.surface.metered = true;
         self.surface = std::mem::take(&mut self.surface).settled(pres);
-        self.scope = Some(scope::heard(levels));
+        self.scope = Some(scope::heard(levels, self.surface.shell[2]));
         self
     }
 
@@ -1257,7 +1256,7 @@ pub(crate) fn trace_channels(rt: &mut Runtime<CapsuleState>) {
 #[derive(Default)]
 struct TraceFrames {
     started: bool,
-    field: crate::rune_ui::meeting_capsules::waveform::Field,
+    backdrop: scope::Backdrop,
 }
 
 impl Compositor<CapsuleState> for TraceFrames {
@@ -1266,8 +1265,7 @@ impl Compositor<CapsuleState> for TraceFrames {
     }
 
     fn render(&mut self, f: &mut Frame<'_, CapsuleState>) {
-        f.draw_ui();
-        scope::paint(&mut self.field, f);
+        scope::render_frame(&mut self.backdrop, f);
         if !std::mem::replace(&mut self.started, true)
             && let Some(path) = std::env::var_os("HEX_CAPSULE_TRACE")
             && let Ok(file) = std::fs::File::create(path)

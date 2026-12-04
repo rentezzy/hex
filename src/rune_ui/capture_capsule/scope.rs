@@ -1,42 +1,74 @@
-//! The recording's listening field: the dictation HUD's Dot scope after the
-//! timer, lit by the microphone the recording hears. It is the meeting
-//! capsule's header field (`meeting_capsules::waveform`), narrower, drawn
-//! over the lead by the overlay's compositor.
+//! The recording's listening field: the dictation HUD's dithered Dot scope
+//! drawn as the pill's background behind its controls via Rune's effect-mark
+//! pass (`f.ui.draw_with`). The pill's rounded clip masks it automatically,
+//! and the recording's buttons render directly on top of it.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use rune::compose::Frame;
+use rune::compose::{DeviceKey, Frame};
 
 use super::CapsuleState;
 use super::flow::Pres;
-use super::surface::CHIP_H;
-use crate::rune_hud::dot_scope::{Hold, PLATE_HEIGHT};
-use crate::rune_ui::meeting_capsules::waveform::{Field, Listening};
+use crate::rune_hud::dot_scope::Hold;
+use crate::rune_hud::{Painter, Target};
+use crate::rune_ui::meeting_capsules::waveform::Listening;
 
-const KEY: &str = "annotate-scope";
-/// The field after the timer: 18 of the HUD's columns at its own pitch.
-pub(crate) const WIDTH: f32 = 48.0;
-/// From the digits to the field's first column.
-pub(crate) const GAP: f32 = 8.0;
-/// Light, the HUD's warm dots vanish on the capsule's light surface, so
-/// the field takes the recording's coral, which the HUD keeps for a
-/// failure. Dark, it keeps the HUD's own colours.
+/// Rune effect mark for the recording pill's background dot-scope wave.
+pub(super) const MARK: u32 = 0x4800_0100;
+/// Horizontal inset from the pill's curved ends so dots stay comfortably
+/// inside the semicircle caps.
+const END_INSET: f32 = 10.0;
+/// Subtle backdrop opacity so icon controls remain crisp at peak volume.
+const OPACITY_DARK: f32 = 0.44;
+const OPACITY_LIGHT: f32 = 0.36;
+/// On light surfaces the HUD's warm dots vanish against white, so the wave
+/// takes the recording's coral tint; on dark surfaces it keeps the HUD's
+/// warm voice colours.
 const LIGHT_TINT: f32 = 1.0;
 
-/// The field's place in the lead, `x` from the lead's left.
-pub(super) fn slot(x: f32) -> rune::El {
-    rune::el()
-        .key(KEY)
-        .absolute(x, (CHIP_H - PLATE_HEIGHT) * 0.5)
-        .size(WIDTH, PLATE_HEIGHT)
-        .transition(rune::Transition::none())
+/// Options controlling how the background wave paints inside the pill.
+#[derive(Clone, Copy)]
+pub(super) struct Style {
+    pub(super) opacity_dark: f32,
+    pub(super) opacity_light: f32,
+    pub(super) tint_dark: f32,
+    pub(super) tint_light: f32,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            opacity_dark: OPACITY_DARK,
+            opacity_light: OPACITY_LIGHT,
+            tint_dark: 0.0,
+            tint_light: LIGHT_TINT,
+        }
+    }
+}
+
+/// The full-pill effect-mark slot placed inside `clip` before `inner`, so
+/// the wave paints over the pill's shell and behind every control.
+pub(super) fn backdrop(w: f32, h: f32, motion: rune::Spring) -> rune::El {
+    rune::effect(MARK)
+        .key("annotate-scope")
+        .role("none")
+        .mark(MARK)
+        .absolute(0.0, 0.0)
+        .size(w, h)
+        .motion(motion)
         .a11y_hidden()
 }
 
-/// A field `WIDTH` wide, held by its left end beside the timer.
-fn field(now: Instant) -> Box<Listening> {
+/// Target field span inside a pill `pill_w` wide.
+pub(super) fn span_for(pill_w: f32) -> f32 {
+    (pill_w - 2.0 * END_INSET).max(32.0)
+}
+
+/// A centred listening field fitted to `span` points.
+fn field(now: Instant, span: f32) -> Box<Listening> {
     let mut wave = Listening::new(now);
-    wave.fit(WIDTH, Hold::Left);
+    wave.fit(span, Hold::Middle);
     Box::new(wave)
 }
 
@@ -53,46 +85,153 @@ pub(super) fn feed(
     if !hearing {
         return false;
     }
-    let wave = s.scope.get_or_insert_with(|| field(now));
+    let span = span_for(s.surface.shell[2]);
+    let wave = s.scope.get_or_insert_with(|| field(now, span));
+    wave.fit(span, Hold::Middle);
     wave.set_reduced(s.surface.reduced);
     let changed = wave.sample(now, [level.unwrap_or(0.0), 0.0]);
     tx.wake_after(Duration::from_millis(if wave.moving() { 16 } else { 50 }));
     changed
 }
 
-/// Paints the field over its slot after the UI, as the slot presents (its
-/// lead's entry and exit fades included). Once a recording ends and its
-/// lead has gone, the field goes with it.
-pub(super) fn paint(painter: &mut Field, f: &mut Frame<'_, CapsuleState>) {
-    let Some((rect, opacity)) = f.rt.presented(KEY) else {
-        *painter = Field::default();
-        if !matches!(f.rt.state.surface.pres, Pres::Recording { .. }) || !f.rt.state.surface.metered
-        {
-            f.rt.state.scope = None;
+/// Cached GPU pipelines for painting the pill's background wave in Rune's
+/// effect-mark pass (supports both swapchain and isolated linear layers).
+#[derive(Default)]
+pub(super) struct Backdrop {
+    device: Option<DeviceKey>,
+    painters: HashMap<(wgpu::TextureFormat, bool), Painter>,
+}
+
+impl Backdrop {
+    fn reset(&mut self) {
+        self.device = None;
+        self.painters.clear();
+    }
+
+    fn painter_for(
+        &mut self,
+        dev: DeviceKey,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        linear: bool,
+    ) -> &Painter {
+        if self.device != Some(dev) {
+            self.device = Some(dev);
+            self.painters.clear();
         }
-        return;
-    };
-    let dark = f.rt.env.system_dark;
-    let reduced = f.rt.reduced_motion || f.rt.state.surface.reduced;
-    let Some(wave) = f.rt.state.scope.as_mut() else {
-        return;
-    };
-    wave.set_reduced(reduced);
-    let Some(mut drawn) = wave.take() else {
-        return;
-    };
-    drawn.pose.fail = if dark { 0.0 } else { LIGHT_TINT };
-    painter.paint(f, rect, opacity, &mut drawn);
-    if let Some(wave) = f.rt.state.scope.as_mut() {
-        wave.put(drawn);
+        self.painters
+            .entry((format, linear))
+            .or_insert_with(|| Painter::dots_only_with_color_space(device, format, linear))
     }
 }
 
-/// A field that has heard `levels`, one a frame at 60 Hz, for stills.
+/// Renders the capsule frame, interleaving the dithered dot-scope wave at
+/// [`MARK`] between the pill shell and its foreground controls.
+pub(super) fn render_frame(backdrop: &mut Backdrop, f: &mut Frame<'_, CapsuleState>) {
+    render_frame_with(backdrop, f, Style::default());
+}
+
+/// As [`render_frame`], with custom backdrop wave styling (used by visual
+/// option previews).
+pub(super) fn render_frame_with(
+    backdrop: &mut Backdrop,
+    f: &mut Frame<'_, CapsuleState>,
+    style: Style,
+) {
+    let active =
+        matches!(f.rt.state.surface.pres, Pres::Recording { .. }) && f.rt.state.surface.metered;
+    if !active {
+        backdrop.reset();
+        f.rt.state.scope = None;
+        f.draw_ui();
+        return;
+    }
+
+    let dark = f.rt.env.system_dark;
+    let scale = f.rt.env.scale;
+    let dev = f.device_key();
+    let reduced = f.rt.reduced_motion || f.rt.state.surface.reduced;
+    let mut drawn = f.rt.state.scope.as_mut().and_then(|wave| {
+        wave.set_reduced(reduced);
+        wave.take()
+    });
+    if drawn.is_none() {
+        backdrop.reset();
+        f.draw_ui();
+        return;
+    }
+    let mut drew = false;
+    let clear = f.rt.clear_color();
+    f.ui.prepare(
+        f.device,
+        f.queue,
+        &mut f.rt.text.atlas,
+        &f.rt.instances,
+        f.size,
+    );
+    let (device, queue) = (f.device, f.queue);
+    f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
+        if site.mark != MARK {
+            return;
+        }
+        let Some(frame) = drawn.as_mut() else {
+            return;
+        };
+        let [x, y, w, h] = site.instance.rect;
+        let [ox, oy] = site.origin;
+        let [tw, th] = site.size.map(|v| v as f32);
+        let [cx, cy, right, bottom] = site.instance.clip;
+        let left = (cx.max(x) - ox).clamp(0.0, tw).floor();
+        let top = (cy.max(y) - oy).clamp(0.0, th).floor();
+        let right = (right.min(x + w) - ox).clamp(0.0, tw).ceil();
+        let bottom = (bottom.min(y + h) - oy).clamp(0.0, th).ceil();
+        if w < 1.0 || h < 1.0 || right <= left || bottom <= top {
+            return;
+        }
+        let opacity = if dark {
+            style.opacity_dark
+        } else {
+            style.opacity_light
+        };
+        if opacity < 0.001 {
+            return;
+        }
+        drew = true;
+        frame.pose.fail = if dark {
+            style.tint_dark
+        } else {
+            style.tint_light
+        };
+        frame.pose.opacity = opacity;
+        let target = Target {
+            viewport: [x - ox, y - oy, w, h],
+            clip: [
+                left as u32,
+                top as u32,
+                (right - left) as u32,
+                (bottom - top) as u32,
+            ],
+            scale,
+        };
+        let painter = backdrop.painter_for(dev, device, site.format, !site.srgb_blend);
+        let uniforms = painter.write(frame, Default::default(), target, |buf, bytes| {
+            queue.write_buffer(buf, 0, bytes)
+        });
+        painter.draw_slot(pass, target, &uniforms);
+    });
+    if !drew {
+        backdrop.reset();
+    }
+    if let (Some(wave), Some(frame)) = (f.rt.state.scope.as_mut(), drawn) {
+        wave.put(frame);
+    }
+}
+
+/// A centred field that has heard `levels`, one a frame at 60 Hz, for stills.
 #[cfg(test)]
-pub(super) fn heard(levels: impl IntoIterator<Item = f32>) -> Box<Listening> {
+pub(super) fn heard(levels: impl IntoIterator<Item = f32>, pill_w: f32) -> Box<Listening> {
     let start = Instant::now();
-    let mut wave = field(start);
+    let mut wave = field(start, span_for(pill_w));
     for (i, level) in levels.into_iter().enumerate() {
         let at = start + Duration::from_secs_f64((i + 1) as f64 / 60.0);
         wave.sample(at, [level, 0.0]);
@@ -120,9 +259,9 @@ mod tests {
     /// A voice lights the field and silence lets it rest on its centreline.
     #[test]
     fn a_voice_lights_the_field_and_silence_rests_it() {
-        let speaking = heard(phrase(90, 0.12));
+        let speaking = heard(phrase(90, 0.12), 180.0);
         assert!(speaking.moving());
-        let quiet = heard(vec![0.0; 90]);
+        let quiet = heard(vec![0.0; 90], 180.0);
         assert!(!quiet.moving());
     }
 }

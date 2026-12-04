@@ -41,7 +41,17 @@ impl Painter {
     /// A field drawn directly in an existing surface. The dot geometry and
     /// colour response are the HUD's; nothing paints between the dots.
     pub(crate) fn dots_only(device: &wgpu::Device, format: wgpu::TextureFormat) -> Painter {
-        Self::pipeline(device, format, format.is_srgb(), true)
+        Self::dots_only_with_color_space(device, format, format.is_srgb())
+    }
+
+    /// As [`Self::dots_only`], for Rune effect slots whose isolated layer may
+    /// blend in linear space (`!site.srgb_blend`).
+    pub(crate) fn dots_only_with_color_space(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        linear: bool,
+    ) -> Painter {
+        Self::pipeline(device, format, linear, true)
     }
 
     fn pipeline(

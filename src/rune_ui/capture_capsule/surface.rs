@@ -588,8 +588,8 @@ pub(crate) fn layout(pres: &Pres, clock: &str) -> ([f32; 4], Vec<Item>) {
 /// ([`super::badge`]).
 pub(crate) fn layout_at(
     pres: &Pres,
-    clock: &str,
-    metered: bool,
+    _clock: &str,
+    _metered: bool,
     badge: bool,
 ) -> ([f32; 4], Vec<Item>) {
     let mut raw: Vec<(Id, String, f32, bool)> = Vec::with_capacity(8);
@@ -624,13 +624,9 @@ pub(crate) fn layout_at(
             discarding,
             pen,
         } => {
-            let level = if metered {
-                super::scope::GAP + super::scope::WIDTH
-            } else {
-                0.0
-            };
-            let lead = LEAD_TEXT_X + clock_width(clock) + level + LEAD_TRAIL;
-            raw.push((Id::Lead, String::new(), lead, false));
+            // Compact breathing red dot only (no timer); when metered, the
+            // dithered wave spans the pill background behind the controls.
+            raw.push((Id::Lead, String::new(), CHIP_H, false));
             // The chips' row lines up with the picker's, so the pen waits
             // for them to fold.
             if *discarding {
@@ -1132,14 +1128,13 @@ mod tests {
         })
     }
 
-    /// A recording that hears its microphone makes room for its field
-    /// after the timer, and only then.
+    /// A metered recording draws its dithered wave behind the controls
+    /// instead of widening the pill.
     #[test]
-    fn a_metered_recording_makes_room_for_its_field() {
+    fn a_metered_recording_keeps_its_compact_width() {
         let (plain, _) = layout_at(&recording(false), "0:07", false, false);
         let (metered, _) = layout_at(&recording(false), "0:07", true, false);
-        let field = super::super::scope::GAP + super::super::scope::WIDTH;
-        assert!((metered[2] - plain[2] - field).abs() < 1e-3);
+        assert_eq!(metered, plain);
         let (processing, _) = layout_at(&Pres::Processing, "0:07", false, false);
         assert_eq!(
             layout_at(&Pres::Processing, "0:07", true, false).0,

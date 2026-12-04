@@ -108,7 +108,7 @@ pub(super) fn capsule(p: Paint, s: &CapsuleState, cx: &mut Cx<CapsuleState>) -> 
         let transition = presence(surface, shown.rect, reduced);
         content = content.child(item(p, s, shown, caret_on).transition(transition));
     }
-    let clip = el()
+    let mut clip = el()
         .key("clip")
         .absolute(x, y)
         .size(w, h)
@@ -116,6 +116,9 @@ pub(super) fn capsule(p: Paint, s: &CapsuleState, cx: &mut Cx<CapsuleState>) -> 
         .clip_rounded(corner(h))
         .on_hover_change(|s: &mut CapsuleState, on, tx| s.hover(Part::Pill, on, tx))
         .on_pointer_move_local(|s: &mut CapsuleState, _, tx| s.pointer_moved(tx));
+    if matches!(surface.pres, Pres::Recording { .. }) && surface.metered {
+        clip = clip.child(scope::backdrop(w, h, surface.shell_motion));
+    }
     root = root.child(clip.child(inner.child(content)));
     if let Pres::Done(Done {
         open: Some((typed, list)),
@@ -154,6 +157,10 @@ pub(super) fn rim(k: &rune_kit::Kit, w: f32, h: f32, radius: f32) -> El {
 }
 
 pub(super) fn shell(p: Paint, surface: &Surface, meter: &Meter) -> El {
+    #[cfg(all(test, target_os = "macos"))]
+    if let Some(body) = super::looks::shell(p, surface, meter) {
+        return body;
+    }
     let k = p.k;
     let [x, y, w, h] = edge::pill(surface.shell, surface.bottom);
     let mut body = el()
@@ -240,8 +247,8 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown, caret_on: bool) ->
         // drawing. Later tools join it, before the divider.
         Id::Pen => {
             let lit = shown.active;
-            let ink = if lit { c.bg_base } else { p.muted() };
-            let button = icon_button(p, mark(id, 16.0, ink));
+            let ink = if lit { c.bg_base } else { recording_ink(p) };
+            let button = recording_button(p, mark(id, 16.0, ink));
             let button = if lit { button.fill(p.accent()) } else { button };
             base.child(
                 button
@@ -256,7 +263,7 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown, caret_on: bool) ->
         // Beside the pen: Area, Window, Screen and iPhone on demand, so
         // recording starts at once and another target is one click away.
         Id::Source => base.child(
-            icon_button(p, mark(id, 16.0, p.muted()))
+            recording_button(p, mark(id, 16.0, recording_ink(p)))
                 .role("button")
                 .label(tr("Source"))
                 .help(tr("Source"))
@@ -268,9 +275,9 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown, caret_on: bool) ->
             let side = 10.0;
             let square = Shape::new()
                 .view_box(side, side)
-                .fill_path(&rounded(0.0, 0.0, side, side, 2.0), p.text());
+                .fill_path(&rounded(0.0, 0.0, side, side, 2.0), recording_strong(p));
             base.child(
-                icon_button(p, canvas(square).size(side, side))
+                recording_button(p, canvas(square).size(side, side))
                     .role("button")
                     .label(tr("Stop"))
                     .help(tr("Stop"))
@@ -280,7 +287,7 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown, caret_on: bool) ->
         }
         // Cancel: ✕, which asks before discarding.
         Id::Cancel => base.child(
-            icon_button(p, close_glyph(p))
+            recording_button(p, recording_close_glyph(p))
                 .role("button")
                 .label(tr("Discard"))
                 .help(tr("Discard"))
@@ -329,22 +336,9 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown, caret_on: bool) ->
                 .hit()
                 .on_press_tx(press(id)),
         ),
-        Id::Lead => {
-            #[cfg(all(test, target_os = "macos"))]
-            if let Some(lead) = super::looks::lead(p, surface, shown) {
-                return lead;
-            }
-            let lead = placed(el(), shown)
-                .trace_name("lead")
-                .child(dot(p, &live.meter))
-                .child(timer(p, surface, live));
-            if surface.metered {
-                let x = LEAD_TEXT_X + clock_width(&surface.clock) + scope::GAP;
-                lead.child(scope::slot(x))
-            } else {
-                lead
-            }
-        }
+        Id::Lead => placed(el(), shown)
+            .trace_name("lead")
+            .child(dot(p, &live.meter)),
         Id::Processing => placed(el(), shown)
             .trace_name("processing")
             .child(spinner(p, &live.meter))
@@ -771,14 +765,41 @@ pub(super) fn thumbnail(p: Paint, pixels: &rune::Pixels) -> El {
         )
 }
 
-/// The timer in tabular digits, bound to its `LiveText` in a box as wide
-/// as the clock.
-pub(super) fn timer(p: Paint, surface: &Surface, live: &Animated) -> El {
-    row().center_y().absolute(LEAD_TEXT_X, 0.0).h(CHIP_H).child(
-        label(&surface.clock, p.clock(), p.text())
-            .live_text(&live.clock)
-            .w(clock_width(&surface.clock)),
-    )
+/// Foreground button styling for the recording toolbar over the dithered
+/// wave backdrop (with test-only look overrides in `looks.rs`).
+fn recording_button(p: Paint, child: El) -> El {
+    #[cfg(all(test, target_os = "macos"))]
+    {
+        super::looks::recording_button(p, child)
+    }
+    #[cfg(not(all(test, target_os = "macos")))]
+    {
+        icon_button(p, child)
+    }
+}
+
+fn recording_ink(p: Paint) -> Color {
+    #[cfg(all(test, target_os = "macos"))]
+    if let Some(ink) = super::looks::recording_ink(p, false) {
+        return ink;
+    }
+    p.text()
+}
+
+fn recording_strong(p: Paint) -> Color {
+    #[cfg(all(test, target_os = "macos"))]
+    if let Some(ink) = super::looks::recording_ink(p, true) {
+        return ink;
+    }
+    p.text()
+}
+
+fn recording_close_glyph(p: Paint) -> El {
+    #[cfg(all(test, target_os = "macos"))]
+    if let Some(ink) = super::looks::recording_ink(p, false) {
+        return rune::icon(p.k.glyph.close, 16.0).color(ink);
+    }
+    rune::icon(p.k.glyph.close, 16.0).color(p.text())
 }
 
 /// "Processing…", each glyph at its place in the shaped label and lit by

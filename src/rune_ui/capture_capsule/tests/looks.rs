@@ -1,22 +1,19 @@
-// ── Appearance options and the bottom edge, as previews ─────────────────
+// ── Appearance options (wave behind controls, no timer) and bottom edge ──
 
-/// A recording still in `look`, its field (or the twin's plate) having
-/// heard `levels`; `rest` folds the quiet island's controls away.
-fn look_still(
-    look: super::looks::Look,
-    levels: &[f32],
-    dark: bool,
-    rest: bool,
-) -> Runtime<CapsuleState> {
+/// A recording still in `look`, its background wave having heard `levels`.
+fn look_still(look: super::looks::Look, levels: &[f32], dark: bool) -> Runtime<CapsuleState> {
     let (_, pres) = stills()
         .into_iter()
         .find(|(name, _)| *name == "recording")
         .unwrap();
     super::looks::set(look);
-    let mut state = CapsuleState::still(pres, "0:07", None).hearing(levels.to_vec());
-    if look != super::looks::Look::Ship {
-        super::looks::relead(&mut state, look, rest);
-    }
+    let mut state = CapsuleState::still(pres, "0:07", None);
+    state.surface.metered = true;
+    super::looks::compact_for(&mut state, look);
+    state.scope = Some(super::scope::heard(
+        levels.iter().copied(),
+        state.surface.shell[2],
+    ));
     let mut rt =
         crate::rune_ui::offscreen::runtime(state, view, (PANEL_W, PANEL_H), env(dark), text());
     rt.settle_all();
@@ -24,14 +21,16 @@ fn look_still(
     rt
 }
 
-/// `HEX_ANNOTATE_OPTIONS=<folder>` draws the recording capsule's
-/// appearance options at 2×, quiet and speaking, dark and light: today's
-/// meter is the `before` renders, option 1 is the shipping lead, and the
-/// others are [`super::looks`]'s previews.
+/// `HEX_ANNOTATE_OPTIONS=<folder>` draws the recording capsule's v2
+/// wave-behind-controls appearance options at 2×, quiet and speaking, dark
+/// and light:
+/// - Option A (`option-a-subtle-wave`): wired live
+/// - Option B (`option-b-hud-plate`): dictation-HUD dark obsidian plate
+/// - Option C (`option-c-scrim-controls`): frosted scrim buttons over vivid wave
 #[test]
 #[ignore = "writes previews only when asked"]
 fn annotate_look_options() {
-    use super::looks::{Look, TwinFrames};
+    use super::looks::{Look, LookFrames};
     let Some(folder) = std::env::var_os("HEX_ANNOTATE_OPTIONS") else {
         return;
     };
@@ -44,34 +43,30 @@ fn annotate_look_options() {
     let height = TOP + 40.0 + 36.0;
     for (level, levels) in [
         ("quiet", vec![0.0; 90]),
-        ("speaking", super::scope::phrase(90, 0.12)),
+        ("speaking", super::scope::phrase(90, 0.14)),
     ] {
         for dark in [true, false] {
             let theme = if dark { "dark" } else { "light" };
-            let options: [(&str, Look, bool); 4] = [
-                ("option-1-scope-lead", Look::Ship, false),
-                ("option-2-hud-twin", Look::Twin, false),
-                ("option-3-quiet-island-rest", Look::Island, true),
-                ("option-3-quiet-island-hover", Look::Island, false),
+            let options: [(&str, Look); 3] = [
+                ("option-a-subtle-wave", Look::SubtleWave),
+                ("option-b-hud-plate", Look::HudPlate),
+                ("option-c-scrim-controls", Look::ScrimControls),
             ];
-            for (name, look, rest) in options {
-                let mut rt = look_still(look, &levels, dark, rest);
-                let (w, h, pixels) = if look == Look::Twin {
-                    composed(&gpu, &mut rt, &mut TwinFrames::new(&levels), height)
-                } else {
-                    composed(&gpu, &mut rt, &mut super::TraceFrames::default(), height)
-                };
+            for (name, look) in options {
+                let mut rt = look_still(look, &levels, dark);
+                let mut frames = LookFrames::for_look(look);
+                let (w, h, pixels) = composed(&gpu, &mut rt, &mut frames, height);
                 let path = folder.join(format!("{name}-{level}-{theme}.png"));
                 rune::render::write_png(&path, w, h, &pixels).unwrap();
             }
         }
     }
-    super::looks::set(Look::Ship);
+    super::looks::set(Look::SubtleWave);
 }
 
 /// `HEX_CAPSULE_BOTTOM=<folder>` draws the capsule over the Dock, the whole
-/// panel, light and dark: recording (its field speaking), the routing list
-/// open above the pill, and the Always… popover.
+/// panel, light and dark: recording (its background wave speaking), the
+/// routing list open above the pill, and the Always… popover.
 #[test]
 #[ignore = "writes previews only when asked"]
 fn renders_the_bottom_edge() {
@@ -96,7 +91,7 @@ fn renders_the_bottom_edge() {
             let theme = if dark { "dark" } else { "light" };
             let mut state = CapsuleState::still(pres.clone(), "0:07", thumb());
             if name == "recording" {
-                state = state.hearing(super::scope::phrase(90, 0.12));
+                state = state.hearing(super::scope::phrase(90, 0.14));
             }
             state.surface.bottom = true;
             let mut rt = crate::rune_ui::offscreen::runtime(
