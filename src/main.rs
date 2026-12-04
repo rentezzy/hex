@@ -190,6 +190,9 @@ fn main() -> Result<()> {
     // settings (call-window asks the running Hex and writes one file).
     match &cli.command {
         Some(Command::Dev {
+            command: DevCommand::PostProcess { text },
+        }) => return dictation::post_process::run_cli(text),
+        Some(Command::Dev {
             command: DevCommand::VoiceFilter { command },
         }) => return command.run(),
         Some(Command::Dev {
@@ -274,6 +277,7 @@ fn main() -> Result<()> {
                         return Ok(());
                     }
                     DevCommand::CleanupEval(_)
+                    | DevCommand::PostProcess { .. }
                     | DevCommand::VoiceFilter { .. }
                     | DevCommand::CallWindow(_) => {
                         unreachable!("handled before startup")
@@ -290,6 +294,7 @@ fn main() -> Result<()> {
             {
                 match command {
                     DevCommand::CleanupEval(_)
+                    | DevCommand::PostProcess { .. }
                     | DevCommand::VoiceFilter { .. }
                     | DevCommand::CallWindow(_) => {
                         unreachable!("handled before startup")

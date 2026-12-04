@@ -48,9 +48,7 @@ pub use chinese::{ChineseScript, chinese_script, cjk_spacing};
 pub use dictation_defaults::{
     clean_up_uses_english, clean_up_what_i_say, learn_from_corrections, screen_vocabulary,
 };
-pub use dictation_processing::{
-    DictationMode, DictationPostProcessing, DictationProcessingSettings,
-};
+pub use dictation_processing::*;
 pub use extra_shortcuts::*;
 pub use hotkeys::*;
 pub use labs::*;

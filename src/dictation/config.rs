@@ -83,6 +83,7 @@ mod tests {
     #[test]
     fn configured_mode_profiles_match_application_context() {
         let settings = DictationProcessingSettings {
+            post_process: Default::default(),
             modes: vec![crate::app_settings::DictationMode {
                 applications: vec!["Slack".into()],
                 transformations: vec!["lowercase".into()],
@@ -145,6 +146,7 @@ mod tests {
             sounds_like: Vec::new(),
         };
         let settings = DictationProcessingSettings {
+            post_process: Default::default(),
             modes: vec![DictationMode {
                 applications: vec!["Zed".into()],
                 vocabulary: vec![term("useEffect")],
@@ -173,6 +175,7 @@ mod tests {
             language: language.into(),
         };
         let settings = DictationProcessingSettings {
+            post_process: Default::default(),
             default_mode: DictationMode {
                 speech: Some(choice("en")),
                 ..DictationMode::default()

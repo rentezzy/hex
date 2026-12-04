@@ -60,6 +60,7 @@ pub(crate) mod paste_picker;
 mod picker;
 mod platform;
 mod platform_settings;
+mod post_process;
 mod practice;
 mod scenes;
 #[cfg(hex_capture)]
@@ -575,6 +576,8 @@ pub(crate) struct Ui {
     found: found::FoundState,
     explainer: explainer::Explainer,
     sound_sets: sound_sets::SoundSets,
+    /// Labs › Post-process with your own model's sheet drafts.
+    post_process: post_process::PostProcessFields,
     /// Meetings › Settings' Calls sheet and the calls Hex has seen.
     calls: calls::Calls,
     /// Meetings › Computer audio's app and output lists (Labs).
@@ -675,6 +678,8 @@ impl Ui {
         let mut annotate_clipboard = scrawl::clipboard::TemplateDraft::default();
         #[cfg(hex_capture)]
         annotate_clipboard.sync(&settings.capture.clipboard_template);
+        let post_process =
+            post_process::PostProcessFields::of(&settings.dictation_processing.post_process);
         Self {
             settings,
             #[cfg(test)]
@@ -725,6 +730,7 @@ impl Ui {
             found: found::FoundState::default(),
             explainer: explainer::Explainer::default(),
             sound_sets: sound_sets::SoundSets::default(),
+            post_process,
             calls: calls::Calls::default(),
             meeting_audio: meetings::audio_source::Listing::default(),
             #[cfg(hex_capture)]
@@ -850,6 +856,8 @@ impl Ui {
     /// Meetings turned off forgets its view: turning it back on lists the
     /// recordings.
     fn settings_changed(&mut self) {
+        self.post_process
+            .follow(&self.settings.dictation_processing.post_process);
         if !meetings::available(self) {
             self.meetings.view = meetings::View::Recordings;
         }
@@ -869,6 +877,7 @@ impl Ui {
             candidate.vocabulary = self.vocabulary.project();
         }
         self.lab_store.project(&mut candidate);
+        self.post_process.project(&mut candidate);
         if let Some(terms) = self.meetings.radar_terms.project() {
             candidate.labs.meeting_radar_terms = terms;
         }

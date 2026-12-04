@@ -444,7 +444,7 @@ impl Pump {
         }
         let before = load()?;
         let change = settings::apply(&before, key, value, &crate::rune_ui::shortcut_rules())?;
-        self.commit(&before, change, || format!("{key} is already {value}"))
+        self.commit(&before, change, || settings::unchanged_message(key, value))
     }
 
     fn apply_settings(

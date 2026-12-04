@@ -36,6 +36,7 @@ mod opening_head;
 pub(crate) mod paste_last;
 #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
 pub(crate) mod paste_target;
+pub(crate) mod post_process;
 #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(dead_code))]
 pub(crate) mod processor;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

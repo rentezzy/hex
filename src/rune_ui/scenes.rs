@@ -258,6 +258,16 @@ pub(super) const SCENES: &[Scene] = &[
         *ui = portal_fixture();
         ui.pane = Pane::Output;
     }),
+    // Output › Post-processing with Custom chosen, its Advanced fold
+    // closed, then open.
+    ("output-post-process", |ui| {
+        *ui = portal_fixture();
+        post_process::fixture(ui, false);
+    }),
+    ("output-post-process-advanced", |ui| {
+        *ui = portal_fixture();
+        post_process::fixture(ui, true);
+    }),
     // Labs › Dictation style on: its row sits above Every dictation.
     ("output-style", |ui| {
         *ui = portal_fixture();

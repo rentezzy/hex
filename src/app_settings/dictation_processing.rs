@@ -6,11 +6,17 @@ use serde::{Deserialize, Serialize};
 use super::{KeyboardModelChoice, TextReplacement};
 use crate::dictation::vocabulary::{VocabularyEntry, serialize_saved};
 
+mod post_process;
+pub use post_process::*;
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct DictationProcessingSettings {
     pub default_mode: DictationMode,
     pub modes: Vec<DictationMode>,
+    /// Output › Post-processing: Hex's built-in cleanup, or your own
+    /// OpenAI-compatible endpoint and its knobs.
+    pub post_process: PostProcessSettings,
 }
 
 impl Default for DictationProcessingSettings {
@@ -21,6 +27,7 @@ impl Default for DictationProcessingSettings {
                 ..Default::default()
             },
             modes: Vec::new(),
+            post_process: PostProcessSettings::default(),
         }
     }
 }

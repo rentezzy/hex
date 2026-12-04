@@ -42,6 +42,7 @@ mod model_switch;
 pub(crate) mod numbers;
 mod onboarding;
 mod portuguese;
+mod post_process;
 mod routing;
 mod russian;
 mod screenshots;
@@ -441,6 +442,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(style::TRANSLATIONS)
         .chain(signature::TRANSLATIONS)
         .chain(clipboard_phrase::TRANSLATIONS)
+        .chain(post_process::TRANSLATIONS)
         .chain(agents::TRANSLATIONS)
         .chain(failures::TRANSLATIONS)
         .chain(onboarding::TRANSLATIONS)
@@ -749,6 +751,7 @@ mod tests {
         include_str!("../rune_ui/activity.rs"),
         include_str!("../rune_ui/drop_transcribe.rs"),
         include_str!("../rune_ui/explainer.rs"),
+        include_str!("../rune_ui/post_process.rs"),
         include_str!("../rune_ui/fun.rs"),
         include_str!("../rune_ui/general.rs"),
         include_str!("../rune_ui/general/chinese.rs"),
@@ -1052,6 +1055,24 @@ mod tests {
         for english in DictationStyle::ALL
             .into_iter()
             .flat_map(|style| [style.name(), style.hint()])
+        {
+            assert_every_language(&table, english);
+        }
+    }
+
+    /// Output › Post-processing translates each backend and thinking
+    /// choice's name, which is not a literal at the call.
+    #[test]
+    fn every_post_processing_choice_string_has_every_language() {
+        use crate::app_settings::{PostProcessBackend, Thinking};
+        let table: std::collections::HashMap<_, _> = all_translations().copied().collect();
+        let backends = PostProcessBackend::ALL
+            .into_iter()
+            .map(PostProcessBackend::name);
+        for english in Thinking::ALL
+            .into_iter()
+            .map(Thinking::name)
+            .chain(backends)
         {
             assert_every_language(&table, english);
         }
