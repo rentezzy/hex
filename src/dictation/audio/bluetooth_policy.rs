@@ -35,6 +35,8 @@ pub(super) struct BluetoothPolicy {
     #[cfg(test)]
     keep_warm: Option<bool>,
     #[cfg(test)]
+    stereo_hfp: Option<bool>,
+    #[cfg(test)]
     probe: Option<Arc<dyn Fn() -> Option<bool> + Send + Sync>>,
 }
 
@@ -50,6 +52,24 @@ impl BluetoothPolicy {
             return keep_warm;
         }
         crate::labs::keep_bluetooth_mic_warm()
+    }
+
+    /// Whether closing the microphone must also end Stereo HFP at once:
+    /// Labs › High-quality AirPods audio holds the headset in 48 kHz stereo
+    /// only while dictating, unless Keep Bluetooth microphone warm is on, so
+    /// no burst window keeps it out of A2DP music audio.
+    pub(super) fn ends_stereo_hfp_with_dictation(&self) -> bool {
+        if self.keeps_warm() {
+            return false;
+        }
+        #[cfg(test)]
+        if let Some(engaged) = self.stereo_hfp {
+            return engaged;
+        }
+        #[cfg(target_os = "macos")]
+        return crate::audio::stereo_hfp::engaged();
+        #[cfg(not(target_os = "macos"))]
+        false
     }
 
     pub(super) fn other_output_running(&mut self, now: Instant) -> bool {
@@ -91,6 +111,11 @@ impl BluetoothPolicy {
     #[cfg(test)]
     pub(super) fn set_keep_warm_for_test(&mut self, keep_warm: Option<bool>) {
         self.keep_warm = keep_warm;
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_stereo_hfp_for_test(&mut self, engaged: Option<bool>) {
+        self.stereo_hfp = engaged;
     }
 
     #[cfg(test)]
@@ -189,7 +214,7 @@ impl super::Owner {
     }
 
     fn bluetooth_idle_window(&self) -> Duration {
-        if self.away {
+        if self.away || self.bluetooth_policy.ends_stereo_hfp_with_dictation() {
             return Duration::ZERO;
         }
         if !self.release_while_idle {

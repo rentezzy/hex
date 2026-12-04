@@ -726,3 +726,94 @@ fn release_while_idle_with_keep_bluetooth_mic_warm_closes_before_resuming_paused
         vec!["pause_held", "resume_after_bt_closed"]
     );
 }
+
+#[test]
+fn airpods_high_quality_without_warm_mic_closes_the_headset_as_dictation_ends() {
+    let (mut owner, audio) = owner_with_transport(
+        Transport::Bluetooth,
+        true,
+        RecordingEnvironmentController::for_test(),
+    );
+    owner
+        .bluetooth_policy
+        .set_output_probe_for_test(|| Some(false));
+    owner.bluetooth_policy.set_keep_warm_for_test(Some(false));
+    owner.bluetooth_policy.set_stereo_hfp_for_test(Some(true));
+
+    let release = record_utterance(&mut owner, capture_time());
+    let finish = control(&mut owner, |reply| Command::Finish {
+        at: release,
+        tail: POST_RELEASE_TAIL,
+        reply,
+    });
+    assert!(matches!(finish, Finish::Transcribe(_)));
+    owner.reconcile_input_at(Instant::now());
+    assert!(
+        !owner.input.is_open(),
+        "no 20 s burst window holds the headset out of A2DP"
+    );
+    assert!(!audio.is_open());
+    assert!(audio.is_bluetooth());
+
+    assert!(control(&mut owner, |reply| Command::Start {
+        at: capture_time() + Duration::from_secs(5),
+        kind: CaptureKind::Hotkey,
+        reply,
+    }));
+    assert!(
+        owner.input.is_opening(),
+        "the next press opens the headset again"
+    );
+}
+
+#[test]
+fn airpods_high_quality_with_warm_mic_keeps_the_headset_open_after_dictation() {
+    let (mut owner, audio) = owner_with_transport(
+        Transport::Bluetooth,
+        true,
+        RecordingEnvironmentController::for_test(),
+    );
+    owner
+        .bluetooth_policy
+        .set_output_probe_for_test(|| Some(true));
+    owner.bluetooth_policy.set_keep_warm_for_test(Some(true));
+    owner.bluetooth_policy.set_stereo_hfp_for_test(Some(true));
+
+    let release = record_utterance(&mut owner, capture_time());
+    let _ = control(&mut owner, |reply| Command::Finish {
+        at: release,
+        tail: POST_RELEASE_TAIL,
+        reply,
+    });
+    let now = Instant::now();
+    owner.reconcile_input_at(now);
+    owner.reconcile_input_at(now + Duration::from_secs(3600));
+    assert!(
+        owner.input.is_open(),
+        "the warm headset stays in Stereo HFP"
+    );
+    assert!(audio.is_open());
+}
+
+#[test]
+fn a_headset_hex_has_not_switched_keeps_the_twenty_second_burst() {
+    let (mut owner, _audio) = owner_with_transport(
+        Transport::Bluetooth,
+        true,
+        RecordingEnvironmentController::for_test(),
+    );
+    owner
+        .bluetooth_policy
+        .set_output_probe_for_test(|| Some(false));
+    owner.bluetooth_policy.set_keep_warm_for_test(Some(false));
+    owner.bluetooth_policy.set_stereo_hfp_for_test(Some(false));
+
+    let release = record_utterance(&mut owner, capture_time());
+    let _ = control(&mut owner, |reply| Command::Finish {
+        at: release,
+        tail: POST_RELEASE_TAIL,
+        reply,
+    });
+    owner.reconcile_input_at(Instant::now());
+    assert!(owner.input.is_open());
+}
