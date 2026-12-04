@@ -16,12 +16,20 @@ pub(super) fn tone(cue: Cue) -> crate::feedback::Tone {
 
 pub(super) fn view(s: &CapsuleState, cx: &mut Cx<CapsuleState>) -> El {
     s.reduced.set(cx.is_reduced_motion());
-    let p = glass::paint(cx.system_dark(), cx.env().scale);
+    let system = glass::paint(cx.system_dark(), cx.env().scale);
+    // Recording and processing, the capsule is the dictation HUD's dark
+    // plate on any desktop, its corner bloom behind bright controls.
+    let plate = matches!(s.surface.pres, Pres::Recording { .. } | Pres::Processing);
+    let p = if plate {
+        glass::paint(true, cx.env().scale)
+    } else {
+        system
+    };
     let capsule = capsule(p, s, cx);
     if s.backdrop {
         return el()
             .size(PANEL_W, PANEL_H)
-            .fill(p.k.c.layer_03)
+            .fill(system.k.c.layer_03)
             .child(capsule);
     }
     capsule
@@ -163,10 +171,6 @@ pub(super) fn rim(k: &rune_kit::Kit, w: f32, h: f32, radius: f32) -> El {
 }
 
 pub(super) fn shell(p: Paint, surface: &Surface, meter: &Meter) -> El {
-    #[cfg(all(test, target_os = "macos"))]
-    if let Some(body) = super::looks::shell(p, surface, meter) {
-        return body;
-    }
     let k = p.k;
     let [x, y, w, h] = edge::pill(surface.shell, surface.bottom);
     let mut body = el()
@@ -253,8 +257,8 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown, caret_on: bool) ->
         // drawing. Later tools join it, before the divider.
         Id::Pen => {
             let lit = shown.active;
-            let ink = if lit { c.bg_base } else { recording_ink(p) };
-            let button = recording_button(p, mark(id, 16.0, ink));
+            let ink = if lit { c.bg_base } else { p.text() };
+            let button = icon_button(p, mark(id, 16.0, ink));
             let button = if lit { button.fill(p.accent()) } else { button };
             base.child(
                 button
@@ -269,7 +273,7 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown, caret_on: bool) ->
         // Beside the pen: Area, Window, Screen and iPhone on demand, so
         // recording starts at once and another target is one click away.
         Id::Source => base.child(
-            recording_button(p, mark(id, 16.0, recording_ink(p)))
+            icon_button(p, mark(id, 16.0, p.text()))
                 .role("button")
                 .label(tr("Source"))
                 .help(tr("Source"))
@@ -281,9 +285,9 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown, caret_on: bool) ->
             let side = 10.0;
             let square = Shape::new()
                 .view_box(side, side)
-                .fill_path(&rounded(0.0, 0.0, side, side, 2.0), recording_strong(p));
+                .fill_path(&rounded(0.0, 0.0, side, side, 2.0), p.text());
             base.child(
-                recording_button(p, canvas(square).size(side, side))
+                icon_button(p, canvas(square).size(side, side))
                     .role("button")
                     .label(tr("Stop"))
                     .help(tr("Stop"))
@@ -293,7 +297,7 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown, caret_on: bool) ->
         }
         // Cancel: ✕, which asks before discarding.
         Id::Cancel => base.child(
-            recording_button(p, recording_close_glyph(p))
+            icon_button(p, rune::icon(p.k.glyph.close, 16.0).color(p.text()))
                 .role("button")
                 .label(tr("Discard"))
                 .help(tr("Discard"))
@@ -769,43 +773,6 @@ pub(super) fn thumbnail(p: Paint, pixels: &rune::Pixels) -> El {
                 .radius(THUMB_RADIUS)
                 .border(p.hair, p.k.alpha(p.k.c.text_base, 0.14)),
         )
-}
-
-/// Foreground button styling for the recording toolbar over the dithered
-/// wave backdrop (with test-only look overrides in `looks.rs`).
-fn recording_button(p: Paint, child: El) -> El {
-    #[cfg(all(test, target_os = "macos"))]
-    {
-        super::looks::recording_button(p, child)
-    }
-    #[cfg(not(all(test, target_os = "macos")))]
-    {
-        icon_button(p, child)
-    }
-}
-
-fn recording_ink(p: Paint) -> Color {
-    #[cfg(all(test, target_os = "macos"))]
-    if let Some(ink) = super::looks::recording_ink(p, false) {
-        return ink;
-    }
-    p.text()
-}
-
-fn recording_strong(p: Paint) -> Color {
-    #[cfg(all(test, target_os = "macos"))]
-    if let Some(ink) = super::looks::recording_ink(p, true) {
-        return ink;
-    }
-    p.text()
-}
-
-fn recording_close_glyph(p: Paint) -> El {
-    #[cfg(all(test, target_os = "macos"))]
-    if let Some(ink) = super::looks::recording_ink(p, false) {
-        return rune::icon(p.k.glyph.close, 16.0).color(ink);
-    }
-    rune::icon(p.k.glyph.close, 16.0).color(p.text())
 }
 
 /// "Processing…", each glyph at its place in the shaped label and lit by

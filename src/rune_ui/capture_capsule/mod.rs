@@ -18,21 +18,18 @@
 
 mod always_view;
 mod badge;
+mod bloom;
 mod dock;
 mod edge;
 pub(crate) mod feed;
 pub(crate) mod flow;
 pub(crate) mod ink;
 mod list_view;
-#[cfg(all(test, target_os = "macos"))]
-mod looks;
 pub(crate) mod picker;
 #[cfg(target_os = "macos")]
 pub(crate) mod recording_dim;
 mod scope;
 pub(crate) mod surface;
-#[cfg(all(test, target_os = "macos"))]
-mod sweep;
 #[cfg(target_os = "macos")]
 pub(crate) mod toolbar;
 pub(crate) mod tuning;

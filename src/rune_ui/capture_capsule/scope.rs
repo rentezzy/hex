@@ -1,7 +1,8 @@
-//! The recording's listening field: the dictation HUD's dithered Dot scope
-//! drawn as the pill's background behind its controls via Rune's effect-mark
-//! pass (`f.ui.draw_with`). The field tracks the pill's live animated width
-//! and fades with `shell_fade` on entry and exit.
+//! The recording's listening field: the dictation HUD's dithered dots,
+//! shaped as the corner bloom ([`super::bloom`]), drawn as the dark pill's
+//! background behind its controls via Rune's effect-mark pass
+//! (`f.ui.draw_with`). The field tracks the pill's live animated width and
+//! fades with `shell_fade` on entry and exit.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -21,33 +22,11 @@ const KEY: &str = "annotate-scope";
 /// Horizontal inset from the pill's curved ends so dots stay comfortably
 /// inside the semicircle caps.
 const END_INSET: f32 = 10.0;
-/// Subtle backdrop opacity so icon controls remain crisp at peak volume.
-const OPACITY_DARK: f32 = 0.44;
-const OPACITY_LIGHT: f32 = 0.36;
-/// On light surfaces the HUD's warm dots vanish against white, so the wave
-/// takes the recording's coral tint; on dark surfaces it keeps the HUD's
-/// warm voice colours.
-const LIGHT_TINT: f32 = 1.0;
-
-/// Options controlling how the background wave paints inside the pill.
-#[derive(Clone, Copy)]
-pub(super) struct Style {
-    pub(super) opacity_dark: f32,
-    pub(super) opacity_light: f32,
-    pub(super) tint_dark: f32,
-    pub(super) tint_light: f32,
-}
-
-impl Default for Style {
-    fn default() -> Self {
-        Self {
-            opacity_dark: OPACITY_DARK,
-            opacity_light: OPACITY_LIGHT,
-            tint_dark: 0.0,
-            tint_light: LIGHT_TINT,
-        }
-    }
-}
+/// How strongly the field shows on the dark plate, so the icons stay crisp
+/// at full voice.
+const OPACITY: f32 = 0.70;
+/// How far the HUD's warm dots lean toward the recording's coral.
+const TINT: f32 = 0.45;
 
 /// The full-pill effect-mark slot placed inside `clip` before `inner`, so
 /// the wave paints over the pill's shell and behind every control, fading
@@ -101,8 +80,16 @@ pub(super) fn feed(
     let wave = s.scope.get_or_insert_with(|| field(now, span));
     wave.set_reduced(s.surface.reduced);
     let changed = wave.sample(now, [level.unwrap_or(0.0), 0.0]);
-    tx.wake_after(Duration::from_millis(if wave.moving() { 16 } else { 50 }));
-    changed
+    // The bloom's rings keep travelling in silence, more slowly drawn; Reduce
+    // Motion holds them still.
+    let still = s.surface.reduced;
+    let frame_ms = match (wave.moving(), still) {
+        (true, _) => 16,
+        (false, false) => 33,
+        (false, true) => 50,
+    };
+    tx.wake_after(Duration::from_millis(frame_ms));
+    changed || !still
 }
 
 /// Cached GPU pipelines for painting the pill's background wave in Rune's
@@ -111,12 +98,15 @@ pub(super) fn feed(
 pub(super) struct Backdrop {
     device: Option<DeviceKey>,
     painters: HashMap<(wgpu::TextureFormat, bool), Painter>,
+    /// When the bloom began to show, its rings' clock.
+    since: Option<Instant>,
 }
 
 impl Backdrop {
     fn reset(&mut self) {
         self.device = None;
         self.painters.clear();
+        self.since = None;
     }
 
     fn painter_for(
@@ -136,19 +126,9 @@ impl Backdrop {
     }
 }
 
-/// Renders the capsule frame, interleaving the dithered dot-scope wave at
+/// Renders the capsule frame, interleaving the corner bloom ([`bloom`]) at
 /// [`MARK`] between the pill shell and its foreground controls.
 pub(super) fn render_frame(backdrop: &mut Backdrop, f: &mut Frame<'_, CapsuleState>) {
-    render_frame_with(backdrop, f, Style::default());
-}
-
-/// As [`render_frame`], with custom backdrop wave styling (used by visual
-/// option previews).
-pub(super) fn render_frame_with(
-    backdrop: &mut Backdrop,
-    f: &mut Frame<'_, CapsuleState>,
-    style: Style,
-) {
     let active =
         matches!(f.rt.state.surface.pres, Pres::Recording { .. }) && f.rt.state.surface.metered;
     if !active && f.rt.state.scope.is_none() {
@@ -157,7 +137,6 @@ pub(super) fn render_frame_with(
         return;
     }
 
-    let dark = f.rt.env.system_dark;
     let fallback_scale = f.rt.env.scale;
     let dev = f.device_key();
     let reduced = f.rt.reduced_motion || f.rt.state.surface.reduced;
@@ -180,6 +159,15 @@ pub(super) fn render_frame_with(
         f.draw_ui();
         return;
     }
+    let t = if reduced {
+        0.0
+    } else {
+        backdrop
+            .since
+            .get_or_insert_with(Instant::now)
+            .elapsed()
+            .as_secs_f32()
+    };
     let mut drew = false;
     let clear = f.rt.clear_color();
     f.ui.prepare(
@@ -208,28 +196,15 @@ pub(super) fn render_frame_with(
         if w < 1.0 || h < 1.0 || tw < 1.0 || th < 1.0 || right <= left || bottom <= top {
             return;
         }
-        let opacity = if dark {
-            style.opacity_dark
-        } else {
-            style.opacity_light
-        };
-        if opacity < 0.001 {
-            return;
-        }
         let scale = if site.scale > 0.0 {
             site.scale
         } else {
             fallback_scale
         };
         drew = true;
-        #[cfg(all(test, target_os = "macos"))]
-        super::sweep::reshape(frame, w / scale, h / scale);
-        frame.pose.fail = if dark {
-            style.tint_dark
-        } else {
-            style.tint_light
-        };
-        frame.pose.opacity = opacity;
+        super::bloom::fill(frame, w / scale, h / scale, t);
+        frame.pose.fail = TINT;
+        frame.pose.opacity = OPACITY;
         // Full-target viewport with clamped scissor and Layout::center avoids
         // wgpu viewport bounds failures when an isolated layer clips the slot.
         let vx = x - ox;

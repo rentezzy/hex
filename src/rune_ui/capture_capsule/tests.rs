@@ -1443,4 +1443,4 @@ fn the_search_field_draws_a_caret_advances_with_edits_and_shows_ibeam_cursor() {
 include!("tests/motion.rs");
 
 #[cfg(target_os = "macos")]
-include!("tests/looks.rs");
+include!("tests/bottom.rs");

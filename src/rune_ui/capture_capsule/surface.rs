@@ -581,7 +581,7 @@ pub(crate) fn layout(pres: &Pres, clock: &str) -> ([f32; 4], Vec<Item>) {
 pub(crate) fn layout_at(
     pres: &Pres,
     _clock: &str,
-    _metered: bool,
+    metered: bool,
     badge: bool,
 ) -> ([f32; 4], Vec<Item>) {
     let mut raw: Vec<(Id, String, f32, bool)> = Vec::with_capacity(8);
@@ -616,9 +616,12 @@ pub(crate) fn layout_at(
             discarding,
             pen,
         } => {
-            // Compact breathing red dot only (no timer); when metered, the
-            // dithered wave spans the pill background behind the controls.
-            raw.push((Id::Lead, String::new(), CHIP_H, false));
+            // The corner bloom behind the controls says it records; with no
+            // microphone to light it, the breathing red dot does. The chips'
+            // row hangs the lead off its left, so it comes back with them.
+            if !metered || *chips {
+                raw.push((Id::Lead, String::new(), CHIP_H, false));
+            }
             // The chips' row lines up with the picker's, so the pen waits
             // for them to fold.
             if *discarding {
@@ -1105,13 +1108,16 @@ mod tests {
         })
     }
 
-    /// A metered recording draws its dithered wave behind the controls
-    /// instead of widening the pill.
+    /// A metered recording's corner bloom says it records, so its pill is
+    /// the four controls alone; without a microphone the red dot leads.
     #[test]
-    fn a_metered_recording_keeps_its_compact_width() {
-        let (plain, _) = layout_at(&recording(false), "0:07", false, false);
-        let (metered, _) = layout_at(&recording(false), "0:07", true, false);
-        assert_eq!(metered, plain);
+    fn a_metered_recording_drops_its_red_dot() {
+        let (plain, plain_items) = layout_at(&recording(false), "0:07", false, false);
+        let (metered, items) = layout_at(&recording(false), "0:07", true, false);
+        assert!(plain_items.iter().any(|item| item.id == Id::Lead));
+        assert!(!items.iter().any(|item| item.id == Id::Lead));
+        assert_eq!(items.len(), 4);
+        assert!(metered[2] < plain[2]);
         let (processing, _) = layout_at(&Pres::Processing, "0:07", false, false);
         assert_eq!(
             layout_at(&Pres::Processing, "0:07", true, false).0,
