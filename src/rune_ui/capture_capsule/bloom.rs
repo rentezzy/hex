@@ -9,11 +9,6 @@ use std::f32::consts::{SQRT_2, TAU};
 use crate::dictation::indicator::DotFrame;
 use crate::rune_hud::dot_scope::MAX_DOTS;
 
-/// How far the field keeps from the pill's walls, pt, across and down.
-const INSET_X: f32 = 4.0;
-const INSET_Y: f32 = 3.0;
-/// Where the dots stop inside the pill's rounded silhouette, pt.
-const MASK_INSET: f32 = 4.0;
 /// Rings per corner-to-corner run, and how fast they travel out, per s.
 const RINGS: f32 = 3.0;
 const RING_SPEED: f32 = 1.1;
@@ -65,14 +60,15 @@ pub(super) fn shade(u: f32, v: f32, aspect: f32, t: f32, level: f32) -> (f32, f3
 }
 
 /// Rewrites `frame` to cover a pill `w` × `h` points with the bloom at `t`
-/// seconds, lit by the frame's own voice level.
+/// seconds, lit by the frame's own voice level. Like the dictation HUD's,
+/// the field runs to the pill's walls: the HUD's shader fades the dots at
+/// its rounded edge and the pill's clip cuts its corners.
 pub(super) fn fill(frame: &mut DotFrame, w: f32, h: f32, t: f32) {
     let spacing = frame.tuning.spacing.max(1.0);
     // A pill caught mid-entry can be almost nothing; the field keeps a
     // couple of dots' room so its shape never divides by zero.
-    let floor = 4.0 * spacing + 2.0 * MASK_INSET;
-    let (w, h) = (w.max(floor), h.max(floor));
-    let (field_w, field_h) = (w - 2.0 * INSET_X, h - 2.0 * INSET_Y);
+    let floor = 4.0 * spacing;
+    let (field_w, field_h) = (w.max(floor), h.max(floor));
     // A wide pill (the source chips, a long Keep / Discard) spreads its dots
     // rather than cropping the field, so the bloom still starts in its
     // corner.
@@ -93,8 +89,7 @@ pub(super) fn fill(frame: &mut DotFrame, w: f32, h: f32, t: f32) {
     // The bloom draws its own resting shape: no flat centreline.
     frame.pose.grid = -1.0;
     let level = frame.pose.level;
-    let (half_w, half_h) = (w * 0.5 - MASK_INSET, h * 0.5 - MASK_INSET);
-    let radius = half_h.min(half_w);
+    let (half_w, half_h) = (field_w * 0.5, field_h * 0.5);
     let aspect = half_w / half_h;
     frame.dots.clear();
     frame.dots.reserve(columns * rows);
@@ -102,15 +97,12 @@ pub(super) fn fill(frame: &mut DotFrame, w: f32, h: f32, t: f32) {
         for i in 0..columns {
             let x = (i as f32 - (columns - 1) as f32 * 0.5) * pitch;
             let y = (j as f32 - (rows - 1) as f32 * 0.5) * pitch;
-            let qx = (x.abs() - (half_w - radius)).max(0.0);
-            let outside = (qx * qx + y * y).sqrt() - radius;
-            let mask = (1.0 - (outside + 2.0) / 3.0).clamp(0.0, 1.0);
-            let u = (x + half_w) / (2.0 * half_w);
-            let v = (y + half_h) / (2.0 * half_h);
+            let u = ((x + half_w) / (2.0 * half_w)).clamp(0.0, 1.0);
+            let v = ((y + half_h) / (2.0 * half_h)).clamp(0.0, 1.0);
             let (light, fresh) = shade(u, v, aspect, t, level);
             let grain = 0.72 + 0.28 * bayer(i, j);
-            let light = (light * GAIN * grain * mask).clamp(0.0, 1.0);
-            let fresh = (fresh * mask).clamp(0.0, 1.0);
+            let light = (light * GAIN * grain).clamp(0.0, 1.0);
+            let fresh = fresh.clamp(0.0, 1.0);
             frame
                 .dots
                 .push([(light * 65535.0) as u16, (fresh * 65535.0) as u16]);
@@ -151,7 +143,7 @@ mod tests {
         assert!(frame.columns * frame.rows <= MAX_DOTS);
         assert!(frame.tuning.spacing > spacing);
         let span = (frame.columns - 1) as f32 * frame.tuning.spacing;
-        assert!(span > 380.0 - 2.0 * INSET_X - 2.0 * frame.tuning.spacing);
+        assert!(span > 380.0 - 2.0 * frame.tuning.spacing);
     }
 
     /// A pill caught at almost no size still fills a small, finite field.
