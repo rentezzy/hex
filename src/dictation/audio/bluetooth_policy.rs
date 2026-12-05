@@ -29,6 +29,10 @@ use crate::feedback;
 /// Quiet post-dictation burst window for a Bluetooth microphone.
 pub(super) const BLUETOOTH_BURST_WINDOW: Duration = Duration::from_secs(20);
 const OUTPUT_POLL_INTERVAL: Duration = Duration::from_millis(500);
+/// How long the warm headset must stay silent, once the person is away past
+/// the warm timeout, before it is let go: a gap between tracks keeps it.
+#[cfg(all(target_os = "macos", not(test)))]
+const SILENCE_GRACE: Duration = Duration::from_secs(10);
 /// How long a warm hold that could not be made waits before trying again.
 const WARM_RETRY: Duration = Duration::from_secs(5);
 /// How often the warm headset checks the person's idle time and playback.
@@ -143,12 +147,26 @@ impl BluetoothPolicy {
         }
         self.last_warm_check = Some(now);
         let (idle, playing) = self.warm_probe();
-        let away = crate::app_settings::bluetooth_warm_timeout()
-            .is_some_and(|timeout| idle >= timeout)
-            && !playing;
+        let timeout = crate::app_settings::bluetooth_warm_timeout();
+        let idle_past = timeout.is_some_and(|timeout| idle >= timeout);
+        // A parked headset stays let go until the person is back, as
+        // Airband's idle pause does. A held one goes only once its own output
+        // is known to be silent; while no hold is registered yet it can't be
+        // told, so it stays.
+        let away = if self.parked.is_some() {
+            idle_past
+        } else {
+            idle_past && playing == Some(false)
+        };
         let parked = away.then_some(Parked::Away);
         if parked != self.parked {
-            tracing::info!(?parked, "the warm Bluetooth microphone's hold changed");
+            tracing::info!(
+                ?parked,
+                idle_s = idle.as_secs(),
+                timeout_s = timeout.map(|timeout| timeout.as_secs()),
+                headset_playing = ?playing,
+                "the warm Bluetooth microphone's hold changed"
+            );
             self.parked = parked;
         }
         #[cfg(all(target_os = "macos", not(test)))]
@@ -255,20 +273,25 @@ impl BluetoothPolicy {
         }
     }
 
-    fn warm_probe(&self) -> (Duration, bool) {
+    /// The time since the last input, and whether the warm headset's own
+    /// output plays (`None` while no warm hold is registered).
+    fn warm_probe(&self) -> (Duration, Option<bool>) {
         // Tests never read the machine's idle time or playback.
         #[cfg(test)]
         return self
             .warm_probe
             .as_ref()
-            .map_or((Duration::ZERO, false), |probe| probe());
+            .map_or((Duration::ZERO, Some(false)), |probe| {
+                let (idle, playing) = probe();
+                (idle, Some(playing))
+            });
         #[cfg(all(target_os = "macos", not(test)))]
         return (
             crate::audio::user_idle::since_last_input(),
-            crate::microphone_activity::any_other_process_running_output() == Some(true),
+            crate::audio::stereo_hfp::warm_headset_playing(),
         );
         #[cfg(not(any(target_os = "macos", test)))]
-        (Duration::ZERO, false)
+        (Duration::ZERO, None)
     }
 
     /// Whether closing the microphone must also end Stereo HFP at once:
@@ -400,14 +423,68 @@ fn wake_after(after: Duration) {
     }
 }
 
-/// Whether the person is away past the warm timeout with nothing playing,
-/// which the watch wakes the owner for while the headset is held.
+/// Whether the person is away past the warm timeout while the warm headset
+/// has been silent for [`SILENCE_GRACE`], which the watch wakes the owner
+/// for. Airband rides over the gap between two tracks the same way. Only a
+/// registered warm hold counts: with none, or Keep warm off, nobody is away.
 #[cfg(all(target_os = "macos", not(test)))]
 fn away_now() -> bool {
-    crate::app_settings::bluetooth_warm_timeout().is_some_and(|timeout| {
-        crate::audio::user_idle::since_last_input() >= timeout
-            && crate::microphone_activity::any_other_process_running_output() != Some(true)
-    })
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+    static SILENT_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+    static DEFERRED: AtomicBool = AtomicBool::new(false);
+    let reset = || {
+        *SILENT_SINCE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+    };
+    if !crate::app_settings::keep_bluetooth_mic_warm() {
+        reset();
+        return false;
+    }
+    let Some(timeout) = crate::app_settings::bluetooth_warm_timeout() else {
+        reset();
+        return false;
+    };
+    let idle = crate::audio::user_idle::since_last_input();
+    if idle < timeout {
+        reset();
+        DEFERRED.store(false, Ordering::Release);
+        return false;
+    }
+    match crate::audio::stereo_hfp::warm_headset_playing() {
+        None => {
+            reset();
+            false
+        }
+        Some(true) => {
+            reset();
+            if !DEFERRED.swap(true, Ordering::AcqRel) {
+                tracing::info!(
+                    idle_s = idle.as_secs(),
+                    timeout_s = timeout.as_secs(),
+                    "away past the warm timeout, but the headset is playing; keeping it held"
+                );
+            }
+            false
+        }
+        Some(false) => {
+            let mut since = SILENT_SINCE
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let silent = since.get_or_insert_with(Instant::now).elapsed() >= SILENCE_GRACE;
+            if silent {
+                *since = None;
+                DEFERRED.store(false, Ordering::Release);
+                tracing::info!(
+                    idle_s = idle.as_secs(),
+                    timeout_s = timeout.as_secs(),
+                    "away past the warm timeout with the headset silent"
+                );
+            }
+            silent
+        }
+    }
 }
 
 pub(super) fn open_initial_input_with(

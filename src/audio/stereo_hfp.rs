@@ -28,7 +28,7 @@ mod warm;
 mod watch;
 
 #[cfg_attr(test, allow(unused_imports))]
-pub(crate) use warm::{WarmHold, hold_warm};
+pub(crate) use warm::{WarmHold, hold_warm, warm_headset_playing};
 
 pub(crate) use status::{Status, status};
 

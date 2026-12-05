@@ -120,6 +120,7 @@ impl Worker {
     }
 
     pub(super) fn publish_status(&self) {
+        self.publish_warm_outputs();
         *LOW_STEREO.lock().unwrap_or_else(|error| error.into_inner()) =
             self.low_stereo.keys().copied().collect();
         let active = self

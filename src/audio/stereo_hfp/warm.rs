@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use objc2_core_audio::AudioObjectID;
 
 use super::keeper::Keeper;
-use super::{Engagement, OUTPUT_IDLE_SETTLE, Outcome, Request, SCO, Worker, hardware, held, send};
+use super::{Engagement, OUTPUT_IDLE_SETTLE, Outcome, Request, SCO, Worker, hardware, send};
 
 /// A warm hold on a Bluetooth headset's input (Keep Bluetooth microphone
 /// warm), held by the worker's keeper with no capture stream open, so macOS
@@ -43,6 +43,21 @@ pub(crate) fn hold_warm(input_uid: &str) -> Option<WarmHold> {
     }
     let output = hardware::paired_output(input, input_uid);
     send(Request::Warm(input, output)).then_some(WarmHold { input })
+}
+
+/// The output devices of the headsets held warm, separate from their input:
+/// what the warm timeout reads as playing, as Airband's Keep Active While
+/// Playing does.
+static WARM_OUTPUTS: std::sync::Mutex<Vec<AudioObjectID>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether a headset held warm plays audio now. `None` while none is held.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn warm_headset_playing() -> Option<bool> {
+    let outputs = WARM_OUTPUTS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    (!outputs.is_empty()).then(|| outputs.into_iter().any(hardware::is_running))
 }
 
 /// One warm hold on a headset's input.
@@ -105,18 +120,24 @@ fn switches(output: Option<AudioObjectID>) -> Option<AudioObjectID> {
 }
 
 impl Worker {
+    /// Publishes the warm headsets' outputs for [`warm_headset_playing`].
+    /// An output that is the input device itself is left out: the keeper's
+    /// IO would always read as playing.
+    pub(super) fn publish_warm_outputs(&self) {
+        *WARM_OUTPUTS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = self
+            .warm
+            .iter()
+            .filter_map(|(&input, warm)| warm.output.filter(|&output| output != input))
+            .collect();
+    }
+
     pub(super) fn warm(&mut self, input: AudioObjectID, output: Option<AudioObjectID>) {
         if let Some(mut old) = self.warm.remove(&input) {
-            let switched = old.engagement.as_ref().and(old.output);
+            // Its release is queued; a keeper-only hold below waits for it
+            // (`settle_warm`), since `btfo = 0` is ignored while input runs.
             old.let_go();
-            // A hold replaced because the setting changed switches back
-            // here, before a keeper can start on the input again: `btfo = 0`
-            // is ignored while input runs.
-            if let Some(output) = switched
-                && !held(output)
-            {
-                self.release(output);
-            }
         }
         self.warm.insert(input, Warm::new(output));
         self.settle_warm(input);
@@ -170,6 +191,7 @@ impl Worker {
                 }
             }
         }
+        let engaged: Vec<AudioObjectID> = self.engaged.keys().copied().collect();
         let Some(warm) = self.warm.get_mut(&input) else {
             return;
         };
@@ -178,6 +200,13 @@ impl Worker {
             return;
         }
         if switches.is_some_and(|output| hardware::profile(output) != Some(SCO)) {
+            warm.pending = true;
+            return;
+        }
+        // Held without switching while the headset is still switched from
+        // before: the keeper waits for the switch back to A2DP to finish,
+        // since its running input would block it.
+        if switches.is_none() && warm.output.is_some_and(|output| engaged.contains(&output)) {
             warm.pending = true;
             return;
         }
@@ -204,6 +233,7 @@ impl Worker {
             .map(|(&output, _)| output)
             .collect();
         let capturing = !super::may_reopen();
+        let engaged: Vec<AudioObjectID> = self.engaged.keys().copied().collect();
         let ready: Vec<AudioObjectID> = self
             .warm
             .iter_mut()
@@ -211,7 +241,10 @@ impl Worker {
             .filter(|(_, warm)| warm.next_try.is_none_or(|at| at <= now))
             .filter_map(|(&input, warm)| {
                 let Some(output) = switches(warm.output) else {
-                    return Some(input);
+                    // A keeper alone waits for a switch back still under way.
+                    let switching_back =
+                        warm.output.is_some_and(|output| engaged.contains(&output));
+                    return (!switching_back).then_some(input);
                 };
                 if warm.engagement.is_some() {
                     return (hardware::profile(output) == Some(SCO)).then_some(input);
