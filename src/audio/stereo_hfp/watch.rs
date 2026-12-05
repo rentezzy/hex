@@ -99,6 +99,13 @@ impl Worker {
         // closes, and the ask count keeps a headset that never switches from
         // being reopened forever.
         self.waiting.retain(|&output, _| hardware::is_alive(output));
+        // A warm headset stuck in 24 kHz has no stream to reopen: its keeper
+        // and hold go, and it switches again on idle output.
+        for &output in &asked {
+            if self.low_stereo.contains_key(&output) && self.recycle_warm(output) {
+                tracing::info!("playback paused; switching the warm headset to 48 kHz again");
+            }
+        }
         for &output in &asked {
             let ask = self.asks.entry(output).or_insert((0, now));
             *ask = (ask.0 + 1, now);
@@ -133,9 +140,12 @@ impl Worker {
             Live::Active(rate)
         } else if settled_low {
             Live::LowStereo
-        } else if mono || self.waiting.values().any(|watched| watched.blocked) {
+        } else if mono
+            || self.waiting.values().any(|watched| watched.blocked)
+            || self.warm.values().any(super::warm::Warm::blocked)
+        {
             Live::Blocked
-        } else if !self.waiting.is_empty() {
+        } else if !self.waiting.is_empty() || self.warm.values().any(super::warm::Warm::pending) {
             Live::WaitingForPlayback
         } else {
             Live::Idle
@@ -146,7 +156,7 @@ impl Worker {
     /// seconds, so a headset macOS takes out of Stereo HFP, or that drops
     /// in rate, never stays shown as active.
     pub(super) fn audit(&mut self, now: Instant) {
-        if self.engaged.is_empty() {
+        if self.engaged.is_empty() && self.warm.is_empty() {
             self.next_audit = None;
             return;
         }
@@ -154,6 +164,7 @@ impl Worker {
             return;
         }
         self.next_audit = Some(now + AUDIT);
+        self.audit_warm();
         for (&output, engaged) in &mut self.engaged {
             engaged.rate = if hardware::profile(output) == Some(SCO) {
                 hardware::sample_rate(output).unwrap_or_default()

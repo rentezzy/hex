@@ -8,10 +8,12 @@
 //! `bluetoothHighQualityRecording`). By default startup leaves a Bluetooth
 //! input closed, paused or active media closes it at `0 s` before resuming, and
 //! a quiet room holds a `20 s` burst window. With **Bluetooth audio › Keep
-//! Bluetooth microphone warm** (`keep_bluetooth_mic_warm`) on, Hex keeps the
-//! Bluetooth input open across dictations so every utterance starts in `<100 ms`
-//! without profile switching or spatial recentering, at the cost of keeping
-//! headset audio quality active while open.
+//! Bluetooth microphone warm** (`keep_bluetooth_mic_warm`) on, Hex closes its
+//! stream after each dictation as well, and holds the headset's input warm
+//! the way Airband's InputKeeper does (`stereo_hfp::WarmHold`): a silent
+//! IOProc with every stream off keeps the link running, in 48 kHz Stereo HFP
+//! with High-quality AirPods audio, so the next dictation starts in under
+//! 100 ms while macOS shows no microphone in use.
 
 #[cfg(test)]
 use std::sync::Arc;
@@ -27,6 +29,8 @@ use crate::feedback;
 /// Quiet post-dictation burst window for a Bluetooth microphone.
 pub(super) const BLUETOOTH_BURST_WINDOW: Duration = Duration::from_secs(20);
 const OUTPUT_POLL_INTERVAL: Duration = Duration::from_millis(500);
+/// How long a warm hold that could not be made waits before trying again.
+const WARM_RETRY: Duration = Duration::from_secs(5);
 /// How often the warm headset checks the person's idle time and playback.
 const WARM_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -36,9 +40,36 @@ enum Parked {
     /// The person has been away from the keyboard and mouse past the warm
     /// timeout, with nothing playing, as Airband's Idle Pause.
     Away,
-    /// High-quality AirPods audio waits for playback to pause before the
-    /// warm hold opens, so the switch never lands in 24 kHz.
-    ForPlayback,
+}
+
+/// The warm hold on the headset's input.
+enum WarmHandle {
+    #[cfg(target_os = "macos")]
+    #[cfg_attr(test, allow(dead_code))]
+    Held(crate::audio::stereo_hfp::WarmHold),
+    #[cfg(test)]
+    Fake,
+}
+
+impl WarmHandle {
+    fn alive(&self) -> bool {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Held(hold) => hold.alive(),
+            #[cfg(test)]
+            Self::Fake => true,
+        }
+    }
+}
+
+/// What a warm hold was made for. A changed High-quality AirPods audio
+/// makes it again. A route change re-resolves the headset and makes it again
+/// only for another device: the switch itself can fire device changes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct WarmFor {
+    route: u64,
+    high_quality: bool,
+    uid: Option<String>,
 }
 
 #[derive(Default)]
@@ -47,8 +78,15 @@ pub(super) struct BluetoothPolicy {
     last_output_check: Option<Instant>,
     parked: Option<Parked>,
     last_warm_check: Option<Instant>,
+    warm: Option<(WarmHandle, WarmFor)>,
+    /// When holding the headset warm last failed, such as while it is
+    /// disconnected, so the owner doesn't look it up on every pass.
+    warm_failed_at: Option<Instant>,
     #[cfg(test)]
     keep_warm: Option<bool>,
+    /// Tests hold a fake warm hold instead of a headset's.
+    #[cfg(test)]
+    fake_warm: bool,
     /// `(time since the last input, whether other output plays)`.
     #[cfg(test)]
     warm_probe: Option<Arc<dyn Fn() -> (Duration, bool) + Send + Sync>>,
@@ -64,8 +102,8 @@ impl BluetoothPolicy {
         self.last_output_check = None;
     }
 
-    /// Whether the warm headset is held open now: Keep Bluetooth microphone
-    /// warm is on and nothing parks it.
+    /// Whether the warm headset is held now: Keep Bluetooth microphone warm
+    /// is on and nothing parks it.
     pub(super) fn keeps_warm(&self) -> bool {
         self.warm_chosen() && self.parked.is_none()
     }
@@ -84,18 +122,19 @@ impl BluetoothPolicy {
     }
 
     /// Parks the warm headset while the person is away past the warm
-    /// timeout with nothing playing, or while High-quality AirPods audio
-    /// waits for playback to pause before a closed warm hold opens, and
-    /// wakes the owner once either ends.
+    /// timeout with nothing playing, and wakes the owner when that starts
+    /// or ends: with its stream closed, the owner only runs on commands.
     pub(super) fn refresh_warm(&mut self, now: Instant, input_active: bool) {
         if !self.warm_chosen() {
             self.parked = None;
             return;
         }
-        // A parked headset is looked at on every pass: the owner only passes
-        // here when a command or the watch below wakes it, and a wake must
-        // never be dropped.
+        // Only a pass with a stream open, which comes every few milliseconds,
+        // is throttled: with none open the owner passes here only when a
+        // command or the watch below wakes it, and a wake must never be
+        // dropped.
         if self.parked.is_none()
+            && input_active
             && self
                 .last_warm_check
                 .is_some_and(|at| now.saturating_duration_since(at) < WARM_CHECK_INTERVAL)
@@ -107,29 +146,112 @@ impl BluetoothPolicy {
         let away = crate::app_settings::bluetooth_warm_timeout()
             .is_some_and(|timeout| idle >= timeout)
             && !playing;
-        let parked = if away {
-            Some(Parked::Away)
-        } else if !input_active && playing && crate::app_settings::airpods_high_quality() {
-            Some(Parked::ForPlayback)
-        } else {
-            None
-        };
+        let parked = away.then_some(Parked::Away);
         if parked != self.parked {
             tracing::info!(?parked, "the warm Bluetooth microphone's hold changed");
             self.parked = parked;
         }
         #[cfg(all(target_os = "macos", not(test)))]
-        if let Some(parked) = self.parked {
-            let until: fn() -> bool = match parked {
-                Parked::Away => crate::audio::user_idle::returned,
-                Parked::ForPlayback => {
-                    || crate::microphone_activity::any_other_process_running_output() != Some(true)
-                }
+        {
+            let until: fn() -> bool = if self.parked.is_some() {
+                crate::audio::user_idle::returned
+            } else {
+                away_now
             };
             crate::audio::user_idle::wake_when(
                 until,
                 crate::dictation::audio::notify_policy_changed,
             );
+        }
+    }
+
+    /// Whether a warm hold is in place and its headset still connected.
+    /// Whether a warm hold is in place for the current setting, its headset
+    /// still connected, and the route unchanged since it was made.
+    pub(super) fn warm_held(&self) -> bool {
+        self.warm.as_ref().is_some_and(|(hold, made_for)| {
+            hold.alive()
+                && made_for.high_quality == crate::app_settings::airpods_high_quality()
+                && made_for.route == crate::audio::input_route_generation()
+        })
+    }
+
+    /// After a route change, keeps a live hold whose headset the input still
+    /// resolves to, and says whether it did.
+    fn keep_warm_for(&mut self, uid: Option<&str>) -> bool {
+        let Some((hold, made_for)) = self.warm.as_mut() else {
+            return false;
+        };
+        let same = hold.alive()
+            && made_for.high_quality == crate::app_settings::airpods_high_quality()
+            && made_for.uid.as_deref() == uid;
+        if same {
+            made_for.route = crate::audio::input_route_generation();
+        }
+        same
+    }
+
+    /// Holds the headset `input` uses warm. Tests never touch a headset:
+    /// they hold a fake hold, or none.
+    fn hold_warm(&mut self, input: &RecoveringAudioInput) {
+        if self
+            .warm_failed_at
+            .is_some_and(|at| at.elapsed() < WARM_RETRY)
+        {
+            return;
+        }
+        self.hold_warm_now(input);
+        self.warm_failed_at = self.warm.is_none().then(Instant::now);
+        #[cfg(all(target_os = "macos", not(test)))]
+        if self.warm.is_none() {
+            wake_after(WARM_RETRY);
+        }
+    }
+
+    fn hold_warm_now(&mut self, input: &RecoveringAudioInput) {
+        #[cfg(test)]
+        let uid: Option<String> = {
+            let _ = input;
+            None
+        };
+        #[cfg(all(target_os = "macos", not(test)))]
+        let uid = {
+            crate::audio::watch_input_devices();
+            input.warm_uid()
+        };
+        #[cfg(not(any(target_os = "macos", test)))]
+        let uid: Option<String> = {
+            let _ = input;
+            None
+        };
+        if self.keep_warm_for(uid.as_deref()) {
+            return;
+        }
+        // A hold made for another headset or setting goes before the new one.
+        self.warm = None;
+        let made_for = WarmFor {
+            route: crate::audio::input_route_generation(),
+            high_quality: crate::app_settings::airpods_high_quality(),
+            uid: uid.clone(),
+        };
+        #[cfg(test)]
+        {
+            self.warm = self.fake_warm.then_some((WarmHandle::Fake, made_for));
+        }
+        #[cfg(all(target_os = "macos", not(test)))]
+        {
+            self.warm = uid
+                .as_deref()
+                .and_then(crate::audio::stereo_hfp::hold_warm)
+                .map(|hold| (WarmHandle::Held(hold), made_for));
+        }
+    }
+
+    /// Lets the warm headset go.
+    pub(super) fn drop_warm(&mut self) {
+        self.warm_failed_at = None;
+        if self.warm.take().is_some() {
+            tracing::info!("let go of the warm Bluetooth microphone");
         }
     }
 
@@ -208,6 +330,16 @@ impl BluetoothPolicy {
     }
 
     #[cfg(test)]
+    pub(super) fn set_fake_warm_for_test(&mut self) {
+        self.fake_warm = true;
+    }
+
+    #[cfg(test)]
+    pub(super) fn warm_held_for_test(&self) -> bool {
+        self.warm.is_some()
+    }
+
+    #[cfg(test)]
     pub(super) fn set_warm_probe_for_test(
         &mut self,
         probe: impl Fn() -> (Duration, bool) + Send + Sync + 'static,
@@ -242,17 +374,40 @@ pub(super) fn open_initial_input(
         selection_revision,
         selected_device,
         release_while_idle,
-        crate::app_settings::keep_bluetooth_mic_warm() && !warm_waits_for_playback(),
+        crate::app_settings::keep_bluetooth_mic_warm(),
         bluetooth_lookup,
     )
 }
 
-/// Whether a warm headset starts closed because something plays: High-quality
-/// AirPods audio switches only on idle output, so the warm hold opens at the
-/// next pause instead of dropping the music into call audio at launch.
-fn warm_waits_for_playback() -> bool {
-    crate::app_settings::airpods_high_quality()
-        && crate::microphone_activity::any_other_process_running_output() == Some(true)
+/// Wakes the dictation owner once `after` has passed, so a warm hold that
+/// could not be made is tried again with no stream open to tick the owner.
+#[cfg(all(target_os = "macos", not(test)))]
+fn wake_after(after: Duration) {
+    use std::sync::atomic::AtomicBool;
+    static WAITING: AtomicBool = AtomicBool::new(false);
+    if WAITING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("hex-warm-retry".into())
+        .spawn(move || {
+            std::thread::sleep(after);
+            WAITING.store(false, Ordering::Release);
+            crate::dictation::audio::notify_policy_changed();
+        });
+    if spawned.is_err() {
+        WAITING.store(false, Ordering::Release);
+    }
+}
+
+/// Whether the person is away past the warm timeout with nothing playing,
+/// which the watch wakes the owner for while the headset is held.
+#[cfg(all(target_os = "macos", not(test)))]
+fn away_now() -> bool {
+    crate::app_settings::bluetooth_warm_timeout().is_some_and(|timeout| {
+        crate::audio::user_idle::since_last_input() >= timeout
+            && crate::microphone_activity::any_other_process_running_output() != Some(true)
+    })
 }
 
 pub(super) fn open_initial_input_with(
@@ -263,18 +418,10 @@ pub(super) fn open_initial_input_with(
     keep_bluetooth_warm: bool,
     bluetooth_lookup: impl FnOnce(Option<&str>, Option<&str>) -> Option<String>,
 ) -> (RecoveringAudioInput, Option<String>) {
-    if release_while_idle && !keep_bluetooth_warm {
-        return (
-            RecoveringAudioInput::closed(device_override, selection_revision, selected_device),
-            None,
-        );
-    }
-    // A warm headset starts closed as well when Turn off the mic when not
-    // dictating is on, and the owner's first pass opens it: the warm choice
-    // keeps a Bluetooth headset open, while any other microphone stays off.
-    if (!keep_bluetooth_warm || release_while_idle)
-        && let Some(name) = bluetooth_lookup(device_override, selected_device)
-    {
+    // A Bluetooth headset starts closed, warm or not: a warm one is held by
+    // its keeper, with no stream open.
+    let _ = keep_bluetooth_warm;
+    if let Some(name) = bluetooth_lookup(device_override, selected_device) {
         let input = RecoveringAudioInput::closed_for_bluetooth(
             device_override,
             selection_revision,
@@ -304,15 +451,31 @@ impl super::Owner {
         self.release_while_idle && !(self.is_bluetooth() && self.bluetooth_policy.keeps_warm())
     }
 
+    /// A Bluetooth stream closes once capture is idle, warm or not: a warm
+    /// headset is held by its keeper instead, so macOS shows no microphone in
+    /// use between dictations.
     pub(super) fn closes_for_bluetooth(&self) -> bool {
-        self.is_bluetooth() && !self.bluetooth_policy.keeps_warm()
+        self.is_bluetooth()
+    }
+
+    /// Holds a warm Bluetooth headset while Keep Bluetooth microphone warm
+    /// wants it and the person is here, and lets it go otherwise.
+    pub(super) fn reconcile_warm_hold(&mut self) {
+        let wanted = self.is_bluetooth() && self.bluetooth_policy.keeps_warm() && !self.away;
+        if !wanted {
+            self.bluetooth_policy.drop_warm();
+            return;
+        }
+        if self.bluetooth_policy.warm_held() {
+            return;
+        }
+        self.bluetooth_policy.hold_warm(&self.input);
     }
 
     /// Whether ending or cancelling a capture on a Bluetooth microphone must
     /// sequence stream close / burst window before resuming paused media.
     pub(super) fn teardowns_bluetooth(&self) -> bool {
         self.is_bluetooth()
-            && (!self.bluetooth_policy.keeps_warm() || self.releases_idle() || self.away)
     }
 
     pub(super) fn on_open_failed(&mut self, error: &str) {
@@ -324,29 +487,30 @@ impl super::Owner {
     }
 
     pub(super) fn after_selecting_microphone(&mut self, was_bluetooth: bool, device: Option<&str>) {
-        if was_bluetooth
-            && !self.releases_idle()
-            && !self.away
-            && self.input_idle()
-            && !self.input.is_active()
-        {
-            if !self.bluetooth_policy.keeps_warm()
-                && let Some(name) = crate::audio::bluetooth_idle_device(None, device)
-            {
-                *self
-                    .state
-                    .device_name
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner()) = name;
-            } else {
-                self.input.request_open();
-            }
+        // The warm hold follows the newly selected microphone.
+        self.bluetooth_policy.drop_warm();
+        if self.away || !self.input_idle() || self.input.is_active() {
+            return;
+        }
+        let bluetooth = crate::audio::bluetooth_idle_device(None, device);
+        self.input.set_selected_bluetooth(bluetooth.is_some());
+        if let Some(name) = bluetooth {
+            *self
+                .state
+                .device_name
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = name;
+        } else if was_bluetooth && !self.release_while_idle {
+            self.input.request_open();
         }
     }
 
     fn bluetooth_idle_window(&self) -> Duration {
+        // A warm headset's keeper holds the link, so its stream closes as
+        // soon as the dictation ends.
         if self.away
             || self.bluetooth_policy.parked()
+            || self.bluetooth_policy.keeps_warm()
             || self
                 .bluetooth_policy
                 .ends_stereo_hfp_with_dictation(self.input.holds_stereo_hfp())
@@ -355,9 +519,6 @@ impl super::Owner {
         }
         if !self.releases_idle() {
             return BLUETOOTH_BURST_WINDOW;
-        }
-        if self.bluetooth_policy.keeps_warm() {
-            return self.linger.configured_window().unwrap_or(Duration::ZERO);
         }
         self.linger
             .configured_window()
@@ -463,7 +624,7 @@ impl super::Owner {
             self.bluetooth_policy
                 .refresh_warm(now, self.input.is_active());
         }
-        let keep_bluetooth_warm = self.bluetooth_policy.keeps_warm();
+        self.reconcile_warm_hold();
         self.input
             .request_voice_isolation(crate::labs::voice_isolation(), self.input_idle());
         let releases_idle = self.releases_idle();
@@ -475,12 +636,8 @@ impl super::Owner {
             }
             self.bluetooth_policy.clear();
             if !self.input.is_active() {
-                if self.is_bluetooth() && keep_bluetooth_warm && !self.capture_sink_open() {
-                    self.input.request_open();
-                } else {
-                    self.input.request_recovery();
-                    self.state.recovering.store(true, Ordering::Release);
-                }
+                self.input.request_recovery();
+                self.state.recovering.store(true, Ordering::Release);
             }
             self.note_open();
             return;

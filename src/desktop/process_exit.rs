@@ -150,7 +150,7 @@ fn finish_within(drain: &Drain, deadline: Duration, code: i32) -> ! {
         });
     drain.run();
     #[cfg(target_os = "macos")]
-    crate::audio::stereo_hfp::settle(STEREO_HFP_DEADLINE);
+    crate::audio::stereo_hfp::shutdown(STEREO_HFP_DEADLINE);
     tracing::info!("Hex stopped");
     end_process(code)
 }

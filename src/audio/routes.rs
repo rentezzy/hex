@@ -47,6 +47,11 @@ pub fn input_route_generation() -> u64 {
 
 pub(crate) fn notify_input_route_changed() {
     INPUT_ROUTE_GENERATION.fetch_add(1, Ordering::AcqRel);
+    // A warm Bluetooth headset leaves the dictation owner waiting on
+    // commands with no stream open; a device or default change must reach
+    // it so its warm hold follows the headset (connected, gone, or another).
+    #[cfg(target_os = "macos")]
+    crate::dictation::audio::notify_policy_changed();
 }
 
 static OUTPUT_ROUTE_GENERATION: AtomicU64 = AtomicU64::new(0);

@@ -59,18 +59,21 @@ pub use devices::{InputDevices, input_devices};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) use interruption::capture_idle;
 #[cfg(target_os = "macos")]
-pub(crate) use open::bluetooth_idle_device;
-#[cfg(target_os = "macos")]
 pub use open::open_dictation_input;
 pub use open::open_meeting_input;
 #[cfg(target_os = "macos")]
 pub use open::open_named_input;
 pub(crate) use open::{LID_CLOSED_ERROR, NO_MICROPHONE_ERROR};
+#[cfg(target_os = "macos")]
+pub(crate) use open::{bluetooth_idle_device, bluetooth_idle_uid};
 pub use recovering::{RecoveringAudioInput, RecoveringAudioInputEvent};
 #[cfg(target_os = "macos")]
 pub use routes::notify_audio_service_restarted;
 #[cfg_attr(not(target_os = "linux"), allow(unused_imports))]
 pub(crate) use routes::notify_input_route_changed;
+#[cfg(target_os = "macos")]
+#[cfg_attr(test, allow(unused_imports))]
+pub(crate) use routes::watch_input_devices;
 pub use routes::{
     audio_service_restart_generation, input_route_generation, output_route_generation,
     set_avoid_bluetooth_microphone,

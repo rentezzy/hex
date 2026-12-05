@@ -730,9 +730,13 @@ support this lab.
   engaged, a stem squeeze mutes instead of pausing, bass is slightly lighter,
   and Spatial Audio is off.
 - `keep_bluetooth_mic_warm` (default off, macOS) keeps a Bluetooth headset's
-  microphone open between dictations. Off, a headset `airpods_high_quality`
-  switched goes back to A2DP as each dictation ends. On, it stays in Stereo
-  HFP while the microphone is held open.
+  microphone ready between dictations, the way Airband's InputKeeper does:
+  Hex closes its recording stream after each dictation and holds the
+  headset's input running with a silent IOProc whose streams are all off, so
+  the next dictation starts in under 100 ms while macOS shows no microphone
+  in use. With `airpods_high_quality` on, the held headset stays in 48 kHz
+  Stereo HFP. Off, a headset `airpods_high_quality` switched goes back to
+  A2DP as each dictation ends.
 - `bluetooth_warm_timeout_minutes` (`5`, `10` by default, `30`, or `0` for
   never) lets a warm headset go once you've been away from the keyboard and
   mouse that long with nothing playing, and holds it again when you're back.

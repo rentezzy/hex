@@ -483,6 +483,25 @@ pub(crate) fn bluetooth_idle_device(
     )
 }
 
+/// The CoreAudio UID of the Bluetooth microphone dictation's configured
+/// input resolves to, without opening a stream: what a warm hold on the
+/// headset needs (Keep Bluetooth microphone warm).
+#[cfg(target_os = "macos")]
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn bluetooth_idle_uid(
+    device_override: Option<&str>,
+    selected_device: Option<&str>,
+) -> Option<String> {
+    if fixture::path().is_some() {
+        return None;
+    }
+    let host = cpal::default_host();
+    let (devices, names) = input_devices_of(&host).ok()?;
+    let name = bluetooth_idle_device(device_override, selected_device)?;
+    let index = names.iter().position(|listed| *listed == name)?;
+    devices[index].id().ok().map(|id| id.id().to_owned())
+}
+
 /// Opens `device` alone, or fails: never the system default or another
 /// input in its place, so nothing else is opened on the way.
 #[cfg(target_os = "macos")]

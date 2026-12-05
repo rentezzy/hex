@@ -36,8 +36,6 @@ mod shortcut_repair;
 mod slots;
 mod typing_speed;
 
-#[cfg(test)]
-pub(crate) use bluetooth_audio::apply_bluetooth_audio;
 pub use bluetooth_audio::{
     BLUETOOTH_WARM_TIMEOUT_MINUTES, airpods_high_quality, bluetooth_warm_timeout,
     keep_bluetooth_mic_warm,

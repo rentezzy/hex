@@ -22,8 +22,6 @@ use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString};
 
 /// `'shsp'`: the headset supports Stereo HFP (UInt32 0 or 1).
 const STEREO_HFP_SUPPORTED: AudioObjectPropertySelector = u32::from_be_bytes(*b"shsp");
-/// `'shen'`: Stereo HFP is enabled for the headset (UInt32 0 or 1).
-const STEREO_HFP_ENABLED: AudioObjectPropertySelector = u32::from_be_bytes(*b"shen");
 /// `'btfo'`: the requested format, a CFDictionary keyed by [`FORMAT_KEY`].
 const FORMAT: AudioObjectPropertySelector = u32::from_be_bytes(*b"btfo");
 /// `'avcp'`: the active Bluetooth audio profile, a FourCC.
@@ -148,6 +146,12 @@ pub(super) fn sample_rate(device: AudioObjectID) -> Option<f64> {
     )
 }
 
+/// Whether a device is a Bluetooth headset's input.
+#[cfg_attr(test, allow(dead_code))]
+pub(super) fn is_bluetooth_input(device: AudioObjectID) -> bool {
+    is_bluetooth(device) && has_input(device)
+}
+
 fn is_bluetooth(device: AudioObjectID) -> bool {
     read_u32(device, kAudioDevicePropertyTransportType).is_some_and(|kind| {
         kind == kAudioDeviceTransportTypeBluetooth || kind == kAudioDeviceTransportTypeBluetoothLE
@@ -269,27 +273,26 @@ pub(super) fn stereo_hfp_supported(output: AudioObjectID) -> bool {
 }
 
 /// Whether macOS allows Stereo HFP for the headset right now: bluetoothd
-/// clears `'shen'` and `'shal'` while a Bluetooth LE device it can't share
-/// the radio with is connected.
+/// clears `'shal'` while a Bluetooth LE device it can't share the radio with
+/// is connected. `'shen'` says nothing here, as Airband found: it only reads
+/// whether the current HFP codec is stereo, so it is 0 in A2DP.
 pub(super) fn stereo_hfp_allowed(output: AudioObjectID) -> bool {
-    read_u32(output, STEREO_HFP_ENABLED) == Some(1)
-        && read_u32(output, STEREO_HFP_ALLOWED) != Some(0)
+    read_u32(output, STEREO_HFP_ALLOWED) != Some(0)
 }
 
 /// `'shal'`: Stereo HFP is allowed for the headset right now (UInt32 0 or
-/// 1). bluetoothd clears it, with `'shen'`, while a Bluetooth LE device it
-/// can't share the radio with is connected.
+/// 1). bluetoothd clears it while a Bluetooth LE device it can't share the
+/// radio with is connected.
 const STEREO_HFP_ALLOWED: AudioObjectPropertySelector = u32::from_be_bytes(*b"shal");
 
 /// Whether a connected headset supports Stereo HFP but macOS has turned it
-/// off (`'shen'` or `'shal'` reads 0).
+/// off (`'shal'` reads 0), Airband's `isBlockedByHID`.
 pub(super) fn stereo_hfp_blocked() -> bool {
     all_devices().into_iter().any(|device| {
         is_bluetooth(device)
             && stream_count(device, kAudioObjectPropertyScopeOutput) > 0
             && read_u32(device, STEREO_HFP_SUPPORTED) == Some(1)
-            && (read_u32(device, STEREO_HFP_ENABLED) == Some(0)
-                || read_u32(device, STEREO_HFP_ALLOWED) == Some(0))
+            && read_u32(device, STEREO_HFP_ALLOWED) == Some(0)
     })
 }
 

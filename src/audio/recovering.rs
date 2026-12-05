@@ -318,6 +318,29 @@ impl RecoveringAudioInput {
             .is_some_and(AudioInput::holds_stereo_hfp)
     }
 
+    /// Records whether the newly selected microphone is Bluetooth while no
+    /// stream is open, so the owner treats it as what it now is.
+    pub(crate) fn set_selected_bluetooth(&mut self, bluetooth: bool) {
+        if self.input.is_none() {
+            self.last_transport = bluetooth.then_some(super::transport::Transport::Bluetooth);
+        }
+    }
+
+    /// The CoreAudio UID of the Bluetooth microphone a warm hold should hold:
+    /// the open stream's, else the one the configured input resolves to,
+    /// found without opening a stream.
+    #[cfg(target_os = "macos")]
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) fn warm_uid(&self) -> Option<String> {
+        if let Some(uid) = self.input.as_ref().and_then(|input| input.uid.clone()) {
+            return Some(uid);
+        }
+        super::bluetooth_idle_uid(
+            self.device_override.as_deref(),
+            self.selected_device.as_deref(),
+        )
+    }
+
     /// Whether the currently open or last-resolved microphone uses Bluetooth.
     #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
     pub(crate) fn is_bluetooth(&self) -> bool {

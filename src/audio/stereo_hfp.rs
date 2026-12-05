@@ -20,9 +20,15 @@
 //! the headset between profiles.
 
 mod hardware;
+mod keeper;
+mod release;
 mod status;
 mod volume;
+mod warm;
 mod watch;
+
+#[cfg_attr(test, allow(unused_imports))]
+pub(crate) use warm::{WarmHold, hold_warm};
 
 pub(crate) use status::{Status, status};
 
@@ -96,7 +102,14 @@ enum Request {
     Release(AudioObjectID),
     /// An input that opened without the switch closed.
     Unwatch(AudioObjectID),
+    /// Hold a Bluetooth headset's input warm: `(input, output)`.
+    #[cfg_attr(test, allow(dead_code))]
+    Warm(AudioObjectID, Option<AudioObjectID>),
+    Unwarm(AudioObjectID),
+    /// Switch every headset no input holds back to A2DP.
     Flush(SyncSender<()>),
+    /// Quitting: let go of every warm hold too, then flush.
+    Shutdown(SyncSender<()>),
 }
 
 /// Who holds a headset in call audio that Hex didn't switch.
@@ -314,6 +327,18 @@ pub(crate) fn settle(deadline: Duration) {
     }
 }
 
+/// Before quitting: lets go of every warm hold and waits up to `deadline`
+/// for the headsets to switch back to A2DP.
+pub(crate) fn shutdown(deadline: Duration) {
+    if WORKER.get().is_none() {
+        return;
+    }
+    let (reply, flushed) = mpsc::sync_channel(1);
+    if send(Request::Shutdown(reply)) {
+        let _ = flushed.recv_timeout(deadline);
+    }
+}
+
 /// A headset Hex sent `btfo = 1` and has not switched back yet.
 struct Engaged {
     input: AudioObjectID,
@@ -356,6 +381,8 @@ struct Worker {
     asks: HashMap<AudioObjectID, (u32, Instant)>,
     /// When engaged headsets' profile and rate are read again.
     next_audit: Option<Instant>,
+    /// Warm holds, by headset input.
+    warm: HashMap<AudioObjectID, warm::Warm>,
     volume: volume::Guard,
     queued: VecDeque<Request>,
 }
@@ -437,12 +464,14 @@ impl Worker {
                         })
                         .chain(self.volume.next_tick())
                         .chain(
-                            (!self.engaged.is_empty())
+                            (!self.engaged.is_empty() || !self.warm.is_empty())
                                 .then(|| self.next_audit.unwrap_or_else(Instant::now)),
                         )
                         .chain(
-                            (!self.waiting.is_empty() || !self.low_stereo.is_empty())
-                                .then(|| Instant::now() + WATCH),
+                            (!self.waiting.is_empty()
+                                || !self.low_stereo.is_empty()
+                                || self.warm.values().any(warm::Warm::pending))
+                            .then(|| Instant::now() + WATCH),
                         )
                         .min();
                     let received = match next {
@@ -485,6 +514,7 @@ impl Worker {
         }
         self.check_rates(now);
         self.audit(now);
+        self.watch_warm(now);
         self.watch(now);
         self.publish_status();
     }
@@ -545,17 +575,31 @@ impl Worker {
                     }
                 }
             }
-            Request::Flush(reply) => {
-                let unheld: Vec<AudioObjectID> = self
-                    .engaged
-                    .keys()
-                    .copied()
-                    .filter(|&output| !held(output))
-                    .collect();
-                for output in unheld {
-                    self.release(output);
-                }
+            Request::Warm(input, output) => self.warm(input, output),
+            Request::Unwarm(input) => self.unwarm(input),
+            Request::Shutdown(reply) => {
+                self.unwarm_all();
+                self.flush();
                 let _ = reply.send(());
+            }
+            Request::Flush(reply) => {
+                self.flush();
+                let _ = reply.send(());
+            }
+        }
+    }
+
+    /// Switches every headset no input holds back to A2DP.
+    fn flush(&mut self) {
+        {
+            let unheld: Vec<AudioObjectID> = self
+                .engaged
+                .keys()
+                .copied()
+                .filter(|&output| !held(output))
+                .collect();
+            for output in unheld {
+                self.release(output);
             }
         }
     }
@@ -688,74 +732,6 @@ impl Worker {
             CallAudio::Left
         } else {
             CallAudio::OtherApp
-        }
-    }
-
-    fn release(&mut self, output: AudioObjectID) {
-        let Some(input) = self.engaged.get(&output).map(|engaged| engaged.input) else {
-            return;
-        };
-        if !hardware::is_alive(output) {
-            self.forget(output);
-            return;
-        }
-        // `btfo = 0` is ignored while any input IO runs. Another app's
-        // microphone can hold the headset for as long as it likes, so this
-        // wait is retried without a limit.
-        if hardware::has_input(input) && !poll(INPUT_IDLE_WAIT, || !hardware::is_running(input)) {
-            tracing::info!(
-                "another app is using the headset's microphone; switching it back to A2DP later"
-            );
-            self.retry_later(output);
-            return;
-        }
-        std::thread::sleep(SETTLE);
-        let target = self.volume.before_release(&HeadsetVolumes, output);
-        let status = hardware::set_format(output, Format::A2dp);
-        if status != 0 {
-            tracing::warn!(status, "the headset refused to switch back to A2DP");
-            self.release_failed(output);
-            return;
-        }
-        // Any profile but call audio means the headset left it, whether
-        // for A2DP or another profile the plugin chose.
-        if !poll(A2DP_WAIT, || {
-            !hardware::is_alive(output)
-                || hardware::profile(output).is_some_and(|profile| profile != SCO)
-        }) {
-            tracing::info!("the headset is still in call audio after switching back");
-            self.release_failed(output);
-            return;
-        }
-        self.remove(output);
-        if hardware::profile(output) == Some(A2DP) {
-            self.volume
-                .after_release(&HeadsetVolumes, output, target, Instant::now());
-        } else {
-            self.volume.forget(output);
-        }
-        tracing::info!("the headset switched back from Stereo HFP");
-    }
-
-    fn retry_later(&mut self, output: AudioObjectID) {
-        if let Some(engaged) = self.engaged.get_mut(&output) {
-            engaged.retry_at = Some(Instant::now() + RETRY);
-        }
-    }
-
-    fn release_failed(&mut self, output: AudioObjectID) {
-        let Some(engaged) = self.engaged.get_mut(&output) else {
-            return;
-        };
-        engaged.failed_releases += 1;
-        if engaged.failed_releases >= RELEASE_ATTEMPTS {
-            tracing::warn!(
-                attempts = RELEASE_ATTEMPTS,
-                "the headset would not leave Stereo HFP; leaving it as it is"
-            );
-            self.forget(output);
-        } else {
-            self.retry_later(output);
         }
     }
 
