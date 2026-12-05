@@ -263,19 +263,30 @@ pub(super) fn open_initial_input_with(
     keep_bluetooth_warm: bool,
     bluetooth_lookup: impl FnOnce(Option<&str>, Option<&str>) -> Option<String>,
 ) -> (RecoveringAudioInput, Option<String>) {
-    if release_while_idle {
+    if release_while_idle && !keep_bluetooth_warm {
         return (
             RecoveringAudioInput::closed(device_override, selection_revision, selected_device),
             None,
         );
     }
-    if !keep_bluetooth_warm && let Some(name) = bluetooth_lookup(device_override, selected_device) {
+    // A warm headset starts closed as well when Turn off the mic when not
+    // dictating is on, and the owner's first pass opens it: the warm choice
+    // keeps a Bluetooth headset open, while any other microphone stays off.
+    if (!keep_bluetooth_warm || release_while_idle)
+        && let Some(name) = bluetooth_lookup(device_override, selected_device)
+    {
         let input = RecoveringAudioInput::closed_for_bluetooth(
             device_override,
             selection_revision,
             selected_device,
         );
         return (input, Some(name));
+    }
+    if release_while_idle {
+        return (
+            RecoveringAudioInput::closed(device_override, selection_revision, selected_device),
+            None,
+        );
     }
     (
         RecoveringAudioInput::open(device_override, selection_revision, selected_device),
@@ -284,6 +295,15 @@ pub(super) fn open_initial_input_with(
 }
 
 impl super::Owner {
+    /// Whether the input is let go between dictations: Turn off the mic
+    /// when not dictating, except for a Bluetooth headset that Keep
+    /// Bluetooth microphone warm holds. That narrower choice wins, or the
+    /// warm hold would close after every dictation and the headset would
+    /// switch in and out of Stereo HFP each time.
+    pub(super) fn releases_idle(&self) -> bool {
+        self.release_while_idle && !(self.is_bluetooth() && self.bluetooth_policy.keeps_warm())
+    }
+
     pub(super) fn closes_for_bluetooth(&self) -> bool {
         self.is_bluetooth() && !self.bluetooth_policy.keeps_warm()
     }
@@ -292,7 +312,7 @@ impl super::Owner {
     /// sequence stream close / burst window before resuming paused media.
     pub(super) fn teardowns_bluetooth(&self) -> bool {
         self.is_bluetooth()
-            && (!self.bluetooth_policy.keeps_warm() || self.release_while_idle || self.away)
+            && (!self.bluetooth_policy.keeps_warm() || self.releases_idle() || self.away)
     }
 
     pub(super) fn on_open_failed(&mut self, error: &str) {
@@ -305,7 +325,7 @@ impl super::Owner {
 
     pub(super) fn after_selecting_microphone(&mut self, was_bluetooth: bool, device: Option<&str>) {
         if was_bluetooth
-            && !self.release_while_idle
+            && !self.releases_idle()
             && !self.away
             && self.input_idle()
             && !self.input.is_active()
@@ -333,7 +353,7 @@ impl super::Owner {
         {
             return Duration::ZERO;
         }
-        if !self.release_while_idle {
+        if !self.releases_idle() {
             return BLUETOOTH_BURST_WINDOW;
         }
         if self.bluetooth_policy.keeps_warm() {
@@ -446,10 +466,11 @@ impl super::Owner {
         let keep_bluetooth_warm = self.bluetooth_policy.keeps_warm();
         self.input
             .request_voice_isolation(crate::labs::voice_isolation(), self.input_idle());
+        let releases_idle = self.releases_idle();
         if self.capture_sink_open()
-            || (!self.closes_for_bluetooth() && !self.release_while_idle && !self.away)
+            || (!self.closes_for_bluetooth() && !releases_idle && !self.away)
         {
-            if self.release_while_idle || self.away {
+            if releases_idle || self.away {
                 self.linger.may_close(now, true);
             }
             self.bluetooth_policy.clear();

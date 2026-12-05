@@ -151,6 +151,10 @@ impl WarmRelease {
             input.reconcile_policy();
             self.forward_keep_bluetooth_warm = keep_bluetooth_warm;
         }
+        // A warm Bluetooth headset stays open whatever Turn off the mic when
+        // not dictating says, so a press on it is warm.
+        let released =
+            released && !(!away && keep_bluetooth_warm && input.is_bluetooth() && input.is_open());
         release.observed(released, input.is_bluetooth(), input.is_open())
     }
 }

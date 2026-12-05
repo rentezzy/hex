@@ -740,6 +740,9 @@ impl Owner {
     }
 
     fn run(mut self) {
+        // One pass before waiting for commands: a warm Bluetooth headset
+        // that starts closed opens here, and a parked one starts its watch.
+        self.reconcile_input();
         loop {
             let next_command = match self.commands.try_recv() {
                 Ok(command) => Some(command),
@@ -1074,7 +1077,7 @@ impl Owner {
     }
 
     fn releases_while_idle(&self) -> bool {
-        self.release_while_idle || self.away || self.closes_for_bluetooth()
+        self.releases_idle() || self.away || self.closes_for_bluetooth()
     }
 
     fn reconcile_input(&mut self) {

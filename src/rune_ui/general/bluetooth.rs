@@ -170,7 +170,7 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui, on_screen: bool) -> bool {
 fn read() -> Note {
     use crate::audio::stereo_hfp::{Status, status};
     match status() {
-        Status::Quiet => Note::Quiet,
+        Status::Off | Status::Idle | Status::Active { .. } => Note::Quiet,
         Status::BlockedByMacos => Note::BlockedByMacos,
         Status::WaitingForPlayback => Note::WaitingForPlayback,
         Status::LowStereo => Note::LowStereo,

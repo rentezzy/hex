@@ -656,7 +656,7 @@ fn live_runtime_toggle_wakes_parked_dictation_audio_worker_immediately() {
 }
 
 #[test]
-fn release_while_idle_with_keep_bluetooth_mic_warm_closes_before_resuming_paused_media() {
+fn turning_off_the_mic_when_idle_leaves_a_warm_bluetooth_headset_open() {
     let sequence: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
     let open_flag: Arc<Mutex<Option<DictationAudio>>> = Arc::new(Mutex::new(None));
 
@@ -718,14 +718,18 @@ fn release_while_idle_with_keep_bluetooth_mic_warm_closes_before_resuming_paused
         reply,
     });
     assert!(matches!(finish, Finish::Transcribe(_)));
-    assert!(!owner.input.is_open());
+    owner.reconcile_input_at(Instant::now() + Duration::from_secs(60));
+    assert!(
+        owner.input.is_open(),
+        "Keep Bluetooth microphone warm wins over Turn off the mic when not dictating"
+    );
 
     resumed_rx
         .recv_timeout(Duration::from_secs(2))
         .expect("PauseMedia guard dropped");
     assert_eq!(
         *sequence.lock().unwrap(),
-        vec!["pause_held", "resume_after_bt_closed"]
+        vec!["pause_held", "resume_while_bt_open"]
     );
 }
 

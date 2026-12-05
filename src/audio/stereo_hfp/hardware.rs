@@ -244,12 +244,11 @@ pub(super) fn paired_output(input: AudioObjectID, input_uid: &str) -> Option<Aud
         .or_else(|| has_output(input).then_some(input))
 }
 
-/// Whether the headset supports Stereo HFP, has it enabled, and lets the
-/// format be set: AirPods Pro 2 and later, and AirPods 4, on macOS 26.
-pub(super) fn supports_stereo_hfp(output: AudioObjectID) -> bool {
-    if read_u32(output, STEREO_HFP_SUPPORTED) != Some(1)
-        || read_u32(output, STEREO_HFP_ENABLED) != Some(1)
-    {
+/// Whether the headset supports Stereo HFP and lets the format be set:
+/// AirPods Pro 2 and later, and AirPods 4, on macOS 26. macOS may still
+/// have it turned off for now ([`stereo_hfp_allowed`]).
+pub(super) fn stereo_hfp_supported(output: AudioObjectID) -> bool {
+    if read_u32(output, STEREO_HFP_SUPPORTED) != Some(1) {
         return false;
     }
     let mut address = address(
@@ -267,6 +266,14 @@ pub(super) fn supports_stereo_hfp(output: AudioObjectID) -> bool {
         )
     };
     status == 0 && settable != 0
+}
+
+/// Whether macOS allows Stereo HFP for the headset right now: bluetoothd
+/// clears `'shen'` and `'shal'` while a Bluetooth LE device it can't share
+/// the radio with is connected.
+pub(super) fn stereo_hfp_allowed(output: AudioObjectID) -> bool {
+    read_u32(output, STEREO_HFP_ENABLED) == Some(1)
+        && read_u32(output, STEREO_HFP_ALLOWED) != Some(0)
 }
 
 /// `'shal'`: Stereo HFP is allowed for the headset right now (UInt32 0 or
