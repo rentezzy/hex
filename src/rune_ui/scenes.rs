@@ -629,7 +629,8 @@ pub(super) const SCENES: &[Scene] = &[
         *ui = mac_fixture();
         ui.advanced = vec![Pane::General];
     }),
-    // Bluetooth audio with both switches on: the warm timeout and a note.
+    // Bluetooth audio with both switches on: the warm timeout, and the
+    // status row saying macOS has blocked the switch.
     ("mac-settings-bluetooth", |ui| {
         *ui = mac_fixture();
         ui.advanced = vec![Pane::General];
@@ -637,6 +638,14 @@ pub(super) const SCENES: &[Scene] = &[
         ui.settings.keep_bluetooth_mic_warm = true;
         ui.settings.bluetooth_warm_timeout_minutes = 30;
         ui.bluetooth_note = general::bluetooth::Note::BlockedByMacos;
+    }),
+    // Bluetooth audio with AirPods held in Stereo HFP: the live status row.
+    ("mac-settings-bluetooth-active", |ui| {
+        *ui = mac_fixture();
+        ui.advanced = vec![Pane::General];
+        ui.settings.airpods_high_quality = true;
+        ui.settings.keep_bluetooth_mic_warm = true;
+        ui.bluetooth_note = general::bluetooth::Note::Active { khz: 48 };
     }),
     ("mac-settings-dev-channel", |ui| {
         *ui = mac_fixture();

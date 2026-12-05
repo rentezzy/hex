@@ -1,35 +1,65 @@
 //! General › Advanced › Bluetooth audio: keeping headsets out of call
 //! audio, High-quality AirPods audio and the warm headset microphone
-//! (macOS), and a live note on what High-quality AirPods audio is doing.
+//! (macOS), and a live status row for what High-quality AirPods audio is
+//! doing.
 
 use super::*;
 use crate::app_settings::BLUETOOTH_WARM_TIMEOUT_MINUTES;
+use crate::rune_ui::controls::status_dot;
 
-/// What the card's status note says, read from the audio owner while the
-/// card shows.
+/// What High-quality AirPods audio is doing, read from the audio owner while
+/// the card shows: the card's live status row.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(in crate::rune_ui) enum Note {
+    /// The setting is off; the row hides.
     #[default]
-    Quiet,
-    BlockedByMacos,
+    Off,
+    Idle,
+    Active {
+        khz: u32,
+    },
     WaitingForPlayback,
     LowStereo,
+    BlockedByMacos,
 }
 
 impl Note {
-    fn copy(self) -> Option<&'static str> {
-        match self {
-            Note::Quiet => None,
-            Note::BlockedByMacos => Some(tr(
-                "macOS turned off high-quality AirPods audio. A Bluetooth mouse or keyboard it can't share the radio with usually causes this",
-            )),
-            Note::WaitingForPlayback => {
-                Some(tr("Switching to high-quality audio when playback pauses"))
-            }
-            Note::LowStereo => Some(tr(
-                "AirPods are at 24 kHz. Hex switches them to 48 kHz at the next pause",
-            )),
-        }
+    /// The status label, its dot's colour, and the line explaining it.
+    fn status(self, p: Paint) -> Option<(String, Color, Option<&'static str>)> {
+        Some(match self {
+            Note::Off => return None,
+            Note::Idle => (
+                tr("Idle").to_owned(),
+                p.muted(),
+                Some(tr(
+                    "Switches to 48 kHz when Hex uses the AirPods microphone",
+                )),
+            ),
+            Note::Active { khz } => (
+                tr_fill("Active · {} kHz", &khz.to_string()),
+                p.success(),
+                None,
+            ),
+            Note::WaitingForPlayback => (
+                tr("Waiting for a pause").to_owned(),
+                p.warning(),
+                Some(tr("Switching to high-quality audio when playback pauses")),
+            ),
+            Note::LowStereo => (
+                tr("24 kHz").to_owned(),
+                p.warning(),
+                Some(tr(
+                    "AirPods are at 24 kHz. Hex switches them to 48 kHz at the next pause",
+                )),
+            ),
+            Note::BlockedByMacos => (
+                tr("Blocked by macOS").to_owned(),
+                p.danger(),
+                Some(tr(
+                    "macOS turned off high-quality AirPods audio. A Bluetooth mouse or keyboard it can't share the radio with usually causes this",
+                )),
+            ),
+        })
     }
 }
 
@@ -77,10 +107,25 @@ pub(in crate::rune_ui) fn rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<Ca
             .keep_bluetooth_mic_warm
             .then(|| timeout_row(ui, p, layer)),
     ));
-    if let Some(copy) = ui.bluetooth_note.copy() {
-        rows.push(note("bluetooth-status", copy, p.muted()).into());
+    if settings.airpods_high_quality
+        && let Some(row) = status_row(ui.bluetooth_note, p)
+    {
+        rows.push(row);
     }
     rows
+}
+
+/// The live status row: a dot and a label for what High-quality AirPods
+/// audio is doing now, and a line saying why when it isn't active.
+fn status_row(note: Note, p: Paint) -> Option<CardRow> {
+    let (label, color, why) = note.status(p)?;
+    let value = row()
+        .key("airpods-status-value")
+        .gap(8.0)
+        .center_y()
+        .child(status_dot(color))
+        .child(text(label).key("label").font(value_font(p)).color(p.text()));
+    Some(icon_row(p, "airpods-status", &WAVE, tr("Status"), why, value).into())
 }
 
 fn avoid_row(ui: &Ui, p: Paint) -> CardRow {
@@ -170,14 +215,16 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui, on_screen: bool) -> bool {
 fn read() -> Note {
     use crate::audio::stereo_hfp::{Status, status};
     match status() {
-        Status::Off | Status::Idle | Status::Active { .. } => Note::Quiet,
-        Status::BlockedByMacos => Note::BlockedByMacos,
+        Status::Off => Note::Off,
+        Status::Idle => Note::Idle,
+        Status::Active { khz } => Note::Active { khz },
         Status::WaitingForPlayback => Note::WaitingForPlayback,
         Status::LowStereo => Note::LowStereo,
+        Status::BlockedByMacos => Note::BlockedByMacos,
     }
 }
 
 #[cfg(not(target_os = "macos"))]
 fn read() -> Note {
-    Note::Quiet
+    Note::Off
 }

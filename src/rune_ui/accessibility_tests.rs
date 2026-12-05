@@ -448,8 +448,23 @@ fn the_bluetooth_scene_reads_its_timeout_and_status_note() {
         a11y_value(&rt, "bluetooth-warm-timeout-control-trigger").as_deref(),
         Some("30 min")
     );
-    assert!(rt.find("bluetooth-status").is_some());
+    assert!(rt.find("airpods-status").is_some());
     assert!(rt.find("avoid-bluetooth-microphone").is_some());
+}
+
+#[test]
+fn the_airpods_status_row_names_the_live_state() {
+    let rt = runtime("mac-settings-bluetooth-active");
+    let row = node(&rt, "airpods-status");
+    assert_eq!(name(&row), "Status");
+    assert!(rt.find("airpods-status-value").is_some());
+    let mut rt = runtime("mac-settings-bluetooth-active");
+    rt.state.settings.airpods_high_quality = false;
+    settle(&mut rt);
+    assert!(
+        rt.find("airpods-status").is_none(),
+        "the row hides while High-quality AirPods audio is off"
+    );
 }
 
 #[test]

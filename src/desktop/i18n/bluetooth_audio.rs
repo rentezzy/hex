@@ -18,6 +18,12 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("macOS turned off high-quality AirPods audio. A Bluetooth mouse or keyboard it can't share the radio with usually causes this", ["macOS wyłączył wysoką jakość dźwięku AirPods. Zwykle powoduje to mysz lub klawiatura Bluetooth, z którą nie może dzielić łącza radiowego", "macOS 关闭了 AirPods 高品质音频。通常是因为蓝牙鼠标或键盘无法与其共用无线电", "macOS が AirPods の高音質オーディオをオフにしました。無線を共有できない Bluetooth マウスやキーボードが原因であることが多いです", "macOS hat AirPods-Audio in hoher Qualität ausgeschaltet. Meist liegt das an einer Bluetooth-Maus oder -Tastatur, mit der es die Funkverbindung nicht teilen kann", "macOS desactivó el audio de alta calidad en AirPods. Suele deberse a un ratón o teclado Bluetooth con el que no puede compartir la radio", "macOS вимкнула високу якість звуку AirPods. Зазвичай це через мишу чи клавіатуру Bluetooth, з якою вона не може ділити радіоканал"]),
     ("Switching to high-quality audio when playback pauses", ["Przełączenie na wysoką jakość dźwięku nastąpi po wstrzymaniu odtwarzania", "播放暂停时切换到高品质音频", "再生が一時停止したら高音質オーディオに切り替えます", "Wechselt zu Audio in hoher Qualität, sobald die Wiedergabe pausiert", "Cambiará a audio de alta calidad cuando se pause la reproducción", "Перемкнеться на високу якість звуку, щойно відтворення призупиниться"]),
     ("AirPods are at 24 kHz. Hex switches them to 48 kHz at the next pause", ["AirPods działają z częstotliwością 24 kHz. Hex przełączy je na 48 kHz przy następnej pauzie", "AirPods 当前为 24 kHz。Hex 会在下次暂停时切换到 48 kHz", "AirPods は 24 kHz です。次の一時停止で Hex が 48 kHz に切り替えます", "AirPods laufen mit 24 kHz. Hex schaltet sie bei der nächsten Pause auf 48 kHz", "Los AirPods están a 24 kHz. Hex los cambiará a 48 kHz en la próxima pausa", "AirPods працюють на 24 кГц. Hex перемкне їх на 48 кГц під час наступної паузи"]),
+    ("Idle", ["Bezczynny", "空闲", "待機中", "Inaktiv", "Inactivo", "Неактивний"]),
+    ("Active · {} kHz", ["Aktywny · {} kHz", "已启用 · {} kHz", "有効 · {} kHz", "Aktiv · {} kHz", "Activo · {} kHz", "Активний · {} кГц"]),
+    ("Waiting for a pause", ["Czeka na pauzę", "等待暂停", "一時停止を待機中", "Wartet auf eine Pause", "Esperando una pausa", "Очікує паузи"]),
+    ("24 kHz", ["24 kHz", "24 kHz", "24 kHz", "24 kHz", "24 kHz", "24 кГц"]),
+    ("Blocked by macOS", ["Zablokowane przez macOS", "被 macOS 阻止", "macOS によりブロック", "Von macOS blockiert", "Bloqueado por macOS", "Заблоковано macOS"]),
+    ("Switches to 48 kHz when Hex uses the AirPods microphone", ["Przełącza na 48 kHz, gdy Hex używa mikrofonu AirPods", "Hex 使用 AirPods 麦克风时切换到 48 kHz", "Hex が AirPods のマイクを使うと 48 kHz に切り替わります", "Wechselt auf 48 kHz, wenn Hex das AirPods-Mikrofon nutzt", "Cambia a 48 kHz cuando Hex usa el micrófono de los AirPods", "Перемикається на 48 кГц, коли Hex використовує мікрофон AirPods"]),
 ];
 
 pub(super) const FRENCH: &[(&str, &str)] = &[
@@ -52,6 +58,15 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     (
         "AirPods are at 24 kHz. Hex switches them to 48 kHz at the next pause",
         "Les AirPods sont à 24 kHz. Hex les passe à 48 kHz à la prochaine pause",
+    ),
+    ("Idle", "Inactif"),
+    ("Active · {} kHz", "Actif · {} kHz"),
+    ("Waiting for a pause", "En attente d'une pause"),
+    ("24 kHz", "24 kHz"),
+    ("Blocked by macOS", "Bloqué par macOS"),
+    (
+        "Switches to 48 kHz when Hex uses the AirPods microphone",
+        "Passe à 48 kHz quand Hex utilise le micro des AirPods",
     ),
 ];
 
@@ -91,6 +106,15 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
         "AirPods are at 24 kHz. Hex switches them to 48 kHz at the next pause",
         "Os AirPods estão em 24 kHz. O Hex os muda para 48 kHz na próxima pausa",
     ),
+    ("Idle", "Inativo"),
+    ("Active · {} kHz", "Ativo · {} kHz"),
+    ("Waiting for a pause", "Aguardando uma pausa"),
+    ("24 kHz", "24 kHz"),
+    ("Blocked by macOS", "Bloqueado pelo macOS"),
+    (
+        "Switches to 48 kHz when Hex uses the AirPods microphone",
+        "Muda para 48 kHz quando o Hex usa o microfone dos AirPods",
+    ),
 ];
 
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
@@ -129,6 +153,15 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
         "AirPods are at 24 kHz. Hex switches them to 48 kHz at the next pause",
         "AirPods работают на 24 кГц. Hex переключит их на 48 кГц на следующей паузе",
     ),
+    ("Idle", "Не активно"),
+    ("Active · {} kHz", "Активно · {} кГц"),
+    ("Waiting for a pause", "Ожидает паузы"),
+    ("24 kHz", "24 кГц"),
+    ("Blocked by macOS", "Заблокировано macOS"),
+    (
+        "Switches to 48 kHz when Hex uses the AirPods microphone",
+        "Переключается на 48 кГц, когда Hex использует микрофон AirPods",
+    ),
 ];
 
 pub(super) const HUNGARIAN: &[(&str, &str)] = &[
@@ -164,6 +197,15 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "AirPods are at 24 kHz. Hex switches them to 48 kHz at the next pause",
         "Az AirPods 24 kHz-en szól. A Hex a következő szünetben 48 kHz-re váltja",
     ),
+    ("Idle", "Tétlen"),
+    ("Active · {} kHz", "Aktív · {} kHz"),
+    ("Waiting for a pause", "Szünetre vár"),
+    ("24 kHz", "24 kHz"),
+    ("Blocked by macOS", "A macOS letiltotta"),
+    (
+        "Switches to 48 kHz when Hex uses the AirPods microphone",
+        "48 kHz-re vált, amikor a Hex az AirPods mikrofonját használja",
+    ),
 ];
 
 pub(super) const TURKISH: &[(&str, &str)] = &[
@@ -198,5 +240,14 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     (
         "AirPods are at 24 kHz. Hex switches them to 48 kHz at the next pause",
         "AirPods 24 kHz'de. Hex bir sonraki duraklamada 48 kHz'e geçirir",
+    ),
+    ("Idle", "Boşta"),
+    ("Active · {} kHz", "Etkin · {} kHz"),
+    ("Waiting for a pause", "Duraklama bekleniyor"),
+    ("24 kHz", "24 kHz"),
+    ("Blocked by macOS", "macOS tarafından engellendi"),
+    (
+        "Switches to 48 kHz when Hex uses the AirPods microphone",
+        "Hex AirPods mikrofonunu kullandığında 48 kHz'e geçer",
     ),
 ];
