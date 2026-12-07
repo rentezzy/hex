@@ -44,6 +44,9 @@ pub(crate) fn apply_bluetooth_audio(settings: &AppSettings) {
     #[cfg(target_os = "macos")]
     {
         if airpods_changed {
+            // Keep AirPods in stereo stands down while this is on, and
+            // `labs::apply` ran before this flag changed.
+            crate::audio::airpods_stereo::reconcile();
             crate::audio::notify_input_route_changed();
         }
         if airpods_changed || warm_changed {
