@@ -1165,7 +1165,6 @@ impl SharedCaptureTelemetry {
                 y,
                 shift_only,
             } => {
-                *unpoison(&self.pointer_screen) = [x as f32, y as f32];
                 self.track_ink_at(t_ms, (x, y), shift_only);
             }
             InputEvent::Laser { t_ms, x, y } => {
@@ -1217,6 +1216,7 @@ impl SharedCaptureTelemetry {
     }
 
     pub fn track_ink_at(&self, t_ms: u64, (x, y): (f64, f64), shift_held: bool) {
+        *unpoison(&self.pointer_screen) = [x as f32, y as f32];
         let prev = self.shift_held.load(Ordering::Acquire) || unpoison(&self.live_ink).is_some();
         track_shift_ink_at(self, t_ms, (x, y), shift_held, prev);
     }

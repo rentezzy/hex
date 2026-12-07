@@ -93,6 +93,11 @@ impl HostedInput {
         }
     }
 
+    /// The host's own window took the last press (a button, a picker row), so it starts no ink.
+    pub fn press_taken(&mut self) {
+        self.inking = false;
+    }
+
     /// Whether `modifiers` ink: `⇧` alone, once a left press with it started ink. Anything else
     /// ends that ink.
     fn shift_ink(&mut self, modifiers: Modifiers, left_down: bool) -> bool {
@@ -321,6 +326,16 @@ mod tests {
         assert!(!press(&mut input, false, false, SHIFT));
         assert!(!moved(&mut input, SHIFT));
         assert!(!moved(&mut input, Modifiers::default()));
+        assert!(!moved(&mut input, SHIFT));
+        assert!(press(&mut input, true, false, SHIFT));
+        assert!(moved(&mut input, SHIFT));
+    }
+
+    #[test]
+    fn a_shift_press_the_host_takes_starts_no_ink() {
+        let mut input = HostedInput::new();
+        assert!(press(&mut input, true, false, SHIFT));
+        input.press_taken();
         assert!(!moved(&mut input, SHIFT));
         assert!(press(&mut input, true, false, SHIFT));
         assert!(moved(&mut input, SHIFT));

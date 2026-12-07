@@ -2103,16 +2103,14 @@ impl LiveInput {
             let Some(raw_event) = target.rules.translate(t_ms, input) else {
                 continue;
             };
-            if on_capsule_pill
-                && matches!(
-                    raw_event,
-                    scrawl_capture::capture::InputEvent::ButtonDown { .. }
-                        | scrawl_capture::capture::InputEvent::Scroll { .. }
-                )
-            {
-                continue;
-            }
-            let Some(event) = picker.pen(raw_event) else {
+            use scrawl_capture::capture::InputEvent as E;
+            let pressed = matches!(raw_event, E::ButtonDown { .. });
+            let taken = on_capsule_pill && (pressed || matches!(raw_event, E::Scroll { .. }));
+            // A press the capsule or the picker takes never starts Shift ink.
+            let Some(event) = (!taken).then_some(raw_event).and_then(|e| picker.pen(e)) else {
+                if pressed {
+                    target.rules.press_taken();
+                }
                 continue;
             };
             let worked = matches!(
