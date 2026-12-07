@@ -1022,11 +1022,11 @@ impl SharedCaptureTelemetry {
     }
 
     pub fn shift_down(&self, t_ms: u64, screen_x: f64, screen_y: f64) {
-        if !self.contains_screen_point(screen_x, screen_y) {
-            return;
+        if self.contains_screen_point(screen_x, screen_y) {
+            let frame = *unpoison(&self.target_frame);
+            *unpoison(&self.shift_press) = Some((t_ms, screen_x, screen_y, frame));
+            self.track_ink_at(t_ms, (screen_x, screen_y), true);
         }
-        let frame = *unpoison(&self.target_frame);
-        *unpoison(&self.shift_press) = Some((t_ms, screen_x, screen_y, frame));
     }
 
     pub fn shift_up(&self) -> bool {
@@ -2355,6 +2355,64 @@ mod tests {
                 shortcut
             }] if shortcut == "⌘K"
         ));
+    }
+
+    #[test]
+    fn hosted_shift_inks_only_from_a_shift_left_press_until_shift_comes_up() {
+        use crate::hosted_input::{HostInput, HostedInput, Modifiers};
+        let telemetry = session(1000.0, 1000.0);
+        let mut rules = HostedInput::new();
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let mut feed = |t_ms, input| {
+            if let Some(event) = rules.translate(t_ms, input) {
+                telemetry.handle_input_with(event, |_, _| false);
+            }
+        };
+        let moved = |x, modifiers| HostInput::Moved {
+            x,
+            y: 200.0,
+            modifiers,
+        };
+        let button = |down, modifiers| HostInput::Button {
+            down,
+            right: false,
+            x: 100.0,
+            y: 200.0,
+            modifiers,
+        };
+        // ⇧ alone, moving: no ink, no pen tip, nothing recorded.
+        for (t, x) in [(10, 100.0), (20, 140.0), (30, 180.0)] {
+            feed(t, moved(x, shift));
+        }
+        assert!(unpoison(&telemetry.live_ink).is_none());
+        assert!(!telemetry.shift_held.load(Ordering::Acquire));
+        // ⇧ + left press: the stroke starts at the press and follows the pointer.
+        feed(40, button(true, shift));
+        assert!(telemetry.shift_held.load(Ordering::Acquire));
+        assert_eq!(unpoison(&telemetry.live_ink).as_ref().unwrap().pts.len(), 3);
+        feed(50, moved(140.0, shift));
+        feed(60, button(false, shift));
+        feed(70, moved(180.0, shift));
+        assert!(unpoison(&telemetry.live_ink).is_some());
+        // ⇧ comes up: the stroke is kept and the pointer is the app's again.
+        feed(
+            80,
+            HostInput::ModifiersChanged {
+                x: 180.0,
+                y: 200.0,
+                modifiers: Modifiers::default(),
+            },
+        );
+        assert!(!telemetry.shift_held.load(Ordering::Acquire));
+        assert!(unpoison(&telemetry.live_ink).is_none());
+        assert_eq!(unpoison(&telemetry.strokes).len(), 1);
+        feed(90, moved(300.0, shift));
+        assert!(unpoison(&telemetry.live_ink).is_none());
+        // The ⇧-press was the drawing's, never a click.
+        assert!(unpoison(&telemetry.events).is_empty());
     }
 
     #[test]
