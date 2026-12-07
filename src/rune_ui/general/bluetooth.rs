@@ -200,8 +200,7 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui, on_screen: bool) -> bool {
         && ui.live()
         && on_screen
         && ui.pane == Pane::General
-        && !ui.labs_open
-        && advanced_open(ui, Pane::General))
+        && !ui.labs_open)
     {
         return false;
     }
