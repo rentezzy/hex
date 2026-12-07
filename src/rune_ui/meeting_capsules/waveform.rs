@@ -329,13 +329,25 @@ fn either_track_lights_the_same_field_and_silence_parks_it() {
 }
 
 pub(super) fn poll(c: &mut Capsule, _: f64, tx: &mut rune::Tx) -> bool {
-    let Some((changed, moving)) = feed(c, Instant::now(), meeting::track_levels) else {
+    poll_at(c, Instant::now(), meeting::track_levels, tx)
+}
+
+pub(super) fn poll_at(
+    c: &mut Capsule,
+    now: Instant,
+    levels: impl FnOnce() -> [f32; 2],
+    tx: &mut rune::Tx,
+) -> bool {
+    let moving_before = c.waveform.as_ref().is_some_and(|w| w.presence.x > 0.0);
+    let Some((changed, moving)) = feed(c, now, levels) else {
         return false;
     };
     if c.waveform.is_some() {
         tx.wake_after(Duration::from_millis(if moving { 16 } else { 50 }));
     }
-    changed
+    // The compositor owns subsequent waveform frames. Only waking a parked
+    // field or removing its slot needs a UI commit.
+    changed && (!moving_before || c.waveform.is_none())
 }
 
 /// One sample of the field at `now`: whether what it draws changed, and
@@ -384,19 +396,34 @@ pub(super) fn fit(c: &mut Capsule) {
 }
 
 #[derive(Default)]
-pub(super) struct Ink(Field);
+pub(super) struct Ink {
+    field: Field,
+    moving: bool,
+}
 
 impl Compositor<Capsule> for Ink {
+    fn release_gpu(&mut self) {
+        self.field = Field::default();
+        self.moving = false;
+    }
+
+    fn animating(&self) -> bool {
+        self.moving
+    }
+
     fn render(&mut self, f: &mut Frame<'_, Capsule>) {
+        self.moving = false;
         f.draw_ui();
         let Some((rect, opacity)) = f.rt.presented(KEY) else {
-            self.0 = Field::default();
+            self.field = Field::default();
             return;
         };
         fit(&mut f.rt.state);
         let Some(wave) = f.rt.state.waveform.as_mut() else {
+            self.field = Field::default();
             return;
         };
+        self.moving = wave.presence.x > 0.0 || wave.cooling.is_some();
         wave.reduced = f.rt.reduced_motion;
         // The field is composited after the UI, so it must inherit the
         // header's presented opacity explicitly during the offer handoff.
@@ -404,7 +431,7 @@ impl Compositor<Capsule> for Ink {
         let Some(mut drawn) = wave.drawn.take() else {
             return;
         };
-        self.0.paint(f, rect, opacity, &mut drawn);
+        self.field.paint(f, rect, opacity, &mut drawn);
         if let Some(wave) = f.rt.state.waveform.as_mut() {
             wave.drawn = Some(drawn);
         }

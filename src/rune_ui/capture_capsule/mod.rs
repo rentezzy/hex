@@ -850,6 +850,7 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
         } else {
             s.scope = None;
             overlay.hide();
+            s.live.thumb = None;
         }
     }
     crate::capture_host::set_capsule_pill(

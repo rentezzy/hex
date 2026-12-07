@@ -13,7 +13,7 @@ use super::Ui;
 use super::controls::{
     CardRow, METRICS, Paint, described_row, folding, section_with, segmented, setting_row,
 };
-use super::general::{advanced_open, advanced_toggle};
+use super::general::{advanced_open, disclosure_toggle};
 use super::lists::inline_slider;
 use super::sidebar::Pane;
 use crate::app_settings::{
@@ -240,7 +240,7 @@ pub(super) fn section(ui: &Ui, p: Paint) -> El {
         rows.push(folding("post-process-advanced", advanced));
     }
     let accessory = if custom {
-        advanced_toggle(ui, p, Pane::Output)
+        disclosure_toggle(ui, p, Pane::Output, tr("Advanced"))
     } else {
         el().key("advanced-toggle")
     };

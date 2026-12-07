@@ -86,6 +86,8 @@ pub(super) struct BluetoothPolicy {
     /// When holding the headset warm last failed, such as while it is
     /// disconnected, so the owner doesn't look it up on every pass.
     warm_failed_at: Option<Instant>,
+    /// Labs › Keep AirPods in stereo as the owner last saw it.
+    stereo_enabled: Option<bool>,
     #[cfg(test)]
     keep_warm: Option<bool>,
     /// Tests hold a fake warm hold instead of a headset's.
@@ -518,6 +520,18 @@ pub(super) fn open_initial_input_with(
     )
 }
 
+#[cfg(target_os = "macos")]
+fn stereo_hfp_engaged(input: &RecoveringAudioInput) -> bool {
+    input
+        .device_uid()
+        .is_some_and(crate::audio::airpods_stereo::is_engaged_for_uid)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn stereo_hfp_engaged(_input: &RecoveringAudioInput) -> bool {
+    false
+}
+
 impl super::Owner {
     /// Whether the input is let go between dictations: Turn off the mic
     /// when not dictating, except for a Bluetooth headset that Keep
@@ -551,7 +565,12 @@ impl super::Owner {
 
     /// Whether ending or cancelling a capture on a Bluetooth microphone must
     /// sequence stream close / burst window before resuming paused media.
+    /// While Stereo HFP holds the headset, closing Hex's stream would not
+    /// return it to A2DP anyway, so keep the stop tone and skip the burst.
     pub(super) fn teardowns_bluetooth(&self) -> bool {
+        if stereo_hfp_engaged(&self.input) {
+            return false;
+        }
         self.is_bluetooth()
     }
 
@@ -608,6 +627,7 @@ impl super::Owner {
         tail: Duration,
         reply: SyncSender<Finish>,
     ) {
+        crate::audio::airpods_stereo::note_dictation_activity();
         self.capture.limit_stream_to(at, tail);
         self.drain_through(at);
         let bluetooth = self.teardowns_bluetooth();
@@ -642,6 +662,7 @@ impl super::Owner {
             super::CaptureSlot::Recording { .. } => self.capture.finish_with_tail(at, tail),
             super::CaptureSlot::Idle => Finish::Discard,
         };
+        crate::audio::airpods_stereo::note_dictation_finished();
         self.leave();
         if bluetooth {
             self.teardown_bluetooth_environment(environment, announced);
@@ -702,6 +723,19 @@ impl super::Owner {
                 .refresh_warm(now, self.input.is_active());
         }
         self.reconcile_warm_hold();
+        let stereo = crate::labs::airpods_stereo();
+        if self.input_idle() {
+            let changed = self
+                .bluetooth_policy
+                .stereo_enabled
+                .replace(stereo)
+                .is_some_and(|previous| previous != stereo);
+            // Release the stream admission before changing profiles. An active
+            // dictation keeps its stream until its normal finish path.
+            if changed && self.is_bluetooth() && self.input.is_active() {
+                self.close_input();
+            }
+        }
         self.input
             .request_voice_isolation(crate::labs::voice_isolation(), self.input_idle());
         let releases_idle = self.releases_idle();

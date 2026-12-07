@@ -301,7 +301,7 @@ pub struct AppSettings {
     /// System default records from the built-in microphone, else another
     /// real input, rather than a Bluetooth default.
     pub avoid_bluetooth_microphone: bool,
-    /// General › Advanced › Bluetooth audio (`bluetooth_audio`, macOS).
+    /// General › Bluetooth audio (`bluetooth_audio`, macOS).
     pub airpods_high_quality: bool,
     pub keep_bluetooth_mic_warm: bool,
     pub bluetooth_warm_timeout_minutes: u32,

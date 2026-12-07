@@ -1,4 +1,4 @@
-//! General › Advanced › Bluetooth audio: keeping headsets out of call
+//! General › Bluetooth audio: keeping headsets out of call
 //! audio, High-quality AirPods audio and the warm headset microphone
 //! (macOS), and a live status row for what High-quality AirPods audio is
 //! doing.

@@ -18,6 +18,7 @@ static AVOID_BLUETOOTH_MICROPHONE: AtomicBool = AtomicBool::new(true);
 pub fn set_avoid_bluetooth_microphone(avoid: bool) {
     if AVOID_BLUETOOTH_MICROPHONE.swap(avoid, Ordering::AcqRel) != avoid {
         INPUT_ROUTE_GENERATION.fetch_add(1, Ordering::AcqRel);
+        super::airpods_stereo::poke();
     }
 }
 
@@ -27,6 +28,7 @@ pub(super) fn avoid_bluetooth_microphone() -> bool {
 
 pub fn notify_audio_service_restarted() {
     AUDIO_SERVICE_RESTART_GENERATION.fetch_add(1, Ordering::AcqRel);
+    super::airpods_stereo::poke();
 }
 
 pub fn audio_service_restart_generation() -> u64 {
@@ -52,6 +54,7 @@ pub(crate) fn notify_input_route_changed() {
     // it so its warm hold follows the headset (connected, gone, or another).
     #[cfg(target_os = "macos")]
     crate::dictation::audio::notify_policy_changed();
+    super::airpods_stereo::poke();
 }
 
 static OUTPUT_ROUTE_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -73,6 +76,7 @@ pub fn output_route_generation() -> u64 {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) fn notify_output_route_changed() {
     OUTPUT_ROUTE_GENERATION.fetch_add(1, Ordering::AcqRel);
+    super::airpods_stereo::poke();
 }
 
 /// Registers the CoreAudio listeners behind [`audio_service_restart_generation`]

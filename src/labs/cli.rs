@@ -317,11 +317,11 @@ const GRADUATED: [(&str, &str); 37] = [
     ),
     (
         "airpods-high-quality",
-        "airpods-high-quality graduated: High-quality AirPods audio is in General › Advanced › Bluetooth audio on macOS, or hex settings set airpods_high_quality true",
+        "airpods-high-quality graduated: High-quality AirPods audio is in General › Bluetooth audio on macOS, or hex settings set airpods_high_quality true",
     ),
     (
         "keep-bluetooth-mic-warm",
-        "keep-bluetooth-mic-warm graduated: Keep Bluetooth microphone warm is in General › Advanced › Bluetooth audio on macOS, or hex settings set keep_bluetooth_mic_warm true",
+        "keep-bluetooth-mic-warm graduated: Keep Bluetooth microphone warm is in General › Bluetooth audio on macOS, or hex settings set keep_bluetooth_mic_warm true",
     ),
 ];
 

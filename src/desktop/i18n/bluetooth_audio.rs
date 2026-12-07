@@ -1,4 +1,4 @@
-//! General › Advanced › Bluetooth audio strings: the card's title, its
+//! General › Bluetooth audio strings: the card's title, its
 //! High-quality AirPods audio and Keep Bluetooth microphone warm rows, the
 //! warm timeout, and the live status note.
 //!

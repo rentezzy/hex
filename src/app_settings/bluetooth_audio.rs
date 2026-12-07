@@ -1,4 +1,4 @@
-//! General › Advanced › Bluetooth audio, graduated from Labs on macOS:
+//! General › Bluetooth audio, graduated from Labs on macOS:
 //! `airpods_high_quality` holds AirPods Pro 2, AirPods 4, and later in 48 kHz
 //! Stereo HFP while Hex records from them, `keep_bluetooth_mic_warm` keeps a
 //! Bluetooth dictation microphone open between dictations, and

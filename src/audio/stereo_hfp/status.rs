@@ -1,5 +1,5 @@
 //! Bluetooth audio's live status for High-quality AirPods audio: what the
-//! headset is doing right now, as General › Advanced shows it.
+//! headset is doing right now, as General › Bluetooth audio shows it.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
