@@ -73,6 +73,9 @@ const SETTLE: Duration = Duration::from_millis(60);
 const INPUT_IDLE_WAIT: Duration = Duration::from_millis(300);
 /// How long the plugin may take to report A2DP after `btfo = 0`.
 const A2DP_WAIT: Duration = Duration::from_millis(1000);
+/// How long a bounced headset rests in A2DP before it is switched again, so
+/// macOS has put its media level back.
+const A2DP_SETTLE: Duration = Duration::from_millis(500);
 const POLL: Duration = Duration::from_millis(20);
 /// How often a release the plugin ignored is tried again.
 const RETRY: Duration = Duration::from_secs(2);
@@ -90,6 +93,9 @@ const ENGAGE_TIMEOUT: Duration = SCO_WAIT
     .saturating_add(A2DP_WAIT)
     .saturating_add(INPUT_IDLE_WAIT)
     .saturating_add(A2DP_WAIT)
+    // A stale-call-audio bounce: its own wait for A2DP, and the rest after.
+    .saturating_add(A2DP_WAIT)
+    .saturating_add(A2DP_SETTLE)
     .saturating_add(Duration::from_millis(500));
 
 enum Request {
@@ -642,7 +648,7 @@ impl Worker {
             self.stuck.remove(&output);
         }
         if !self.engaged.contains_key(&output) && hardware::profile(output) == Some(SCO) {
-            match self.left_call_audio(output, input) {
+            match self.left_call_audio(output, input, cancelled) {
                 CallAudio::Left => {}
                 CallAudio::OtherApp => {
                     tracing::info!(
@@ -722,11 +728,16 @@ impl Worker {
     /// upstream's Keep AirPods in stereo bounces it, and one that still stays
     /// counts as another app's from then on. Anything that can't be read
     /// counts as another app's, so Hex never fights it.
-    fn left_call_audio(&mut self, output: AudioObjectID, input: AudioObjectID) -> CallAudio {
+    fn left_call_audio(
+        &mut self,
+        output: AudioObjectID,
+        input: AudioObjectID,
+        cancelled: &AtomicBool,
+    ) -> CallAudio {
         let own = std::process::id() as i32;
-        let Some(recorders) =
-            uid_of(input).and_then(|uid| crate::microphone_activity::input_recorders(&uid).ok())
-        else {
+        let read =
+            || uid_of(input).and_then(|uid| crate::microphone_activity::input_recorders(&uid).ok());
+        let Some(recorders) = read() else {
             return CallAudio::OtherApp;
         };
         if recorders.iter().any(|&pid| pid != own) {
@@ -735,17 +746,34 @@ impl Worker {
         if recorders.contains(&own) {
             return CallAudio::Hex;
         }
-        let left = || poll(A2DP_WAIT, || hardware::profile(output) != Some(SCO));
-        if left() {
+        // Bounced once already and still there: no second wait.
+        if self.stuck.contains(&output) {
+            return CallAudio::OtherApp;
+        }
+        if poll(A2DP_WAIT, || hardware::profile(output) != Some(SCO)) {
             return CallAudio::Left;
         }
-        if !self.stuck.insert(output) {
+        self.stuck.insert(output);
+        // Still nobody's, and nothing runs its input, which `btfo = 0` would
+        // wait for: a recorder that started during the wait keeps its call.
+        if cancelled.load(Ordering::Acquire)
+            || hardware::is_running(input)
+            || read().is_none_or(|recorders| !recorders.is_empty())
+        {
             return CallAudio::OtherApp;
         }
         tracing::info!(
             "the headset stayed in call audio with nobody recording; switching it back once"
         );
-        if hardware::set_format(output, Format::A2dp) == 0 && left() {
+        if hardware::set_format(output, Format::A2dp) == 0
+            && poll(A2DP_WAIT, || {
+                !hardware::is_alive(output) || hardware::profile(output) == Some(A2DP)
+            })
+            && hardware::is_alive(output)
+        {
+            // macOS puts the media level back a moment after A2DP returns,
+            // before the volume guard reads it for the switch.
+            std::thread::sleep(A2DP_SETTLE);
             self.stuck.remove(&output);
             return CallAudio::Left;
         }

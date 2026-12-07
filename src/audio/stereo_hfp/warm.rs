@@ -112,6 +112,21 @@ impl Warm {
     }
 }
 
+/// Whether a headset in call audio is a stale link the engage bounces once
+/// ([`Worker::left_call_audio`]): nobody records from it and it wasn't
+/// bounced in vain before. Another app's call keeps the hold waiting.
+fn stale_call(
+    input: AudioObjectID,
+    output: AudioObjectID,
+    stuck: &std::collections::HashSet<AudioObjectID>,
+) -> bool {
+    !stuck.contains(&output)
+        && !hardware::is_running(input)
+        && hardware::uid_of(input)
+            .and_then(|uid| crate::microphone_activity::input_recorders(&uid).ok())
+            .is_some_and(|recorders| recorders.is_empty())
+}
+
 /// The headset's output when High-quality AirPods audio switches it.
 fn switches(output: Option<AudioObjectID>) -> Option<AudioObjectID> {
     output.filter(|&output| {
@@ -234,6 +249,7 @@ impl Worker {
             .collect();
         let capturing = !super::may_reopen();
         let engaged: Vec<AudioObjectID> = self.engaged.keys().copied().collect();
+        let stuck = self.stuck.clone();
         let ready: Vec<AudioObjectID> = self
             .warm
             .iter_mut()
@@ -253,7 +269,8 @@ impl Worker {
                     || retrying.contains(&output)
                     || !hardware::stereo_hfp_allowed(output)
                     || hardware::is_running(output)
-                    || hardware::profile(output) == Some(SCO)
+                    || (hardware::profile(output) == Some(SCO)
+                        && !stale_call(input, output, &stuck))
                 {
                     warm.idle_since = None;
                     return None;
