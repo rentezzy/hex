@@ -383,6 +383,8 @@ struct Worker {
     next_audit: Option<Instant>,
     /// Warm holds, by headset input.
     warm: HashMap<AudioObjectID, warm::Warm>,
+    /// Headsets a stale-call-audio bounce failed to free, not bounced again.
+    stuck: std::collections::HashSet<AudioObjectID>,
     volume: volume::Guard,
     queued: VecDeque<Request>,
 }
@@ -636,6 +638,9 @@ impl Worker {
             );
             return Outcome::Waiting { blocked: true };
         }
+        if hardware::profile(output) != Some(SCO) {
+            self.stuck.remove(&output);
+        }
         if !self.engaged.contains_key(&output) && hardware::profile(output) == Some(SCO) {
             match self.left_call_audio(output, input) {
                 CallAudio::Left => {}
@@ -712,10 +717,12 @@ impl Worker {
     /// call keeps recording from it. Hex's own stream that still runs (a
     /// replacement opens before the stream it replaces stops) is Hex's, and
     /// the switch waits for the next pause. Hex's own stream that just
-    /// closed lets it go a moment later. Anything that can't be read, or a
-    /// headset that stays in call audio with nobody recording, counts as
-    /// another app's, so Hex never fights it.
-    fn left_call_audio(&self, output: AudioObjectID, input: AudioObjectID) -> CallAudio {
+    /// closed lets it go a moment later. A headset that stays in call audio
+    /// with nobody recording is a stale link: it is switched back once, as
+    /// upstream's Keep AirPods in stereo bounces it, and one that still stays
+    /// counts as another app's from then on. Anything that can't be read
+    /// counts as another app's, so Hex never fights it.
+    fn left_call_audio(&mut self, output: AudioObjectID, input: AudioObjectID) -> CallAudio {
         let own = std::process::id() as i32;
         let Some(recorders) =
             uid_of(input).and_then(|uid| crate::microphone_activity::input_recorders(&uid).ok())
@@ -728,11 +735,22 @@ impl Worker {
         if recorders.contains(&own) {
             return CallAudio::Hex;
         }
-        if poll(A2DP_WAIT, || hardware::profile(output) != Some(SCO)) {
-            CallAudio::Left
-        } else {
-            CallAudio::OtherApp
+        let left = || poll(A2DP_WAIT, || hardware::profile(output) != Some(SCO));
+        if left() {
+            return CallAudio::Left;
         }
+        if !self.stuck.insert(output) {
+            return CallAudio::OtherApp;
+        }
+        tracing::info!(
+            "the headset stayed in call audio with nobody recording; switching it back once"
+        );
+        if hardware::set_format(output, Format::A2dp) == 0 && left() {
+            self.stuck.remove(&output);
+            return CallAudio::Left;
+        }
+        tracing::info!("the headset stayed in call audio after the bounce; leaving it as it is");
+        CallAudio::OtherApp
     }
 
     fn remove(&mut self, output: AudioObjectID) {
@@ -746,6 +764,7 @@ impl Worker {
         self.remove(output);
         self.recoveries.remove(&output);
         self.asks.remove(&output);
+        self.stuck.remove(&output);
         self.volume.forget(output);
     }
 }
