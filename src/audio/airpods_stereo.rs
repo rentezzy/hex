@@ -113,10 +113,12 @@ pub fn shutdown_best_effort() {
     worker::shutdown_best_effort();
 }
 
-/// Reads Labs › Stereo HFP through the gate the settings pane switches.
+/// Reads Labs › Stereo HFP through the gate the settings pane switches. It
+/// stands down while the fork's High-quality AirPods audio (`stereo_hfp`)
+/// owns the headset, so the two never fight over `btfo`.
 #[cfg(target_os = "macos")]
 fn lab_enabled() -> bool {
-    crate::labs::airpods_stereo()
+    crate::labs::airpods_stereo() && !crate::app_settings::airpods_high_quality()
 }
 
 /// Publishes the engaged headset for [`is_engaged_for_uid`], without taking a
