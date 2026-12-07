@@ -1092,7 +1092,7 @@ mod tests {
 
     #[test]
     fn most_accurate_needs_comparable_figures_only_with_benchmark_details() {
-        let cohere = transcription_models::definition(TranscriptionModelId::CohereTranscribe);
+        let cohere = transcription_models::definition(TranscriptionModelId::CohereTranscribe2);
         let badge = Some(Recommendation::MostAccurate);
         assert_eq!(shown_recommendation(badge, &cohere, "en", false), badge);
         assert_eq!(shown_recommendation(badge, &cohere, "en", true), None);
@@ -1186,7 +1186,7 @@ mod tests {
         );
         assert_eq!(shown.len(), 2);
         // A model being downloaded is named while the switch hides it.
-        let cohere = TranscriptionModelId::CohereTranscribe;
+        let cohere = TranscriptionModelId::CohereTranscribe2;
         assert_eq!(
             hidden_model(&shown, Some(cohere), None),
             Some((cohere, true))

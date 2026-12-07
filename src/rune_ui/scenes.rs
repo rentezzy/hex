@@ -302,7 +302,7 @@ pub(super) const SCENES: &[Scene] = &[
     }),
     ("picker-downloading", |ui| {
         *ui = portal_fixture();
-        picker::fixture(ui, Some(TranscriptionModelId::CohereTranscribe));
+        picker::fixture(ui, Some(TranscriptionModelId::CohereTranscribe2));
     }),
     // Labs › Parakeet Ultra: its card's details, credit, and published
     // benchmarks (lists Ultra only where the saved settings turn it on).

@@ -41,6 +41,8 @@ pub enum TranscriptionModelId {
     IvritWhisperLargeV3Turbo,
     SenseVoiceSmall,
     CohereTranscribe,
+    CohereTranscribe2,
+    CohereTranscribe2Nano,
     UnderdogBark3Pro,
     UnderdogBark3Clean,
     ParakeetUltra,
@@ -81,6 +83,8 @@ impl TranscriptionModelId {
             Self::IvritWhisperLargeV3Turbo => "ivrit_whisper_large_v3_turbo",
             Self::SenseVoiceSmall => "sense_voice_small",
             Self::CohereTranscribe => "cohere_transcribe",
+            Self::CohereTranscribe2 => "cohere_transcribe_2",
+            Self::CohereTranscribe2Nano => "cohere_transcribe_2_nano",
             Self::UnderdogBark3Pro => "underdog_bark_3_pro",
             Self::UnderdogBark3Clean => "underdog_bark_3_clean",
             Self::ParakeetUltra => "parakeet_ultra",
@@ -123,6 +127,8 @@ impl FromStr for TranscriptionModelId {
             "ivrit_whisper_large_v3_turbo" => Ok(Self::IvritWhisperLargeV3Turbo),
             "sense_voice_small" => Ok(Self::SenseVoiceSmall),
             "cohere_transcribe" => Ok(Self::CohereTranscribe),
+            "cohere_transcribe_2" => Ok(Self::CohereTranscribe2),
+            "cohere_transcribe_2_nano" => Ok(Self::CohereTranscribe2Nano),
             "underdog_bark_3_pro" => Ok(Self::UnderdogBark3Pro),
             "underdog_bark_3_clean" => Ok(Self::UnderdogBark3Clean),
             "parakeet_ultra" => Ok(Self::ParakeetUltra),
@@ -243,7 +249,7 @@ pub fn all_models() -> Vec<ModelRef> {
 pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
     use Recommendation::{Fastest, MostAccurate, Recommended, Vocabulary};
     use TranscriptionModelId::{
-        CohereTranscribe, GigaAmV3, IvritWhisperLargeV3Turbo, KbWhisperMedium, NbWhisperMedium,
+        CohereTranscribe2, GigaAmV3, IvritWhisperLargeV3Turbo, KbWhisperMedium, NbWhisperMedium,
         ParakeetUnifiedEnglish, ParakeetV3, Qwen3Asr06B, Qwen3Asr17B, SenseVoiceSmall,
         WhisperLargeV3Turbo,
     };
@@ -251,7 +257,7 @@ pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
         AUTO_LANGUAGE => &[(WhisperLargeV3Turbo, Recommended), (Qwen3Asr06B, Fastest)],
         "en" => &[
             (ParakeetUnifiedEnglish, Recommended),
-            (CohereTranscribe, MostAccurate),
+            (CohereTranscribe2, MostAccurate),
             (WhisperLargeV3Turbo, Vocabulary),
         ],
         "zh" => &[
@@ -271,14 +277,14 @@ pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
             (SenseVoiceSmall, Fastest),
         ],
         "el" => &[
-            (CohereTranscribe, Recommended),
+            (CohereTranscribe2, Recommended),
             (WhisperLargeV3Turbo, Vocabulary),
         ],
         "fi" | "da" => &[(WhisperLargeV3Turbo, Recommended), (ParakeetV3, Fastest)],
         "mt" => &[(ParakeetV3, Recommended)],
         "ar" => &[
             (WhisperLargeV3Turbo, Recommended),
-            (CohereTranscribe, MostAccurate),
+            (CohereTranscribe2, MostAccurate),
         ],
         "tr" | "ms" | "fil" | "fa" | "mk" => &[(WhisperLargeV3Turbo, Recommended)],
         // FLEURS Hebrew test: 18.45% WER against stock Whisper's 29.69%.
@@ -305,7 +311,7 @@ pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
         ],
         "vi" => &[
             (Qwen3Asr06B, Recommended),
-            (CohereTranscribe, MostAccurate),
+            (CohereTranscribe2, MostAccurate),
             (WhisperLargeV3Turbo, Vocabulary),
         ],
         language if PARAKEET_V3_LANGUAGES.contains(&language) => {
@@ -329,11 +335,16 @@ pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
 /// Every available model in the picker's order for `language`: its
 /// recommendations first, each with its badge, then the other models that
 /// support it, then those that would change the language.
+/// Catalog models a newer one replaced in the picker. A saved selection still
+/// loads, and the picker keeps showing the model while it is in use.
+pub(crate) const SUPERSEDED: &[TranscriptionModelId] = &[TranscriptionModelId::CohereTranscribe];
+
 pub(crate) fn picker_models(language: &str) -> Vec<(ModelRef, Option<Recommendation>)> {
     let recommended = choices_for_runtime(language);
     let others = MODELS
         .iter()
         .filter(|model| model.available())
+        .filter(|model| !SUPERSEDED.contains(&model.id))
         .filter(|model| recommended.iter().all(|choice| choice.model.id != model.id));
     let (supporting, switching): (Vec<_>, Vec<_>) =
         others.partition(|model| model.supports_language(language));
@@ -454,8 +465,8 @@ pub fn max_audio_chunk_samples(architecture: &str, max_audio_ms: i64) -> Option<
     // own long-form loop also decodes a near-silent remainder, which it fills
     // with invented text (#1770).
     let maximum_ms = match (architecture, max_audio_ms) {
-        ("cohere_asr", limit) if limit > 0 => limit.min(35_000),
-        ("cohere_asr", _) => 35_000,
+        ("cohere_asr" | "cohere_v2", limit) if limit > 0 => limit.min(35_000),
+        ("cohere_asr" | "cohere_v2", _) => 35_000,
         ("whisper", limit) if limit > 0 => limit.min(30_000),
         ("whisper", _) => 30_000,
         (_, limit) => limit,
@@ -1269,7 +1280,7 @@ mod tests {
             TranscriptionModelId::ParakeetUnifiedEnglish
         );
         assert_eq!(english[0].recommendation, Recommendation::Recommended);
-        assert_eq!(english[1].model.id, TranscriptionModelId::CohereTranscribe);
+        assert_eq!(english[1].model.id, TranscriptionModelId::CohereTranscribe2);
         assert_eq!(english[1].recommendation, Recommendation::MostAccurate);
         let mandarin = choices_for_runtime("zh");
         assert_eq!(mandarin[0].model.id, TranscriptionModelId::Qwen3Asr06B);
@@ -1475,6 +1486,14 @@ mod tests {
             (TranscriptionModelId::SenseVoiceSmall, "sense_voice_small"),
             (TranscriptionModelId::CohereTranscribe, "cohere_transcribe"),
             (
+                TranscriptionModelId::CohereTranscribe2,
+                "cohere_transcribe_2",
+            ),
+            (
+                TranscriptionModelId::CohereTranscribe2Nano,
+                "cohere_transcribe_2_nano",
+            ),
+            (
                 TranscriptionModelId::UnderdogBark3Pro,
                 "underdog_bark_3_pro",
             ),
@@ -1594,12 +1613,12 @@ mod tests {
     fn weak_qwen_and_parakeet_languages_route_to_stronger_shipped_models() {
         use Recommendation::{Fastest, MostAccurate, Recommended, Vocabulary};
         use TranscriptionModelId::{
-            CohereTranscribe, ParakeetV3, Qwen3Asr06B, SenseVoiceSmall, WhisperLargeV3Turbo,
+            CohereTranscribe2, ParakeetV3, Qwen3Asr06B, SenseVoiceSmall, WhisperLargeV3Turbo,
         };
         assert_eq!(
             routing("el"),
             [
-                (CohereTranscribe, Recommended),
+                (CohereTranscribe2, Recommended),
                 (WhisperLargeV3Turbo, Vocabulary)
             ]
         );
@@ -1610,7 +1629,7 @@ mod tests {
             routing("ar"),
             [
                 (WhisperLargeV3Turbo, Recommended),
-                (CohereTranscribe, MostAccurate)
+                (CohereTranscribe2, MostAccurate)
             ]
         );
         for language in ["fi", "da"] {
@@ -1643,7 +1662,7 @@ mod tests {
             routing("vi"),
             [
                 (Qwen3Asr06B, Recommended),
-                (CohereTranscribe, MostAccurate),
+                (CohereTranscribe2, MostAccurate),
                 (WhisperLargeV3Turbo, Vocabulary)
             ]
         );
@@ -1668,12 +1687,40 @@ mod tests {
         }
         assert_eq!(
             recommended_selection("el").model,
-            TranscriptionModelId::CohereTranscribe
+            TranscriptionModelId::CohereTranscribe2
         );
         assert_eq!(
             recommended_selection("tr").model,
             TranscriptionModelId::WhisperLargeV3Turbo
         );
+    }
+
+    #[test]
+    fn cohere_transcribe_2_replaces_the_first_cohere_in_the_picker_only() {
+        for (language, _) in LANGUAGES {
+            let listed = picker_models(language);
+            assert!(
+                listed
+                    .iter()
+                    .all(|(model, _)| model.id != TranscriptionModelId::CohereTranscribe),
+                "{language}"
+            );
+            for id in [
+                TranscriptionModelId::CohereTranscribe2,
+                TranscriptionModelId::CohereTranscribe2Nano,
+            ] {
+                assert!(listed.iter().any(|(model, _)| model.id == id), "{language}");
+            }
+        }
+        // A saved `cohere_transcribe` still parses, loads, and validates.
+        let saved: TranscriptionModelId = "cohere_transcribe".parse().unwrap();
+        assert_eq!(saved, TranscriptionModelId::CohereTranscribe);
+        assert!(definition(saved).available());
+        let selection = TranscriptionSelection {
+            model: saved,
+            language: "en".to_owned(),
+        };
+        assert!(validate(&selection).is_ok());
     }
 
     #[test]
@@ -1684,7 +1731,10 @@ mod tests {
                 .map(|(model, recommendation)| (model.id, recommendation))
                 .collect::<Vec<_>>()
         };
-        let available = MODELS.iter().filter(|model| model.available()).count();
+        let available = MODELS
+            .iter()
+            .filter(|model| model.available() && !SUPERSEDED.contains(&model.id))
+            .count();
         for (language, _) in LANGUAGES {
             assert_eq!(ids(language).len(), available, "{language}");
         }
@@ -1693,7 +1743,7 @@ mod tests {
             greek[..2],
             [
                 (
-                    TranscriptionModelId::CohereTranscribe,
+                    TranscriptionModelId::CohereTranscribe2,
                     Some(Recommendation::Recommended)
                 ),
                 (
@@ -1725,6 +1775,15 @@ mod tests {
         assert_eq!(whisper.language_for("auto"), "auto");
         assert_eq!(qwen.language_for("auto"), "auto");
         assert_eq!(cohere.language_for("auto"), "en");
+        for id in [
+            TranscriptionModelId::CohereTranscribe2,
+            TranscriptionModelId::CohereTranscribe2Nano,
+        ] {
+            let cohere2 = definition(id);
+            assert_eq!(cohere2.language_for("auto"), "auto");
+            assert_eq!(cohere2.runtime_language_hint("auto"), None);
+            assert_eq!(cohere2.runtime_language_hint("en"), Some("en"));
+        }
         for model in MODELS.iter().filter(|model| model.available()) {
             for (language, _) in LANGUAGES {
                 let selection = TranscriptionSelection {
@@ -2303,6 +2362,9 @@ mod tests {
         );
         assert_eq!(max_audio_chunk_samples("cohere_asr", 0), Some(560_000));
         assert_eq!(max_audio_chunk_samples("cohere_asr", 10_000), Some(160_000));
+        assert_eq!(max_audio_chunk_samples("cohere_v2", 400_000), Some(560_000));
+        assert_eq!(max_audio_chunk_samples("cohere_v2", 0), Some(560_000));
+        assert_eq!(max_audio_chunk_samples("cohere_v2", 10_000), Some(160_000));
         assert_eq!(max_audio_chunk_samples("parakeet", 60_000), Some(960_000));
     }
 
