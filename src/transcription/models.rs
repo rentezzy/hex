@@ -332,19 +332,28 @@ pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
         .collect()
 }
 
+/// Catalog models a newer one replaced in the picker. A saved selection still
+/// loads, and the picker keeps listing the model while it is selected or
+/// downloaded, so it can be deleted ([`picker_models_keeping`]).
+pub(crate) const SUPERSEDED: &[TranscriptionModelId] = &[TranscriptionModelId::CohereTranscribe];
+
 /// Every available model in the picker's order for `language`: its
 /// recommendations first, each with its badge, then the other models that
 /// support it, then those that would change the language.
-/// Catalog models a newer one replaced in the picker. A saved selection still
-/// loads, and the picker keeps showing the model while it is in use.
-pub(crate) const SUPERSEDED: &[TranscriptionModelId] = &[TranscriptionModelId::CohereTranscribe];
-
 pub(crate) fn picker_models(language: &str) -> Vec<(ModelRef, Option<Recommendation>)> {
+    picker_models_keeping(language, |_| false)
+}
+
+/// [`picker_models`], also listing each [`SUPERSEDED`] model `keep` holds on to.
+pub(crate) fn picker_models_keeping(
+    language: &str,
+    keep: impl Fn(&ModelDefinition) -> bool,
+) -> Vec<(ModelRef, Option<Recommendation>)> {
     let recommended = choices_for_runtime(language);
     let others = MODELS
         .iter()
         .filter(|model| model.available())
-        .filter(|model| !SUPERSEDED.contains(&model.id))
+        .filter(|model| !SUPERSEDED.contains(&model.id) || keep(model))
         .filter(|model| recommended.iter().all(|choice| choice.model.id != model.id));
     let (supporting, switching): (Vec<_>, Vec<_>) =
         others.partition(|model| model.supports_language(language));

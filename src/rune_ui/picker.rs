@@ -357,10 +357,22 @@ pub(super) fn benchmark_detail(record: &BenchmarkRecord) -> String {
 
 pub(super) type PickerModel = (ModelRef, Option<transcription_models::Recommendation>);
 
+/// The catalog's models for `language`, with a replaced model kept while it
+/// is selected or downloaded, so it shows and can be deleted.
+fn listed(ui: &Ui, language: &str) -> Vec<PickerModel> {
+    transcription_models::picker_models_keeping(language, |model| {
+        model.id == ui.settings.transcription.model || is_downloaded(ui, model, language)
+    })
+}
+
 /// The picker's models for `language` in `sort`'s order, only those that
 /// support it when `supported_only`. Recommended keeps the catalog's order.
-fn arranged(language: &str, sort: Sort, supported_only: bool) -> Vec<PickerModel> {
-    let mut models = transcription_models::picker_models(language);
+fn arranged(
+    mut models: Vec<PickerModel>,
+    language: &str,
+    sort: Sort,
+    supported_only: bool,
+) -> Vec<PickerModel> {
     if supported_only {
         models.retain(|(model, _)| model.supports_language(language));
     }
@@ -379,9 +391,14 @@ fn arranged(language: &str, sort: Sort, supported_only: bool) -> Vec<PickerModel
 /// sort and language toggle.
 fn shown_models(ui: &Ui, language: &str) -> Vec<PickerModel> {
     let mut models = if sort_filter_on(ui) {
-        arranged(language, ui.picker.sort, ui.picker.supported_only)
+        arranged(
+            listed(ui, language),
+            language,
+            ui.picker.sort,
+            ui.picker.supported_only,
+        )
     } else {
-        transcription_models::picker_models(language)
+        listed(ui, language)
     };
     // Labs › Downloaded models only.
     if downloaded_filter(ui) {
@@ -658,11 +675,7 @@ pub(super) fn modal(ui: &Ui, p: Paint) -> Vec<El> {
     };
     let body = match view {
         View::Compare => {
-            let entries = facts::entries(
-                ui,
-                &language,
-                &transcription_models::picker_models(&language),
-            );
+            let entries = facts::entries(ui, &language, &listed(ui, &language));
             header = header
                 .pl(24.0)
                 .child(compare_heading(ui, p, &language, &mut menus));
@@ -826,7 +839,7 @@ fn sort_filter_row(ui: &Ui, p: Paint, language: &str) -> El {
 /// downloaded models take on disk and the toggle. It saves nothing.
 fn downloaded_row(ui: &Ui, p: Paint, language: &str) -> El {
     let total = downloaded_total(
-        &transcription_models::picker_models(language),
+        &listed(ui, language),
         |model| is_downloaded(ui, model, language),
         owned_by_hex,
     );
@@ -1001,10 +1014,20 @@ mod tests {
     fn recommended_keeps_the_catalogs_order_and_the_others_reorder_it() {
         for language in ["en", "ja", AUTO_LANGUAGE] {
             assert_eq!(
-                ids(&arranged(language, Sort::Recommended, false)),
+                ids(&arranged(
+                    transcription_models::picker_models(language),
+                    language,
+                    Sort::Recommended,
+                    false
+                )),
                 ids(&transcription_models::picker_models(language))
             );
-            let by_size = arranged(language, Sort::Size, false);
+            let by_size = arranged(
+                transcription_models::picker_models(language),
+                language,
+                Sort::Size,
+                false,
+            );
             let sizes: Vec<_> = by_size
                 .iter()
                 .map(|(model, _)| model.download_bytes())
@@ -1015,7 +1038,12 @@ mod tests {
                 "unknown sizes last"
             );
             assert!(sizes[..known].windows(2).all(|pair| pair[0] <= pair[1]));
-            let by_name = arranged(language, Sort::Name, false);
+            let by_name = arranged(
+                transcription_models::picker_models(language),
+                language,
+                Sort::Name,
+                false,
+            );
             assert!(
                 by_name
                     .windows(2)
@@ -1029,7 +1057,12 @@ mod tests {
     fn the_language_toggle_keeps_only_models_for_the_saved_language() {
         for language in ["en", "ja", "mt", AUTO_LANGUAGE] {
             let all = transcription_models::picker_models(language);
-            let supported = arranged(language, Sort::Recommended, true);
+            let supported = arranged(
+                transcription_models::picker_models(language),
+                language,
+                Sort::Recommended,
+                true,
+            );
             assert!(!supported.is_empty());
             assert_eq!(
                 supported.len(),
@@ -1042,7 +1075,12 @@ mod tests {
 
     #[test]
     fn a_hidden_preparing_or_active_model_is_named() {
-        let shown = arranged("ja", Sort::Recommended, true);
+        let shown = arranged(
+            transcription_models::picker_models("ja"),
+            "ja",
+            Sort::Recommended,
+            true,
+        );
         let hidden = TranscriptionModelId::ParakeetUnifiedEnglish;
         let visible = shown[0].0.id;
         assert!(!ids(&shown).contains(&hidden));
@@ -1163,6 +1201,25 @@ mod tests {
             TranscriptionModelId::WhisperLargeV3Turbo,
         ]);
         ui
+    }
+
+    #[test]
+    fn a_replaced_model_is_listed_only_while_selected_or_downloaded() {
+        let old = TranscriptionModelId::CohereTranscribe;
+        let has_old = |ui: &Ui| ids(&shown_models(ui, "en")).contains(&old);
+        let mut ui = ui_with_downloaded(false);
+        assert!(!has_old(&ui));
+        // Selected: its card shows, with the blurb naming its replacement.
+        ui.settings.transcription.model = old;
+        assert!(has_old(&ui));
+        // Downloaded but no longer selected: listed, so it can be deleted.
+        ui.settings.transcription.model = TranscriptionModelId::CohereTranscribe2;
+        ui.picker.installed = Some(vec![old]);
+        assert!(has_old(&ui));
+        assert!(
+            downloaded_total(&listed(&ui, "en"), |model| model.id == old, |_| true) > 0,
+            "its file counts toward what downloads take"
+        );
     }
 
     #[test]

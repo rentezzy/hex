@@ -231,6 +231,13 @@ const KB_WHISPER_MEDIUM_RECORD: BenchmarkRecord = BenchmarkRecord {
 /// French, German, Spanish, Portuguese, and Italian Granite trailed Parakeet
 /// v3 (7.08, 5.51, 4.69, 8.21, and 4.24% against 5.35, 5.17, 3.78, 4.91, and
 /// 3.06%), and in Japanese it tied Whisper turbo (5.04% CER against 5.02%).
+const GRANITE_SPEECH_5_RECORD: BenchmarkRecord = BenchmarkRecord {
+    value: 4.77,
+    language: "en",
+    utterances: Some(647),
+    ..GIGAAM_V3_RECORD
+};
+
 /// transcribe.cpp's published conversion benchmark for the Q8_0 file
 /// (`catalog/cohere-transcribe-2.0.json`, handy-computer/cohere-transcribe-2.0-gguf):
 /// LibriSpeech test-clean in full, batch 8, no timestamps, the `en` hint,
@@ -258,13 +265,6 @@ const COHERE_TRANSCRIBE_2_RECORD: BenchmarkRecord = BenchmarkRecord {
 const COHERE_TRANSCRIBE_2_NANO_RECORD: BenchmarkRecord = BenchmarkRecord {
     value: 1.59,
     ..COHERE_TRANSCRIBE_2_RECORD
-};
-
-const GRANITE_SPEECH_5_RECORD: BenchmarkRecord = BenchmarkRecord {
-    value: 4.77,
-    language: "en",
-    utterances: Some(647),
-    ..GIGAAM_V3_RECORD
 };
 
 /// `model`'s benchmark record, or `None` when the system manages the model
