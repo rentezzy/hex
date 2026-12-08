@@ -19,15 +19,15 @@ impl MacHost {
     }
 
     /// True while something waits on a permission answer: a row asking for
-    /// one is shown, Hex asked or is resetting one, its guide floats beside
-    /// System Settings, or dictation's own permissions are still missing.
+    /// one is shown (an ask or a stale grant is followed only there, so one
+    /// left unanswered doesn't keep polling), its guide floats beside System
+    /// Settings, Hex is bringing itself back from System Settings or
+    /// resetting one, or dictation's own permissions are still missing.
     fn watching_permissions(&self, state: &PlatformState) -> bool {
         !state.permissions_shown.is_empty()
-            || !state.permissions_asked.is_empty()
             || state.permissions.microphone != PermissionState::Ready
             || state.permissions.accessibility != PermissionState::Ready
             || self.returning.is_pending()
-            || self.stale.iter().any(StalePermissionTracker::is_waiting)
             || self.resetting.iter().any(|&resetting| resetting)
             || [
                 PermissionKind::Accessibility,

@@ -209,11 +209,10 @@ pub(super) fn update_shown_permissions(ui: &mut Ui) {
             shown.push(PermissionKind::Accessibility);
         }
         if ui.tour.is_none() && !ui.labs_open {
-            if ui.pane == Pane::Meetings
-                && super::meetings::available(ui)
-                && ui.meetings.view == super::meetings::View::Settings
-                && !ui.platform.system_audio
-            {
+            // Meetings' setup row and list notice, and Pause media's browser row.
+            let system_audio_row = (ui.pane == Pane::Meetings && super::meetings::available(ui))
+                || (ui.pane == Pane::General && ui.settings.pause_browser_media);
+            if system_audio_row && !ui.platform.system_audio {
                 shown.push(PermissionKind::SystemAudio);
             }
             #[cfg(hex_capture)]
