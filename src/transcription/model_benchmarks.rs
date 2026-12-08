@@ -103,10 +103,6 @@ const QWEN3_ASR_1_7B_RECORD: BenchmarkRecord = BenchmarkRecord {
     value: 7.14,
     ..QWEN3_ASR_RECORD
 };
-const SENSEVOICE_RECORD: BenchmarkRecord = BenchmarkRecord {
-    value: 10.12,
-    ..QWEN3_ASR_RECORD
-};
 const QWENCLEO_RECORD: BenchmarkRecord = BenchmarkRecord {
     dataset: Some("Author's Egyptian Arabic test"),
     source: Some("The model author's own evaluation"),
@@ -231,13 +227,6 @@ const KB_WHISPER_MEDIUM_RECORD: BenchmarkRecord = BenchmarkRecord {
 /// French, German, Spanish, Portuguese, and Italian Granite trailed Parakeet
 /// v3 (7.08, 5.51, 4.69, 8.21, and 4.24% against 5.35, 5.17, 3.78, 4.91, and
 /// 3.06%), and in Japanese it tied Whisper turbo (5.04% CER against 5.02%).
-const GRANITE_SPEECH_5_RECORD: BenchmarkRecord = BenchmarkRecord {
-    value: 4.77,
-    language: "en",
-    utterances: Some(647),
-    ..GIGAAM_V3_RECORD
-};
-
 /// transcribe.cpp's published conversion benchmark for the Q8_0 file
 /// (`catalog/cohere-transcribe-2.0.json`, handy-computer/cohere-transcribe-2.0-gguf):
 /// LibriSpeech test-clean in full, batch 8, no timestamps, the `en` hint,
@@ -267,6 +256,13 @@ const COHERE_TRANSCRIBE_2_NANO_RECORD: BenchmarkRecord = BenchmarkRecord {
     ..COHERE_TRANSCRIBE_2_RECORD
 };
 
+const GRANITE_SPEECH_5_RECORD: BenchmarkRecord = BenchmarkRecord {
+    value: 4.77,
+    language: "en",
+    utterances: Some(647),
+    ..GIGAAM_V3_RECORD
+};
+
 /// `model`'s benchmark record, or `None` when the system manages the model
 /// and publishes no figure (Apple Speech) or its card publishes no single
 /// comparable figure (Fluid Speech Pro).
@@ -274,7 +270,6 @@ pub fn benchmark(model: &ModelDefinition) -> Option<BenchmarkRecord> {
     match model.id {
         TranscriptionModelId::Qwen3Asr06B => Some(QWEN3_ASR_RECORD),
         TranscriptionModelId::Qwen3Asr17B => Some(QWEN3_ASR_1_7B_RECORD),
-        TranscriptionModelId::SenseVoiceSmall => Some(SENSEVOICE_RECORD),
         TranscriptionModelId::QwenCleoAsr17B => Some(QWENCLEO_RECORD),
         TranscriptionModelId::IvritWhisperLargeV3Turbo => Some(IVRIT_WHISPER_RECORD),
         TranscriptionModelId::ParakeetUltra => Some(PARAKEET_ULTRA_RECORD),
