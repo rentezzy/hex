@@ -47,6 +47,9 @@ use crate::desktop::onboarding::{
 use crate::macos_rune::RuntimeHandle;
 pub(super) use crate::macos_rune::{Request, ShortcutTarget};
 
+#[path = "macos_host_permissions.rs"]
+mod permissions;
+
 /// The window saves a recorded shortcut; the listener follows `settings.json`.
 pub(super) const HOST_SAVES_SHORTCUTS: bool = false;
 pub(super) const RECORDS_KEY_EVENTS: bool = false;
@@ -56,6 +59,13 @@ pub(super) const QUIT_IN_WINDOW: bool = false;
 
 /// How often the native host re-reads permissions and driver state.
 const PLATFORM_REFRESH: Duration = Duration::from_secs(1);
+/// How often permissions are re-read while nothing waits on one. Each read is
+/// four TCC round trips on the main thread, so a window left open at rest
+/// doesn't ask every tick.
+const PERMISSION_IDLE_REFRESH: Duration = Duration::from_secs(30);
+/// A wait between polls longer than the window's idle tick means it was
+/// hidden: it rereads permissions the moment it shows again.
+const POLL_GAP: Duration = Duration::from_secs(5);
 /// How often the Calendar card rereads EventKit when nothing changed, so
 /// started meetings leave the list.
 const CALENDAR_REFRESH: Duration = Duration::from_secs(30);
@@ -508,6 +518,9 @@ struct MacHost {
     login_checking: bool,
     folder_error: Option<String>,
     refresh_at: Instant,
+    /// When permissions are next re-read while nothing waits on one.
+    permissions_at: Instant,
+    polled_at: Instant,
     notes: Option<NotesAvailability>,
     meetings: MeetingFeed,
     practice: Option<PracticeFeed>,
@@ -539,6 +552,8 @@ impl MacHost {
             login_checking: false,
             folder_error: None,
             refresh_at: Instant::now(),
+            permissions_at: Instant::now(),
+            polled_at: Instant::now(),
             notes: None,
             meetings: MeetingFeed::default(),
             practice: None,
@@ -598,6 +613,7 @@ impl MacHost {
             PermissionKind::Microphone => {}
         }
         self.refresh_at = Instant::now();
+        self.permissions_at = Instant::now();
     }
 
     fn request_login(&mut self, request: LoginItemRequest) -> Result<(), String> {
@@ -778,11 +794,16 @@ impl NativeHost for MacHost {
         }
         // Show the result of an action at once, not on the next refresh.
         self.refresh_at = Instant::now();
+        self.permissions_at = Instant::now();
         Ok(())
     }
 
     fn poll(&mut self, state: &mut PlatformState) -> bool {
         let mut changed = false;
+        if self.polled_at.elapsed() > POLL_GAP {
+            self.permissions_at = Instant::now();
+        }
+        self.polled_at = Instant::now();
         for &kind in &state.permissions_shown {
             crate::desktop::permission_guide::clear_legacy_entries_async(kind);
         }
@@ -872,90 +893,7 @@ impl NativeHost for MacHost {
                 .ok()
                 .map(|logs| logs.join("live.ndjson")),
         );
-        let permissions = crate::desktop::onboarding::status_with_transcription_model(
-            state.permissions.transcription_model,
-        );
-        let system_audio = crate::meeting::system_audio_ready();
-        changed |= update(&mut state.permissions, permissions);
-        changed |= update(&mut state.system_audio, system_audio);
-        // Below 27.3 there is no marker to read or clear, so neither the stat
-        // nor the removal runs.
-        if state.accessibility_split {
-            if state.accessibility_restart_done
-                && permissions.accessibility == PermissionState::Ready
-            {
-                // The grant is in: a later revocation may spend another restart.
-                crate::desktop::onboarding::clear_post_event_restart();
-            }
-            changed |= update(
-                &mut state.accessibility_restart_done,
-                crate::desktop::onboarding::post_event_restart_recorded(),
-            );
-        }
-        // A Screen Recording guide has nothing left to point at once Hex can
-        // record, or knows it must restart to: the guide's own preflight
-        // keeps the answer it read at launch, so the read that saw the grant
-        // closes it. It is watched while it shows, like the pane's row.
-        let screen_recording_guide =
-            crate::desktop::permission_guide::active(PermissionKind::ScreenRecording);
-        let screen_access = if screen_recording_guide
-            || state
-                .permissions_shown
-                .contains(&PermissionKind::ScreenRecording)
-        {
-            crate::capture_host::screen_access_watched()
-        } else {
-            crate::capture_host::screen_access()
-        };
-        if screen_recording_guide
-            && crate::desktop::permission_guide::screen_recording_answered(screen_access)
-        {
-            crate::desktop::permission_guide::close(PermissionKind::ScreenRecording);
-        }
-        let asked_len = state.permissions_asked.len();
-        state.permissions_asked.retain(|kind| match kind {
-            PermissionKind::Microphone => permissions.microphone != PermissionState::Ready,
-            PermissionKind::Accessibility => permissions.accessibility != PermissionState::Ready,
-            PermissionKind::SystemAudio => !system_audio,
-            PermissionKind::ScreenRecording => {
-                screen_access == crate::capture_host::ScreenAccess::Off
-            }
-        });
-        changed |= state.permissions_asked.len() != asked_len;
-        let now = Instant::now();
-        let focus = (self.returning.is_pending()
-            || self.stale.iter().any(StalePermissionTracker::is_waiting))
-        .then(crate::desktop::permission_guide::settings_focus)
-        .unwrap_or_default();
-        let mut next_stale = Vec::new();
-        for (kind, untrusted) in [
-            (
-                PermissionKind::Accessibility,
-                matches!(
-                    permissions.accessibility,
-                    PermissionState::NeedsRequest | PermissionState::NeedsSettings
-                ),
-            ),
-            (PermissionKind::SystemAudio, !system_audio),
-            (PermissionKind::ScreenRecording, {
-                screen_access == crate::capture_host::ScreenAccess::Off
-            }),
-        ] {
-            let Some(slot) = stale_slot(kind) else {
-                continue;
-            };
-            if !untrusted && self.stale[slot].is_waiting() {
-                self.returning.note_granted(now);
-            }
-            if !self.resetting[slot] && self.stale[slot].poll(now, untrusted, focus) {
-                next_stale.push(kind);
-            }
-        }
-        if self.returning.poll(now, focus) {
-            tracing::info!("permission granted in System Settings; bringing Hex back");
-            crate::macos_rune::bring_window_forward();
-        }
-        changed |= update(&mut state.permissions_stale, next_stale);
+        changed |= self.poll_permissions(state);
         changed |= update(&mut state.login_item_checking, self.login_checking);
         changed |= update(
             &mut state.notes,
