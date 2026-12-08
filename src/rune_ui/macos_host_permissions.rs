@@ -1,6 +1,7 @@
 //! The macOS host's permission reads: four TCC round trips on the main
 //! thread each, so they run every refresh only while something waits on an
-//! answer, and otherwise every [`PERMISSION_IDLE_REFRESH`].
+//! answer, and otherwise every [`PERMISSION_IDLE_REFRESH`]. Annotate's
+//! Screen Recording read follows the same cadence.
 
 use std::time::Instant;
 
@@ -8,14 +9,14 @@ use super::{MacHost, PERMISSION_IDLE_REFRESH, PlatformState, stale_slot, update}
 use crate::desktop::onboarding::{PermissionKind, PermissionState, StalePermissionTracker};
 
 impl MacHost {
-    /// Rereads permissions when something waits on one or the idle refresh is
-    /// due. True when anything shown changed.
-    pub(super) fn poll_permissions(&mut self, state: &mut PlatformState) -> bool {
+    /// Whether this refresh rereads permissions: something waits on one or
+    /// the idle refresh is due. Starts the next idle interval when it does.
+    pub(super) fn permissions_due(&mut self, state: &PlatformState) -> bool {
         if !self.watching_permissions(state) && Instant::now() < self.permissions_at {
             return false;
         }
         self.permissions_at = Instant::now() + PERMISSION_IDLE_REFRESH;
-        self.refresh_permissions(state)
+        true
     }
 
     /// True while something waits on a permission answer: a row asking for
@@ -41,7 +42,7 @@ impl MacHost {
     /// Rereads every permission (TCC round trips on the main thread) and
     /// follows what changed: asked rows, guides, and the return from System
     /// Settings.
-    fn refresh_permissions(&mut self, state: &mut PlatformState) -> bool {
+    pub(super) fn refresh_permissions(&mut self, state: &mut PlatformState) -> bool {
         let mut changed = false;
         let permissions = crate::desktop::onboarding::status_with_transcription_model(
             state.permissions.transcription_model,

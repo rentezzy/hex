@@ -850,10 +850,11 @@ impl NativeHost for MacHost {
             changed = true;
         }
         let refresh = Instant::now() >= self.refresh_at;
+        let permissions = refresh && self.permissions_due(state);
         changed |= poll_voice_filter(state, refresh);
         #[cfg(hex_capture)]
         {
-            changed |= self.scrawl.poll(state, Instant::now() >= self.refresh_at);
+            changed |= self.scrawl.poll(state, refresh, permissions);
         }
         if Instant::now() < self.refresh_at {
             return changed;
@@ -893,7 +894,9 @@ impl NativeHost for MacHost {
                 .ok()
                 .map(|logs| logs.join("live.ndjson")),
         );
-        changed |= self.poll_permissions(state);
+        if permissions {
+            changed |= self.refresh_permissions(state);
+        }
         changed |= update(&mut state.login_item_checking, self.login_checking);
         changed |= update(
             &mut state.notes,
@@ -1261,8 +1264,9 @@ impl ScrawlHost {
     }
 
     /// The pane shows while the `capture` experiment is on; `refresh` also
-    /// rereads the permission and whether Scrawl runs.
-    fn poll(&mut self, state: &mut PlatformState, refresh: bool) -> bool {
+    /// rereads whether Scrawl runs, and `screen` the Screen Recording grant
+    /// (a TCC round trip, on the host's permission cadence).
+    fn poll(&mut self, state: &mut PlatformState, refresh: bool, screen: bool) -> bool {
         let mut changed = state.scrawl.is_none();
         let view = state.scrawl.get_or_insert_default();
         if let Some(choice) = self.folder_choice.as_ref().and_then(|p| p.poll()) {
@@ -1283,6 +1287,14 @@ impl ScrawlHost {
         if !(refresh || changed) {
             return changed;
         }
+        let running = crate::capture_host::scrawl_running();
+        changed |= update(&mut view.scrawl_running, running);
+        if !running {
+            changed |= update(&mut view.quitting_scrawl, false);
+        }
+        if !(screen || changed) {
+            return changed;
+        }
         // The row on screen follows the grant within seconds; without it an
         // idle read stands, so no helper runs just because a window polls.
         let screen = if state
@@ -1296,12 +1308,7 @@ impl ScrawlHost {
         let screen_recording = screen == crate::capture_host::ScreenAccess::Allowed;
         let needs_restart = screen == crate::capture_host::ScreenAccess::NeedsRestart;
         changed |= update(&mut view.screen_needs_restart, needs_restart);
-        let running = crate::capture_host::scrawl_running();
         changed |= update(&mut view.screen_recording, screen_recording);
-        changed |= update(&mut view.scrawl_running, running);
-        if !running {
-            changed |= update(&mut view.quitting_scrawl, false);
-        }
         changed
     }
 }
