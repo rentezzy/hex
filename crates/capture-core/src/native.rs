@@ -592,7 +592,7 @@ impl NativeStream {
                         writer.append(&sample, info.frame_status, info.display_time);
                     }
                     if let Some(tap) = &tap {
-                        tap.offer(&sample, info.frame_status);
+                        tap.offer(&sample, info.frame_status, info.display_time);
                     }
                 },
                 SCStreamOutputType::Screen,

@@ -665,7 +665,7 @@ pub(super) fn run_sampler(sampler: Sampler) -> Option<super::Movie> {
     let (shot_w, shot_h) = capture_size(&sampler_target, shot_edge);
     let shot_long_edge = shot_w.max(shot_h);
     let mut last_still: Option<(u64, capture_core::Image)> = None;
-    let mut awaiting_fresh: Option<(u64, Instant)> = None;
+    let mut awaiting_fresh: Option<(capture_core::HostTime, Instant)> = None;
     let mut last_sample = Instant::now()
         .checked_sub(FRAME_SAMPLE_INTERVAL)
         .unwrap_or_else(Instant::now);
@@ -720,8 +720,11 @@ pub(super) fn run_sampler(sampler: Sampler) -> Option<super::Movie> {
                         scrawl_log(format!("Sample filter update failed: {error}"));
                     }
                 }
-                // A frame from before the change may still show what is now left out.
-                awaiting_fresh = tap.as_ref().map(|tap| (tap.generation(), Instant::now()));
+                // A frame composited before the change may still show what is now left out. A
+                // window's own filter leaves nothing out, so its frames never wait.
+                if sampler_target.window_id.is_none() {
+                    awaiting_fresh = Some((capture_core::HostTime::now(), Instant::now()));
+                }
             }
             let Some(tap) = tap.as_ref() else {
                 return;
@@ -734,8 +737,8 @@ pub(super) fn run_sampler(sampler: Sampler) -> Option<super::Movie> {
             if prompts.showing() {
                 return;
             }
-            if let Some((seen, at)) = awaiting_fresh {
-                if tap.generation() == seen && at.elapsed() < FRESH_FRAME_WAIT {
+            if let Some((changed_at, at)) = awaiting_fresh {
+                if !tap.drawn_since(changed_at) && at.elapsed() < FRESH_FRAME_WAIT {
                     if urgent {
                         thread_urgent.store(true, Ordering::Release);
                     }

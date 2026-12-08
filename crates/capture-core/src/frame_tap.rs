@@ -18,6 +18,7 @@ use screencapturekit::stream::output_type::SCStreamOutputType;
 
 use crate::error::Error;
 use crate::screenshot::Image;
+use crate::time::HostTime;
 
 const BGRA: u32 = u32::from_be_bytes(*b"BGRA");
 
@@ -29,8 +30,15 @@ pub struct FrameTap {
 
 #[derive(Default)]
 struct Inner {
-    latest: Mutex<Option<Arc<CVPixelBuffer>>>,
+    latest: Mutex<Option<Held>>,
     seq: AtomicU64,
+}
+
+#[derive(Clone)]
+struct Held {
+    buffer: Arc<CVPixelBuffer>,
+    /// When the frame was composited, in Mach ticks.
+    shown: u64,
 }
 
 impl FrameTap {
@@ -39,23 +47,47 @@ impl FrameTap {
         Self::default()
     }
 
-    /// Keeps `sample` when it carries a complete frame, releasing the one before. Called on the
-    /// stream's queue, so it only swaps a retained pointer.
-    pub(crate) fn offer(&self, sample: &CMSampleBuffer, status: Option<SCFrameStatus>) {
-        if status != Some(SCFrameStatus::Complete) {
+    /// Keeps `sample` when it carries a picture, releasing the one before. `shown` is when it
+    /// was composited (Mach ticks; arrival when unknown). Called on the stream's queue, so it
+    /// only swaps a retained pointer.
+    pub(crate) fn offer(
+        &self,
+        sample: &CMSampleBuffer,
+        status: Option<SCFrameStatus>,
+        shown: Option<u64>,
+    ) {
+        if !status.is_some_and(SCFrameStatus::has_content) {
             return;
         }
         let Some(buffer) = sample.pixel_buffer() else {
             return;
         };
-        let old = self
-            .inner
+        let held = Held {
+            buffer: Arc::new(buffer),
+            shown: shown.unwrap_or_else(|| HostTime::now().ticks()),
+        };
+        let old = {
+            let mut latest = self
+                .inner
+                .latest
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            self.inner.seq.fetch_add(1, Ordering::AcqRel);
+            latest.replace(held)
+        };
+        drop(old);
+    }
+
+    /// Whether the held frame was composited at or after `at`: after a filter change, a frame
+    /// that already reflects it.
+    #[must_use]
+    pub fn drawn_since(&self, at: HostTime) -> bool {
+        self.inner
             .latest
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .replace(Arc::new(buffer));
-        self.inner.seq.fetch_add(1, Ordering::AcqRel);
-        drop(old);
+            .as_ref()
+            .is_some_and(|held| held.shown >= at.ticks())
     }
 
     /// Changes whenever the held frame does, so a host can reuse a still it already made.
@@ -73,7 +105,8 @@ impl FrameTap {
             .latest
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()?;
+            .clone()?
+            .buffer;
         rgba_from(&buffer, long_edge)
     }
 }
@@ -84,16 +117,14 @@ fn rgba_from(buffer: &CVPixelBuffer, long_edge: u32) -> Option<Image> {
     }
     let lock = buffer.lock_read_only().ok()?;
     let (src_w, src_h, stride) = (lock.width(), lock.height(), lock.bytes_per_row());
-    if src_w == 0 || src_h == 0 || stride < src_w * 4 {
+    let row = src_w.checked_mul(4)?;
+    let needed = stride.checked_mul(src_h)?;
+    if src_w == 0 || src_h == 0 || stride < row {
         return None;
     }
-    let base = lock.base_address();
-    if base.is_null() {
-        return None;
-    }
-    // SAFETY: the buffer stays locked for reading while `lock` lives, and its mapping spans
-    // `bytes_per_row * height` bytes from the base address.
-    let src = unsafe { std::slice::from_raw_parts(base, stride * src_h) };
+    // SAFETY: the buffer stays locked for reading, and nothing writes it, while `lock` lives.
+    let src = unsafe { lock.as_slice() }?;
+    let src = src.get(..needed)?;
     let (width, height) = fit(src_w as u32, src_h as u32, long_edge);
     Some(Image {
         width,
@@ -125,6 +156,14 @@ pub(crate) fn downscale_bgra(
     out_h: usize,
 ) -> Vec<u8> {
     let mut out = vec![0_u8; out_w * out_h * 4];
+    if (out_w, out_h) == (src_w, src_h) {
+        for (line, row) in out.chunks_exact_mut(out_w * 4).zip(src.chunks(stride)) {
+            for (px, bgra) in line.chunks_exact_mut(4).zip(row.chunks_exact(4)) {
+                px.copy_from_slice(&[bgra[2], bgra[1], bgra[0], 255]);
+            }
+        }
+        return out;
+    }
     let columns: Vec<(usize, usize)> = (0..out_w)
         .map(|x| {
             let x0 = x * src_w / out_w;
@@ -181,7 +220,7 @@ impl SampleStream {
         let millis = i64::try_from(every.as_millis().max(1)).unwrap_or(i64::MAX);
         let config = config
             .with_minimum_frame_interval(&CMTime::new(millis, 1_000))
-            .with_queue_depth(3)
+            .with_queue_depth(5)
             .with_pixel_format(PixelFormat::BGRA);
         let mut stream =
             SCStream::new(filter, &config).map_err(|error| Error::Start(error.to_string()))?;
@@ -190,8 +229,8 @@ impl SampleStream {
         let handler = stream
             .add_output_handler(
                 move |sample: CMSampleBuffer, _| {
-                    let status = sample.frame_info().and_then(|info| info.frame_status);
-                    feed.offer(&sample, status);
+                    let info = sample.frame_info().unwrap_or_default();
+                    feed.offer(&sample, info.frame_status, info.display_time);
                 },
                 SCStreamOutputType::Screen,
             )
@@ -235,9 +274,7 @@ impl SampleStream {
 
 impl Drop for SampleStream {
     fn drop(&mut self) {
-        if self.handler.is_some() {
-            let _ = self.stream.stop_capture();
-        }
+        let _ = self.stream.stop_capture();
         self.remove_handler();
     }
 }
