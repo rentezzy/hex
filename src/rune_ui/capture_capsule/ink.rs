@@ -2,7 +2,7 @@
 //! capture's target that draws what the pointer marks, as Scrawl's Metal
 //! overlay does. Shift-drawn ink holds 650 ms after it lifts, then fades;
 //! the laser trails a 0.42 s tapering tail with a soft glow and a hot core;
-//! a dot marks the pointer while a Shift-press stroke draws;
+//! a dot marks the pointer while Shift is held;
 //! and a full-screen capture's edges glow red for its first second.
 //!
 //! While Annotate draws (`capture_host::drawing`: its key held, or the

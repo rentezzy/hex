@@ -3,10 +3,8 @@
 //! Scrawl's app reads the mouse, keys and modifiers itself (a key tap, a global mouse monitor and
 //! an 8 ms poller). A host that runs the engine with `SharedResources::none()`, such as Hex,
 //! reports what its own tap sees instead, and these pure rules turn that into the
-//! [`InputEvent`]s Scrawl's taps and poller would have sent: a left press with `⇧` alone starts
-//! ink, which follows the pointer until `⇧` comes up (that press is part of the drawing), and only
-//! `⌘`/`⌃` chords are logged, never ordinary typing. Holding `⇧` alone draws nothing, so it types
-//! capitals and moves focus back as ever.
+//! [`InputEvent`]s Scrawl's taps and poller would have sent: `⇧` alone draws ink (a `⇧`-click is
+//! part of the drawing), and only `⌘`/`⌃` chords are logged, never ordinary typing.
 //! Ink thresholds and clicks on the host's own windows are then decided by
 //! [`SharedCaptureTelemetry::handle_input`](crate::capture::SharedCaptureTelemetry::handle_input)
 //! with [`is_real_ink`](crate::capture::is_real_ink)
@@ -70,12 +68,10 @@ pub enum HostInput {
 }
 
 /// Turns one host's events into engine events, remembering between them whether `⇧` is left
-/// over from a chord (such as the capture shortcut `⌥⇧S`), which must not start ink, and whether
-/// a `⇧`-left-press started ink that lasts until `⇧` comes up.
+/// over from a chord (such as the capture shortcut `⌥⇧S`), which must not start ink.
 #[derive(Debug, Default)]
 pub struct HostedInput {
     await_shift_release: bool,
-    inking: bool,
 }
 
 impl HostedInput {
@@ -89,25 +85,7 @@ impl HostedInput {
     pub fn with_shift_held(held: bool) -> Self {
         Self {
             await_shift_release: held,
-            inking: false,
         }
-    }
-
-    /// The host's own window took the last press (a button, a picker row), so it starts no ink.
-    pub fn press_taken(&mut self) {
-        self.inking = false;
-    }
-
-    /// Whether `modifiers` ink: `⇧` alone, once a left press with it started ink. Anything else
-    /// ends that ink.
-    fn shift_ink(&mut self, modifiers: Modifiers, left_down: bool) -> bool {
-        let pure = pure_shift_state(
-            modifiers.shift,
-            modifiers.others(),
-            &mut self.await_shift_release,
-        );
-        self.inking = pure && (self.inking || left_down);
-        self.inking
     }
 
     /// The engine event for `input` at `t_ms` on the capture's clock, if it makes one.
@@ -120,7 +98,11 @@ impl HostedInput {
                 y,
                 modifiers,
             } => {
-                let shift_only = self.shift_ink(modifiers, down && !right);
+                let shift_only = pure_shift_state(
+                    modifiers.shift,
+                    modifiers.others(),
+                    &mut self.await_shift_release,
+                );
                 Some(if down {
                     InputEvent::ButtonDown {
                         t_ms,
@@ -144,7 +126,11 @@ impl HostedInput {
                 t_ms,
                 x,
                 y,
-                shift_only: self.shift_ink(modifiers, false),
+                shift_only: pure_shift_state(
+                    modifiers.shift,
+                    modifiers.others(),
+                    &mut self.await_shift_release,
+                ),
             }),
             HostInput::Scroll { x, y, dx, dy } => {
                 (dx != 0.0 || dy != 0.0).then_some(InputEvent::Scroll { t_ms, x, y, dx, dy })
@@ -261,12 +247,41 @@ mod tests {
         }
     }
 
-    fn press(input: &mut HostedInput, down: bool, right: bool, modifiers: Modifiers) -> bool {
-        match input.translate(
+    #[test]
+    fn shift_alone_inks_but_shift_left_from_a_chord_does_not() {
+        let mut input = HostedInput::new();
+        assert!(moved(&mut input, SHIFT));
+        assert!(!moved(&mut input, Modifiers::default()));
+        // ⌥⇧S, then ⌥ comes up first: the ⇧ still held is the chord's, not ink.
+        assert!(!moved(&mut input, OPTION_SHIFT));
+        assert!(!moved(&mut input, SHIFT));
+        assert!(!moved(&mut input, Modifiers::default()));
+        assert!(moved(&mut input, SHIFT));
+    }
+
+    #[test]
+    fn a_capture_started_by_its_shortcut_waits_for_shift_to_come_up() {
+        // The first event a host sees may already be ⌥ coming up with ⇧ still held.
+        let mut input = HostedInput::with_shift_held(true);
+        assert!(!moved(&mut input, SHIFT));
+        assert!(!moved(&mut input, Modifiers::default()));
+        assert!(moved(&mut input, SHIFT));
+    }
+
+    #[test]
+    fn a_capture_started_without_shift_held_inks_from_the_first_stroke() {
+        let mut input = HostedInput::with_shift_held(false);
+        assert!(moved(&mut input, SHIFT));
+    }
+
+    #[test]
+    fn a_click_with_the_chords_shift_still_held_is_no_pin() {
+        let mut input = HostedInput::with_shift_held(true);
+        let click = |input: &mut HostedInput, down, modifiers| match input.translate(
             1,
             HostInput::Button {
                 down,
-                right,
+                right: false,
                 x: 0.0,
                 y: 0.0,
                 modifiers,
@@ -275,106 +290,39 @@ mod tests {
             Some(
                 InputEvent::ButtonDown { shift_only, .. } | InputEvent::ButtonUp { shift_only, .. },
             ) => shift_only,
-            other => panic!("not a button: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn holding_shift_alone_never_inks() {
-        let mut input = HostedInput::new();
-        assert!(!moved(&mut input, SHIFT));
-        assert!(!moved(&mut input, SHIFT));
-        assert!(!moved(&mut input, Modifiers::default()));
-        assert!(!moved(&mut input, SHIFT));
-    }
-
-    #[test]
-    fn a_shift_left_press_inks_until_shift_comes_up() {
-        let mut input = HostedInput::new();
-        assert!(!moved(&mut input, SHIFT));
-        // The press itself is the stroke's start.
-        assert!(press(&mut input, true, false, SHIFT));
-        assert!(moved(&mut input, SHIFT));
-        assert!(press(&mut input, false, false, SHIFT));
-        // Letting go of the button keeps the ink while ⇧ stays down, as before.
-        assert!(moved(&mut input, SHIFT));
-        // ⇧ comes up: back to normal, and ⇧ alone again draws nothing.
-        assert!(!moved(&mut input, Modifiers::default()));
-        assert!(!moved(&mut input, SHIFT));
-        assert!(!press(&mut input, true, false, Modifiers::default()));
-        assert!(!moved(&mut input, SHIFT));
-    }
-
-    #[test]
-    fn a_shift_right_press_or_another_modifier_never_starts_ink() {
-        let mut input = HostedInput::new();
-        assert!(!press(&mut input, true, true, SHIFT));
-        assert!(!moved(&mut input, SHIFT));
-        assert!(!press(&mut input, true, false, OPTION_SHIFT));
-        assert!(!moved(&mut input, OPTION_SHIFT));
-        // A modifier joining ⇧ mid-stroke ends the ink.
-        let mut input = HostedInput::new();
-        assert!(press(&mut input, true, false, SHIFT));
-        assert!(!moved(&mut input, OPTION_SHIFT));
-    }
-
-    #[test]
-    fn shift_left_from_a_chord_does_not_ink_until_it_comes_up() {
-        // ⌥⇧S, then ⌥ comes up first: the ⇧ still held is the chord's, not ink.
-        let mut input = HostedInput::with_shift_held(true);
-        assert!(!press(&mut input, true, false, SHIFT));
-        assert!(!press(&mut input, false, false, SHIFT));
-        assert!(!moved(&mut input, SHIFT));
-        assert!(!moved(&mut input, Modifiers::default()));
-        assert!(!moved(&mut input, SHIFT));
-        assert!(press(&mut input, true, false, SHIFT));
-        assert!(moved(&mut input, SHIFT));
-    }
-
-    #[test]
-    fn a_shift_press_the_host_takes_starts_no_ink() {
-        let mut input = HostedInput::new();
-        assert!(press(&mut input, true, false, SHIFT));
-        input.press_taken();
-        assert!(!moved(&mut input, SHIFT));
-        assert!(press(&mut input, true, false, SHIFT));
-        assert!(moved(&mut input, SHIFT));
-    }
-
-    #[test]
-    fn a_capture_started_without_shift_held_inks_from_the_first_shift_press() {
-        let mut input = HostedInput::with_shift_held(false);
-        assert!(press(&mut input, true, false, SHIFT));
+            other => panic!("{other:?}"),
+        };
+        assert!(!click(&mut input, true, SHIFT));
+        assert!(!click(&mut input, false, SHIFT));
+        // ⇧ comes up and goes down again: now it draws.
+        assert!(!click(&mut input, true, Modifiers::default()));
+        assert!(click(&mut input, true, SHIFT));
     }
 
     #[test]
     fn modifier_changes_move_the_ink_like_pointer_moves() {
         let mut input = HostedInput::new();
-        let changed = |input: &mut HostedInput| {
-            input.translate(
-                7,
-                HostInput::ModifiersChanged {
-                    x: 3.0,
-                    y: 4.0,
-                    modifiers: SHIFT,
-                },
-            )
-        };
-        let shift_moved = |shift_only| {
+        let event = input.translate(
+            7,
+            HostInput::ModifiersChanged {
+                x: 3.0,
+                y: 4.0,
+                modifiers: SHIFT,
+            },
+        );
+        assert_eq!(
+            event,
             Some(InputEvent::Move {
                 t_ms: 7,
                 x: 3.0,
                 y: 4.0,
-                shift_only,
+                shift_only: true
             })
-        };
-        assert_eq!(changed(&mut input), shift_moved(false));
-        assert!(press(&mut input, true, false, SHIFT));
-        assert_eq!(changed(&mut input), shift_moved(true));
+        );
     }
 
     #[test]
-    fn buttons_carry_whether_they_belong_to_shift_ink() {
+    fn buttons_carry_whether_shift_was_held_alone() {
         let mut input = HostedInput::new();
         let down = input.translate(
             5,

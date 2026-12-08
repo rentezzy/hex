@@ -300,7 +300,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Annotate", "Annotate"),
     ("Tap the shortcut to start recording. Talk as you go.", "Kayda başlamak için kısayola dokunun. Konuştukça anlatın."),
     ("While it records, hold the shortcut and move the pointer. No click needed.", "Kayıt sürerken kısayolu basılı tutup imleci hareket ettirin. Tıklamaya gerek yok."),
-    ("While it records, hold the shortcut and move the pointer. No click needed. Or hold Shift and drag.", "Kayıt sürerken kısayolu basılı tutup imleci hareket ettirin. Tıklamaya gerek yok. Ya da Shift'i basılı tutup sürükleyin."),
+    ("While it records, hold the shortcut and move the pointer. No click needed. Shift draws too.", "Kayıt sürerken kısayolu basılı tutup imleci hareket ettirin. Tıklamaya gerek yok. Shift ile de çizilir."),
     ("Pen", "Kalem"),
     ("Arrow", "Ok"),
     ("Box", "Kutu"),

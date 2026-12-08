@@ -300,7 +300,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Annotate", "Annotálás"),
     ("Tap the shortcut to start recording. Talk as you go.", "Koppintson a billentyűparancsra a felvétel indításához. Beszéljen menet közben."),
     ("While it records, hold the shortcut and move the pointer. No click needed.", "Felvétel közben tartsa nyomva a billentyűparancsot és mozgassa a mutatót. Kattintás nem kell."),
-    ("While it records, hold the shortcut and move the pointer. No click needed. Or hold Shift and drag.", "Felvétel közben tartsa nyomva a billentyűparancsot és mozgassa a mutatót. Kattintás nem kell. Vagy tartsa nyomva a Shiftet, és húzzon."),
+    ("While it records, hold the shortcut and move the pointer. No click needed. Shift draws too.", "Felvétel közben tartsa nyomva a billentyűparancsot és mozgassa a mutatót. Kattintás nem kell. A Shift is rajzol."),
     ("Pen", "Toll"),
     ("Arrow", "Nyíl"),
     ("Box", "Téglalap"),

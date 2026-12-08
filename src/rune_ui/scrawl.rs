@@ -127,7 +127,7 @@ fn how_it_works_steps(p: Paint, brief: bool) -> Vec<El> {
     // Wayland tells Hex nothing of Shift outside its own windows.
     let draw_how = if cfg!(not(target_os = "linux")) && !brief {
         tr(
-            "While it records, hold the shortcut and move the pointer. No click needed. Or hold Shift and drag.",
+            "While it records, hold the shortcut and move the pointer. No click needed. Shift draws too.",
         )
     } else {
         tr("While it records, hold the shortcut and move the pointer. No click needed.")
