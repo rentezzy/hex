@@ -137,7 +137,8 @@ pub(super) fn recording_plan(
     }
 }
 
-/// Starts recording `target` into `path` (`recording.mp4` in its bundle).
+/// Starts recording `target` into `path` (`recording.mp4` in its bundle), keeping its newest
+/// frame in `tap` for the candidate sampler.
 pub(super) fn start_recording(
     content: &SCShareableContent,
     target: &TargetInfo,
@@ -145,6 +146,7 @@ pub(super) fn start_recording(
     path: PathBuf,
     exclude: capture_core::Exclusions,
     quality: MovieQuality,
+    tap: Option<capture_core::FrameTap>,
 ) -> Result<(capture_core::Recording, PathBuf), String> {
     let source = recording_source(content, target, region_rect)
         .ok_or_else(|| "the selected window or display is no longer available".to_owned())?;
@@ -173,7 +175,7 @@ pub(super) fn start_recording(
             ..capture_core::Names::default()
         },
     };
-    match capture_core::Recorder::start_with(plan, Some(content)) {
+    match capture_core::Recorder::start_tapped(plan, Some(content), tap) {
         Ok(recording) => Ok((recording, path)),
         Err(error) => {
             let message = format!("Could not start the screen recording: {error}");

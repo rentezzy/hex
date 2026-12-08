@@ -16,6 +16,7 @@ use hound as _;
 mod av_writer;
 mod error;
 mod final_frame_hold;
+mod frame_tap;
 mod manifest;
 mod native;
 mod plan;
@@ -30,6 +31,7 @@ mod video_writer;
 
 pub use error::Error;
 pub use final_frame_hold::{FinalFrameHold, FinalFrameHoldError, hold_final_video_frame};
+pub use frame_tap::{FrameTap, SampleStream};
 pub use manifest::{
     AudioGap, Clock, FileEntry, FileKind, MANIFEST_VERSION, Manifest, Marker, Permission,
     SourceEntry, TrackKind,

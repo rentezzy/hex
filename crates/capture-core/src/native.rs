@@ -25,6 +25,7 @@ use screencapturekit::stream::delegate_trait::StreamCallbacks;
 use screencapturekit::stream::output_type::SCStreamOutputType;
 
 use crate::error::Error;
+use crate::frame_tap::FrameTap;
 use crate::manifest::TrackKind;
 use crate::plan::{
     CursorDrawing, Encoder, Exclusions, Mic, Plan, Rect, Source, SourcePlan, output_size,
@@ -62,6 +63,20 @@ impl Recorder {
     pub fn start_with(
         plan: Plan,
         content: Option<&SCShareableContent>,
+    ) -> Result<Recording, Error> {
+        Self::start_tapped(plan, content, None)
+    }
+
+    /// [`Recorder::start_with`], also keeping the first source's newest frame in `tap` so the
+    /// host can sample the screen from the stream it records instead of taking screenshots.
+    ///
+    /// # Errors
+    ///
+    /// As [`Recorder::start`].
+    pub fn start_tapped(
+        plan: Plan,
+        content: Option<&SCShareableContent>,
+        tap: Option<FrameTap>,
     ) -> Result<Recording, Error> {
         let Plan {
             sources,
@@ -138,6 +153,7 @@ impl Recorder {
                     system_audio: audio.system && index == 0,
                     system_writer: (index == 0).then(|| active.system_audio.clone()).flatten(),
                     first_frame: Arc::clone(&first_frames[index]),
+                    tap: (index == 0).then(|| tap.clone()).flatten(),
                     stopping: Arc::clone(&active.stopping),
                     name: names.videos[index].clone(),
                     path: dir.join(&names.videos[index]),
@@ -361,6 +377,7 @@ struct SourceContext<'a> {
     system_audio: bool,
     system_writer: Option<Arc<SystemAudioWriter>>,
     first_frame: Arc<Mutex<FirstFrame>>,
+    tap: Option<FrameTap>,
     stopping: Arc<AtomicBool>,
     name: String,
     path: PathBuf,
@@ -553,6 +570,7 @@ impl NativeStream {
     /// it stays attached, removing the recording output never stops the stream on its own.
     fn add_handlers(&mut self, context: &SourceContext<'_>) -> Result<(), Error> {
         let first_frame = Arc::clone(&context.first_frame);
+        let tap = context.tap.clone();
         let writer = match &self.output {
             Output::Hevc(writer) => Some(Arc::clone(writer)),
             Output::System(_) => None,
@@ -572,6 +590,9 @@ impl NativeStream {
                         );
                     if let Some(writer) = &writer {
                         writer.append(&sample, info.frame_status, info.display_time);
+                    }
+                    if let Some(tap) = &tap {
+                        tap.offer(&sample, info.frame_status);
                     }
                 },
                 SCStreamOutputType::Screen,

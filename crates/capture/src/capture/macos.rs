@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use screencapturekit::prelude::*;
-use screencapturekit::screenshot_manager::{CGImageExt, SCScreenshotManager};
+use screencapturekit::screenshot_manager::SCScreenshotManager;
 
 use super::{
     CANDIDATE_EDGE, CANDIDATE_EDGE_NO_VIDEO, FRAME_SAMPLE_INTERVAL, Sampler, capture_size,
@@ -608,7 +608,8 @@ pub(super) fn run_sampler(sampler: Sampler) -> Option<super::Movie> {
     let mut last_shown = own_windows_recorded.load(Ordering::Acquire);
     let mut last_allowed = crate::ALLOWED_OWN_WINDOW.load(Ordering::Acquire);
     let initial_excluded = hidden(last_shown);
-    let (mut recording, mut filter_and_config, shot_edge) = objc2::rc::autoreleasepool(|_| {
+    let tap = sample_candidates.then(capture_core::FrameTap::new);
+    let (mut recording, sampling, shot_edge) = objc2::rc::autoreleasepool(|_| {
         let content = shareable_content();
         let recording = match (content.as_ref(), video_output_path) {
             (Some(content), Some(path)) => {
@@ -620,6 +621,7 @@ pub(super) fn run_sampler(sampler: Sampler) -> Option<super::Movie> {
                     path,
                     exclude,
                     movie_quality,
+                    tap.clone(),
                 ) {
                     Ok(started) => Some(started),
                     Err(error) => {
@@ -640,21 +642,30 @@ pub(super) fn run_sampler(sampler: Sampler) -> Option<super::Movie> {
         } else {
             CANDIDATE_EDGE_NO_VIDEO
         };
-        let filter_and_config = sample_candidates
+        // Without a recording, one low-rate stream feeds the candidates for the whole capture.
+        let sampling = (recording.is_none() && sample_candidates)
             .then_some(())
             .and_then(|()| content.as_ref())
             .and_then(|content| {
-                screenshot_filter(
+                start_sample_stream(
                     content,
                     &sampler_target,
                     &initial_excluded,
                     !last_shown,
                     last_allowed,
+                    shot_edge,
                 )
-            })
-            .map(|filter| (filter, sck_config(&sampler_target, shot_edge)));
-        (recording, filter_and_config, shot_edge)
+            });
+        (recording, sampling, shot_edge)
     });
+    let tap = sampling
+        .as_ref()
+        .map(|stream| stream.tap().clone())
+        .or(tap.filter(|_| recording.is_some()));
+    let (shot_w, shot_h) = capture_size(&sampler_target, shot_edge);
+    let shot_long_edge = shot_w.max(shot_h);
+    let mut last_still: Option<(u64, capture_core::Image)> = None;
+    let mut awaiting_fresh: Option<(u64, Instant)> = None;
     let mut last_sample = Instant::now()
         .checked_sub(FRAME_SAMPLE_INTERVAL)
         .unwrap_or_else(Instant::now);
@@ -696,23 +707,25 @@ pub(super) fn run_sampler(sampler: Sampler) -> Option<super::Movie> {
                     {
                         scrawl_log(format!("Recording filter update failed: {error}"));
                     }
-                    if sample_candidates
-                        && let Some(new_filter) = screenshot_filter(
+                    if let Some(stream) = &sampling
+                        && let Some(filter) = screenshot_filter(
                             &content,
                             &sampler_target,
                             &cur_excluded,
                             !shown,
                             allowed,
                         )
+                        && let Err(error) = stream.set_filter(&filter)
                     {
-                        filter_and_config =
-                            Some((new_filter, sck_config(&sampler_target, shot_edge)));
+                        scrawl_log(format!("Sample filter update failed: {error}"));
                     }
                 }
+                // A frame from before the change may still show what is now left out.
+                awaiting_fresh = tap.as_ref().map(|tap| (tap.generation(), Instant::now()));
             }
-            if !sample_candidates {
+            let Some(tap) = tap.as_ref() else {
                 return;
-            }
+            };
             let urgent = thread_urgent.swap(false, Ordering::AcqRel);
             let interval = thread_frames
                 .lock()
@@ -721,24 +734,35 @@ pub(super) fn run_sampler(sampler: Sampler) -> Option<super::Movie> {
             if prompts.showing() {
                 return;
             }
-            if urgent || last_sample.elapsed() >= interval {
-                last_sample = Instant::now();
-                let t_ms = started_at.elapsed().as_millis() as u64;
-                let frame = filter_and_config
-                    .as_ref()
-                    .and_then(|(filter, config)| capture_sck_frame(filter, config, t_ms));
-                if let Some(frame) = frame {
-                    thread_frames
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .push(frame, urgent);
+            if let Some((seen, at)) = awaiting_fresh {
+                if tap.generation() == seen && at.elapsed() < FRESH_FRAME_WAIT {
+                    if urgent {
+                        thread_urgent.store(true, Ordering::Release);
+                    }
+                    return;
                 }
+                awaiting_fresh = None;
+            }
+            if urgent || last_sample.elapsed() >= interval {
+                let t_ms = started_at.elapsed().as_millis() as u64;
+                let Some(frame) = sample_frame(tap, shot_long_edge, t_ms, &mut last_still) else {
+                    // No frame yet (just started): try next tick.
+                    if urgent {
+                        thread_urgent.store(true, Ordering::Release);
+                    }
+                    return;
+                };
+                last_sample = Instant::now();
+                thread_frames
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(frame, urgent);
             }
         });
         thread::park_timeout(Duration::from_millis(30));
     }
     objc2::rc::autoreleasepool(|_| {
-        drop(filter_and_config);
+        drop(sampling);
         recording.map(|(recording, path)| {
             let hint_ms = offset_ms(started_host, recording.anchor().as_nanos());
             super::Movie::finishing(
@@ -752,6 +776,56 @@ pub(super) fn run_sampler(sampler: Sampler) -> Option<super::Movie> {
         })
     })
 }
+
+/// The tap's newest frame as a candidate at `t_ms`, reusing the last still while the stream
+/// has delivered nothing new (a still screen).
+fn sample_frame(
+    tap: &capture_core::FrameTap,
+    long_edge: u32,
+    t_ms: u64,
+    last: &mut Option<(u64, capture_core::Image)>,
+) -> Option<RgbaFrame> {
+    let generation = tap.generation();
+    if last.as_ref().is_none_or(|(seen, _)| *seen != generation) {
+        *last = Some((generation, tap.image(long_edge)?));
+    }
+    let (_, image) = last.as_ref()?;
+    Some(RgbaFrame::new(
+        t_ms,
+        image.width,
+        image.height,
+        image.rgba.clone(),
+    ))
+}
+
+fn start_sample_stream(
+    content: &SCShareableContent,
+    target: &TargetInfo,
+    excluded_window_ids: &[u32],
+    own_chrome: bool,
+    allowed_own_window: u32,
+    long_edge: f64,
+) -> Option<capture_core::SampleStream> {
+    let filter = screenshot_filter(
+        content,
+        target,
+        excluded_window_ids,
+        own_chrome,
+        allowed_own_window,
+    )?;
+    capture_core::SampleStream::start(
+        &filter,
+        sck_config(target, long_edge),
+        FRAME_SAMPLE_INTERVAL / 2,
+    )
+    .inspect_err(|error| scrawl_log(format!("The sample stream did not start: {error}")))
+    .ok()
+}
+
+/// How long the sampler waits for a frame drawn after an exclusion change. A change that hid
+/// something on screen redraws at once; one that changed nothing visible sends no new frame,
+/// and the held one is still right.
+const FRESH_FRAME_WAIT: Duration = Duration::from_millis(500);
 
 fn shareable_content() -> Option<SCShareableContent> {
     SCShareableContent::get()
@@ -864,24 +938,6 @@ fn sck_config(target: &TargetInfo, long_edge: f64) -> SCStreamConfiguration {
         config.set_source_rect(CGRect::new(x, y, w, h));
     }
     config
-}
-
-fn capture_sck_frame(
-    filter: &SCContentFilter,
-    config: &SCStreamConfiguration,
-    t_ms: u64,
-) -> Option<RgbaFrame> {
-    let image = SCScreenshotManager::capture_image(filter, config).ok()?;
-    let width = u32::try_from(image.width()).ok()?;
-    let height = u32::try_from(image.height()).ok()?;
-    if width == 0 || height == 0 {
-        return None;
-    }
-    let rgba = image.rgba_data().ok()?;
-    if rgba.len() != (width as usize) * (height as usize) * 4 {
-        return None;
-    }
-    Some(RgbaFrame::new(t_ms, width, height, rgba))
 }
 
 struct SystemPrompts {
