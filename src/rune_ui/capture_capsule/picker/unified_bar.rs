@@ -1,7 +1,8 @@
-//! Labs › Unified capture's top-center capture bar view and audio menu (macOS).
+//! The unified capture bar view and audio menu (macOS), centred on the
+//! dictation HUD's edge.
 
 #[cfg(target_os = "macos")]
-use rune::{Cursor, El, SpringPair, Transition, Tx, el, row, text};
+use rune::{Cursor, El, SpringPair, Transition, Tx, el, row};
 #[cfg(not(target_os = "macos"))]
 use rune::{El, el};
 
@@ -26,36 +27,24 @@ use crate::rune_ui::controls::CAPSULE;
 use crate::rune_ui::controls::Paint;
 
 #[cfg(target_os = "macos")]
-const KEYCAP: f32 = 20.0;
-/// The keycap sits concentric in its 32 pt button: radius 10 - 6 = `radius.sm`.
-#[cfg(target_os = "macos")]
-const KEYCAP_INSET: f32 = (toolbar::TOOL_H - KEYCAP) * 0.5;
-#[cfg(target_os = "macos")]
 const PURPOSE_PX: f32 = 12.0;
 
-/// These three labels change only with the UI language. In particular the
+/// These two labels change only with the UI language. In particular the
 /// 10 Hz dock poll must not reshape them to rediscover an unchanged width.
 #[cfg(target_os = "macos")]
-fn label_widths() -> [f32; 3] {
-    type Cached = Option<([&'static str; 3], [f32; 3])>;
+fn label_widths() -> [f32; 2] {
+    type Cached = Option<([&'static str; 2], [f32; 2])>;
     thread_local! {
         static WIDTHS: std::cell::RefCell<Cached> = const { std::cell::RefCell::new(None) };
     }
-    let labels = [tr("Screenshot"), tr("Record"), tr("Annotate")];
+    let labels = [tr("Screenshot"), tr("Record")];
     WIDTHS.with_borrow_mut(|cached| {
         if let Some((saved, widths)) = cached
             && *saved == labels
         {
             return *widths;
         }
-        let widths = std::array::from_fn(|i| {
-            let style = if i == 2 {
-                Paint::new(true, 2.0).row_title()
-            } else {
-                surface::medium()
-            };
-            surface::measure(labels[i], style).ceil()
-        });
+        let widths = labels.map(|label| surface::measure(label, surface::medium()).ceil());
         *cached = Some((labels, widths));
         widths
     })
@@ -76,7 +65,7 @@ pub(super) fn bar_width(bar: &Bar) -> f32 {
     if !bar.annotate {
         return w;
     }
-    let [shot, record, annotate] = label_widths();
+    let [shot, record] = label_widths();
     let shot_w = shot + 2.0 * PURPOSE_PX;
     let rec_w = record + 2.0 * PURPOSE_PX;
     w += group_step + 2.0 * toolbar::TRACK_PAD + shot_w + rec_w;
@@ -88,11 +77,10 @@ pub(super) fn bar_width(bar: &Bar) -> f32 {
         };
         w += group_step + 16.0 + toolbar::ICON + wave_w + 4.0 + toolbar::CHEVRON;
     }
-    let annotate_w = 2.0 * KEYCAP_INSET + KEYCAP + annotate + 12.0;
-    w + group_step + annotate_w
+    w
 }
 
-/// The unified capture bar, centred under the menu bar.
+/// The unified capture bar, centred under the menu bar or over the Dock.
 #[cfg(target_os = "macos")]
 pub(super) fn bar(p: Paint, s: &PickerState, bar: &Bar) -> El {
     let k = p.k;
@@ -113,9 +101,6 @@ pub(super) fn bar(p: Paint, s: &PickerState, bar: &Bar) -> El {
     island = island.child(target_track(p, s, purpose, visible).ml(toolbar::GROUP_GAP));
     if bar.annotate && purpose == Purpose::Record {
         island = island.child(sound_button(p, bar, visible).ml(toolbar::GROUP_GAP));
-    }
-    if bar.annotate {
-        island = island.child(annotate_button(p, visible).ml(toolbar::GROUP_GAP));
     }
     let mut island = island
         .role("group")
@@ -307,49 +292,4 @@ fn audio_menu(s: &mut PickerState, tx: &mut Tx) {
         };
         s.bar_act(action);
     });
-}
-
-#[cfg(target_os = "macos")]
-fn annotate_button(p: Paint, visible: bool) -> El {
-    let k = p.k;
-    let keycap = row()
-        .size(KEYCAP, KEYCAP)
-        .center()
-        .radius(k.radius.sm)
-        .fill(k.c.layer_02)
-        .a11y_hidden()
-        .child(
-            text("⇧")
-                .font(k.ty.small_medium)
-                .color(p.muted())
-                .group_color(p.text()),
-        );
-    let mut button = row()
-        .key("annotate")
-        .h(toolbar::TOOL_H)
-        .pl(KEYCAP_INSET)
-        .pr(12.0)
-        .gap(KEYCAP_INSET)
-        .center_y()
-        .radius(toolbar::TOOL_RADIUS)
-        .hover_group()
-        .child(keycap)
-        .child(
-            text(tr("Annotate"))
-                .font(p.row_title())
-                .color(p.muted())
-                .group_color(p.text())
-                .a11y_hidden(),
-        )
-        .role("button")
-        .label(tr("Annotate"))
-        .help(tr("Hold Shift to annotate"));
-    if visible {
-        button = button
-            .hover(k.c.hover)
-            .press(k.c.pressed)
-            .hit()
-            .on_press(|s: &mut PickerState| s.bar_act(BarAction::Annotate));
-    }
-    button
 }

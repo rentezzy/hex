@@ -921,19 +921,10 @@ fn list_takes_keys(capture_on: bool, open: bool, suspended: bool) -> bool {
     capture_on && open && !suspended
 }
 
-/// Hands Labs › Screenshots its keys (`screenshots::key`): its shortcut,
+/// Hands Screenshots its keys (`screenshots::key`): its shortcut,
 /// and Escape and Space while its picker shows.
 #[cfg(hex_capture)]
 fn screenshot_tap(event_type: u32, event: EventRef) -> crate::screenshots::Take {
-    if event_type == EVENT_FLAGS_CHANGED {
-        // SAFETY: CoreGraphics supplied a valid flags-changed event.
-        let flags = crate::app_settings::normalized_modifier_flags(
-            unsafe { CGEventGetFlags(event) },
-            physical_keys::snapshot(),
-        );
-        crate::screenshots::modifiers(flags);
-        return crate::screenshots::Take::No;
-    }
     if !matches!(event_type, EVENT_KEY_DOWN | EVENT_KEY_UP) {
         return crate::screenshots::Take::No;
     }

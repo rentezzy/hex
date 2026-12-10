@@ -210,16 +210,9 @@ fn unified_capture_bar_exposes_accessible_controls_for_shot_and_record() {
         "target radio nodes carry unique keys directly rather than duplicate 'segment' wrappers"
     );
     assert!(find("audio").is_none(), "audio button hidden in Shot mode");
-    let annotate = must("annotate");
-    assert_eq!(annotate["name"].as_str(), Some("Annotate"));
-    assert!(
-        annotate["children"]
-            .as_array()
-            .is_none_or(std::vec::Vec::is_empty),
-        "decorative keycap and inner label are hidden from screen readers: {annotate}"
-    );
+    assert!(find("annotate").is_none(), "the bar has no Annotate button");
 
-    // Record mode with annotate enabled shows purpose, target (Record), audio, and Annotate.
+    // Record mode with annotate enabled shows purpose, target (Record), and audio.
     let mut rec_bar = sample_bar(Purpose::Record, true);
     rec_bar.microphone = RECORD_MICROPHONE_NONE.into();
     rec_bar.system_audio = false;
@@ -244,7 +237,7 @@ fn unified_capture_bar_exposes_accessible_controls_for_shot_and_record() {
         rec_find("audio").unwrap()["name"].as_str(),
         Some("No microphone")
     );
-    assert!(rec_find("annotate").is_some());
+    assert!(rec_find("annotate").is_none());
 
     // When capture.enabled (or active recording) disables annotate, only Close + targets remain.
     let off_bar = sample_bar(Purpose::Record, false);
@@ -273,14 +266,10 @@ fn unified_capture_bar_exposes_accessible_controls_for_shot_and_record() {
         off_find("audio").is_none(),
         "audio button hidden when capture is off"
     );
-    assert!(
-        off_find("annotate").is_none(),
-        "annotate cue hidden when capture is off"
-    );
 }
 
 #[test]
-fn unified_picker_distinguishes_unresolved_from_desktop_for_fast_shift_to_annotate() {
+fn unified_picker_distinguishes_unresolved_from_desktop_for_the_annotate_shortcut() {
     let mut pending = classic::aim(Mode::Area, [500.0, 300.0]);
     pending.windows = None;
     let mut state = unified_state(pending, sample_bar(Purpose::Shot, true));

@@ -1,7 +1,7 @@
-//! Controller for Labs › Unified capture (macOS): opens the unified picker for
-//! screenshots or recordings, populates the capture bar under the menu bar,
+//! Controller for the unified capture picker (macOS): opens it for
+//! screenshots or recordings, populates the capture bar on the HUD's edge,
 //! handles its actions and keys, claims its place in the overlay dock, and
-//! hands off Shift-to-Annotate.
+//! hands off to Annotate on its shortcut.
 
 use super::picker::{Chord, Open, PermissionOutcome, Purpose};
 use crate::app_settings::RecordKind;
@@ -29,7 +29,7 @@ pub(super) fn open_record() -> bool {
 
 /// Stages picker session `id` on the main thread, transitioning `FRONT` from
 /// `PickerAsking` to `PickerReady` at the moment the session configures so keys
-/// and Shift cannot fire against an invisible picker.
+/// cannot fire against an invisible picker.
 pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool) {
     let Some(overlays) = super::OVERLAYS.get() else {
         return;
@@ -45,10 +45,9 @@ pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool
             else {
                 return None;
             };
-            super::shift::set_dragging(false);
+            super::drag::set_dragging(false);
             let (bar, screen_label) = if is_unified {
                 let settings = crate::app_settings::screenshot_settings();
-                super::shift::arm(super::normalized_flags());
                 (
                     Some(Bar {
                         purpose: if annotate {
@@ -144,7 +143,7 @@ fn remember_record_kind(kind: RecordKind) {
 }
 
 fn show_scope(id: u64, pick: RecordKind) {
-    super::shift::set_dragging(false);
+    super::drag::set_dragging(false);
     super::show_mode(id, pick.into_mode());
 }
 
@@ -184,7 +183,7 @@ pub(crate) fn act(action: BarAction) {
             });
         }
         BarAction::Dragging(dragging) => {
-            super::shift::set_dragging(dragging);
+            super::drag::set_dragging(dragging);
         }
         BarAction::MenuOpen(open) => {
             super::front().set_picker_menu(open);
@@ -195,7 +194,6 @@ pub(crate) fn act(action: BarAction) {
             }
         }
         BarAction::Close => super::cancel(),
-        BarAction::Annotate => annotate(false),
     }
 }
 
@@ -248,7 +246,7 @@ pub(super) fn flip() {
 /// Return with the unified picker open (and not dragging an area): shoots or
 /// records the active picker display and closes the picker.
 pub(super) fn capture_full_screen() {
-    if super::shift::is_dragging() {
+    if super::drag::is_dragging() {
         return;
     }
     let (purpose, target) = {
@@ -256,7 +254,7 @@ pub(super) fn capture_full_screen() {
         let Some((id, purpose)) = state.picker_take_unified() else {
             return;
         };
-        super::shift::set_dragging(false);
+        super::drag::set_dragging(false);
         dock(None);
         let target = super::OVERLAYS
             .get()
@@ -278,7 +276,7 @@ pub(super) fn annotate_shortcut() {
         (state.open(toolbar::menu_open), state.is_unified())
     };
     match open {
-        Open::Picker if unified => annotate(false),
+        Open::Picker if unified => annotate(),
         Open::Nothing if can_capture() => {
             start(CaptureCommand::Start(CaptureTarget::Pointer));
         }
@@ -293,18 +291,10 @@ fn start(command: CaptureCommand) {
     }
 }
 
-fn command_for(target: CaptureTarget, from_shift: bool) -> CaptureCommand {
-    if from_shift {
-        CaptureCommand::StartShift(target)
-    } else {
-        CaptureCommand::Start(target)
-    }
-}
-
 /// Atomically claims and closes the open unified picker under `FRONT` BEFORE
 /// resolving any fallback window list, and runs `list_selectable_windows()` off
 /// the `CGEventTap` / main thread whenever `AnnotateAim::Unresolved`.
-pub(super) fn annotate(from_shift: bool) {
+pub(super) fn annotate() {
     let Some(overlays) = super::OVERLAYS.get() else {
         return;
     };
@@ -316,32 +306,26 @@ pub(super) fn annotate(from_shift: bool) {
         let Some((id, _)) = state.picker_take_unified() else {
             return;
         };
-        super::shift::set_dragging(false);
+        super::drag::set_dragging(false);
         dock(None);
         let aim = overlays.picker.annotate_aim();
         overlays.picker.close_session(id);
         aim
     };
     match aim {
-        AnnotateAim::Window(id) => start(command_for(CaptureTarget::Window { id }, from_shift)),
-        AnnotateAim::Desktop => start(command_for(CaptureTarget::Pointer, from_shift)),
-        AnnotateAim::Unresolved if from_shift => {
-            // Already running on the `hex-shift-hold` background thread.
-            let target = resolve_window_under_pointer()
-                .map_or(CaptureTarget::Pointer, |id| CaptureTarget::Window { id });
-            start(command_for(target, true));
-        }
+        AnnotateAim::Window(id) => start(CaptureCommand::Start(CaptureTarget::Window { id })),
+        AnnotateAim::Desktop => start(CaptureCommand::Start(CaptureTarget::Pointer)),
         AnnotateAim::Unresolved => {
             let spawned = std::thread::Builder::new()
                 .name("hex-unified-annotate".into())
                 .spawn(move || {
                     let target = resolve_window_under_pointer()
                         .map_or(CaptureTarget::Pointer, |id| CaptureTarget::Window { id });
-                    start(command_for(target, false));
+                    start(CaptureCommand::Start(target));
                 });
             if let Err(error) = spawned {
                 tracing::warn!(%error, "could not spawn window resolver for Annotate");
-                start(command_for(CaptureTarget::Pointer, false));
+                start(CaptureCommand::Start(CaptureTarget::Pointer));
             }
         }
     }

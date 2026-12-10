@@ -40,7 +40,6 @@ pub(super) fn collect(
     input: &LiveInput,
     silent: bool,
     clip: bool,
-    shift_start: bool,
     words_cancel: transcribe_cpp::CancelToken,
 ) {
     let bundle = bundle.to_path_buf();
@@ -48,8 +47,7 @@ pub(super) fn collect(
         let t0 = CaptureInstant::from_nanos(start.t0_boot_ns);
         let capture = engine.start(start)?;
         if !clip && let Some(sink) = capture.input() {
-            let mods = scrawl_capture::capture::held_modifiers();
-            let shift = drawing::await_shift_on_attach(mods, shift_start);
+            let shift = scrawl_capture::capture::held_modifiers().shift;
             input.attach(&bundle, sink, t0, shift, outcomes);
         }
         Ok((capture, t0))

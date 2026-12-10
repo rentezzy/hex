@@ -21,7 +21,7 @@ mod permission;
 mod picker;
 mod recording;
 pub(crate) mod save;
-mod shift;
+mod drag;
 pub(crate) mod system_shortcut;
 mod take;
 mod toolbar;
@@ -266,7 +266,7 @@ pub(crate) fn cancel() {
 /// Closes an active picker without a shot, returning `true` if one was open.
 pub(super) fn cancel_active() -> bool {
     let mut state = front();
-    shift::set_dragging(false);
+    drag::set_dragging(false);
     let was_unified = state.is_unified();
     if let Some(id) = state.cancel_picker() {
         if was_unified {
@@ -296,7 +296,7 @@ pub(crate) fn reconcile_settings() {
         let mut state = front();
         if state.is_unified() && !unified_on {
             if let Some(id) = state.cancel_picker() {
-                shift::set_dragging(false);
+                drag::set_dragging(false);
                 unified::dock(None);
                 close_session(id);
             }
@@ -310,7 +310,7 @@ pub(crate) fn reconcile_settings() {
             }
         } else {
             if !can_capture && let Some(id) = state.cancel_record_picker() {
-                shift::set_dragging(false);
+                drag::set_dragging(false);
                 close_session(id);
             }
             None
@@ -323,48 +323,14 @@ pub(crate) fn reconcile_settings() {
 
 #[cfg(test)]
 pub(crate) fn picker_dragging_for_test() -> bool {
-    shift::is_dragging()
-}
-
-pub(super) fn normalized_flags() -> u64 {
-    crate::app_settings::normalized_modifier_flags(
-        scrawl_capture::capture::modifier_flags(),
-        crate::suppression::physical_keys::snapshot(),
-    )
-}
-
-fn shift_ready() -> bool {
-    front().unified_ready()
-        && !shift::is_dragging()
-        && unified::can_capture()
-        && !crate::app_settings::shortcuts_suspended()
-}
-
-/// Modifier flags from Hex's session tap: arms or cancels the off-thread
-/// Shift-to-Annotate hold timer while Labs › Unified capture is on.
-pub(crate) fn modifiers(flags: u64) {
-    if !crate::labs::unified_capture() {
-        return;
-    }
-    shift::watch_flags(flags, shift_ready());
-}
-
-/// Invoked on the `hex-shift-hold` worker thread once bare Shift stays held
-/// past `shift::HOLD`.
-fn on_shift_hold(token: u64) {
-    if !crate::labs::unified_capture() {
-        return;
-    }
-    if shift::complete_hold(token, normalized_flags(), shift_ready()) {
-        unified::annotate(true);
-    }
+    drag::is_dragging()
 }
 
 /// Switches the open picker between an area and a window.
 fn toggle() {
     let mut state = front();
     if let Some((id, mode)) = state.picker_toggle() {
-        shift::set_dragging(false);
+        drag::set_dragging(false);
         show_mode(id, mode.into_mode());
     }
 }
@@ -395,7 +361,7 @@ fn picked(action: Action) {
         let Some((id, purpose)) = state.picker_take() else {
             return;
         };
-        shift::set_dragging(false);
+        drag::set_dragging(false);
         if was_unified {
             unified::dock(None);
         }
@@ -688,23 +654,15 @@ pub(crate) struct Key {
 
 static TAKEN: std::sync::Mutex<Taken> = std::sync::Mutex::new(Taken(0));
 
-/// Clears held-key and Shift-edge state when macOS temporarily disables the
-/// session event tap, since releases during the gap never arrive.
+/// Clears held-key state when macOS temporarily disables the session event
+/// tap, since releases during the gap never arrive.
 pub(crate) fn reset_tap() {
-    reset_tap_with(normalized_flags());
-}
-
-fn reset_tap_with(flags: u64) {
     TAKEN.lock().unwrap_or_else(|error| error.into_inner()).0 = 0;
-    shift::arm(flags);
 }
 
 /// The session tap's key, on its thread. Does nothing while the Lab is
 /// off and no key it took is still down.
 pub(crate) fn key(key: Key) -> Take {
-    if key.down {
-        shift::note_key_down();
-    }
     let mut taken = TAKEN.lock().unwrap_or_else(|error| error.into_inner());
     let lab = crate::labs::unified_capture();
     let (open, unified) = {
@@ -722,7 +680,7 @@ pub(crate) fn key(key: Key) -> Take {
         record: crate::app_settings::screenshot_record_hotkey(),
         annotate: crate::app_settings::screenshot_annotate_hotkey(),
         unified,
-        dragging: shift::is_dragging(),
+        dragging: drag::is_dragging(),
     };
     let (take, effect) = taken.decide(
         key,
@@ -1025,7 +983,7 @@ mod tests {
                 "{open:?}"
             );
         }
-        // ⌘Tab still switches apps, and Shift stays Annotate's.
+        // ⌘Tab and Shift-Tab still reach the app in front.
         for flags in [COMMAND, SHIFT, COMMAND_SHIFT] {
             assert_eq!(
                 taken.decide(press(TAB, flags), unified(), Open::Picker, false, false),
@@ -1397,16 +1355,9 @@ mod tests {
 
     #[test]
     fn reset_tap_clears_swallowed_keys_dropped_while_tap_was_disabled() {
-        const SHIFT: u64 = 0x2_0000;
         TAKEN.lock().unwrap().0 = 1u128 << ESCAPE;
-        reset_tap_with(SHIFT);
+        reset_tap();
         assert_eq!(TAKEN.lock().unwrap().0, 0);
-        shift::watch_flags(SHIFT, true);
-        assert!(
-            !shift::complete_hold(1, SHIFT, true),
-            "Shift already held when tap re-enables does not false-trigger Annotate"
-        );
-        shift::arm(0);
         assert_eq!(
             key(release(ESCAPE)),
             Take::No,

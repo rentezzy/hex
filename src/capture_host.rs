@@ -331,9 +331,6 @@ pub enum TargetKind {
 pub enum CaptureCommand {
     /// Starts a capture on the picker's pick; nothing while one records.
     Start(CaptureTarget),
-    /// Starts an Annotate capture triggered by holding Shift in Labs › Unified capture.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    StartShift(CaptureTarget),
     /// Labs › Screenshots' recording: goes to [`on_clip_written`] instead of clipboard/router.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Clip(CaptureTarget),
@@ -1289,7 +1286,7 @@ impl CaptureHost {
         self.reap(now, audio);
         let result = match action {
             ScrawlCaptureAction::Start => {
-                self.begin(now, audio, CaptureTarget::Pointer, None, false, false)
+                self.begin(now, audio, CaptureTarget::Pointer, None, false)
             }
             ScrawlCaptureAction::Stop => self.end(now, audio, End::Finish),
             ScrawlCaptureAction::Cancel => self.end(now, audio, End::Cancel),
@@ -1297,7 +1294,7 @@ impl CaptureHost {
                 self.end(now, audio, End::Finish)
             }
             ScrawlCaptureAction::Toggle => {
-                self.begin(now, audio, CaptureTarget::Pointer, None, false, false)
+                self.begin(now, audio, CaptureTarget::Pointer, None, false)
             }
             ScrawlCaptureAction::Status => Ok(self.report(false, None)),
             ScrawlCaptureAction::Replay => {
@@ -1325,9 +1322,8 @@ impl CaptureHost {
         let now = CaptureInstant::now();
         self.reap(now, audio);
         let result = match command {
-            CaptureCommand::Start(target) => self.begin(now, audio, target, None, false, false),
-            CaptureCommand::StartShift(target) => self.begin(now, audio, target, None, false, true),
-            CaptureCommand::Clip(target) => self.begin(now, audio, target, None, true, false),
+            CaptureCommand::Start(target) => self.begin(now, audio, target, None, false),
+            CaptureCommand::Clip(target) => self.begin(now, audio, target, None, true),
             CaptureCommand::FindPhone => {
                 self.find_phone();
                 Ok(self.report(false, None))
@@ -1493,7 +1489,7 @@ impl CaptureHost {
         let clip = self.active.as_ref().is_some_and(|active| active.clip);
         let switched = self
             .end(now, audio, End::Discard)
-            .and_then(|_| self.begin(now, audio, target, quiet, clip, false));
+            .and_then(|_| self.begin(now, audio, target, quiet, clip));
         let mut outcomes = lock(&self.outcomes);
         if let (Some(bundle), true) = (discarded, self.active.is_none()) {
             let error = match &switched {
@@ -1544,7 +1540,6 @@ impl CaptureHost {
         target: CaptureTarget,
         quiet: Option<Quiet>,
         clip: bool,
-        shift_start: bool,
     ) -> Result<ControlReply> {
         if self.is_recording() {
             return Ok(self.report(false, None));
@@ -1648,7 +1643,6 @@ impl CaptureHost {
                         &input,
                         silent,
                         clip,
-                        shift_start,
                         words_cancel,
                     );
                 })

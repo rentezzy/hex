@@ -19,7 +19,7 @@ pub(crate) enum Look {
     Unified,
 }
 
-/// Cached window resolution under the pointer for Shift-to-Annotate.
+/// Cached window resolution under the pointer for Annotate's shortcut.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum AnnotateAim {
@@ -47,7 +47,6 @@ pub(crate) enum Purpose {
 pub(crate) enum BarAction {
     Purpose(Purpose),
     Target(Mode),
-    Annotate,
     Close,
     Microphone(String),
     SystemAudio(bool),

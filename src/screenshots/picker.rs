@@ -179,6 +179,7 @@ impl Front {
         matches!(self.state, State::PickerReady { unified: true, .. })
     }
 
+    #[cfg(test)]
     pub(super) fn unified_ready(&self) -> bool {
         matches!(
             self.state,
