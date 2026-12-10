@@ -1604,7 +1604,12 @@ mod tests {
                 "Start Dictation".into(),
                 "Pause Hex".into(),
                 "Annotate".into(),
-                "Paste Last Dictation".into(),
+                if cfg!(hex_capture) {
+                    "Paste Last"
+                } else {
+                    "Paste Last Dictation"
+                }
+                .into(),
                 "Copy Last Dictation Audio".into(),
                 "Copy Recent Dictation".into(),
                 "Copy Last Meeting Transcript".into(),
