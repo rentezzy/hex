@@ -164,6 +164,12 @@ pub fn get(settings: &AppSettings, name: &str) -> Result<Vec<SettingValue>, Cont
 }
 
 fn unknown(name: &str) -> ControlError {
+    if name == "labs.unified_capture" {
+        return ControlError::new(
+            "unknown-setting",
+            "Unified capture no longer needs a lab: with screenshots.enabled on, ⌘⇧4 and ⌘⇧5 always open the unified capture bar.",
+        );
+    }
     if name == "labs.settings_search" {
         return ControlError::new(
             "unknown-setting",

@@ -157,6 +157,8 @@ impl Policy {
         let lock = match name {
             "meetings.enabled" => Lock::Meetings,
             "capture.enabled" => Lock::Annotate,
+            // Screenshots and recording live in Annotate's settings.
+            name if name.starts_with("screenshots.") => Lock::Annotate,
             "labs.app_model_switching" => Lock::Labs,
             _ => return None,
         };
@@ -179,6 +181,9 @@ impl Policy {
         #[cfg(hex_capture)]
         if self.locks(Lock::Annotate) {
             settings.capture.enabled = false;
+        }
+        if self.locks(Lock::Annotate) {
+            settings.screenshots.enabled = false;
         }
         // `meetings.summaries` is a choice, not a switch.
         if self.locks(Lock::OpenCodeProcessing)
@@ -205,6 +210,9 @@ impl Policy {
         #[cfg(hex_capture)]
         if self.locks(Lock::Annotate) {
             settings.capture.enabled = saved.capture.enabled;
+        }
+        if self.locks(Lock::Annotate) {
+            settings.screenshots.enabled = saved.screenshots.enabled;
         }
         if self.locks(Lock::OpenCodeProcessing)
             && settings.meetings.summaries == MeetingSummaries::Off
@@ -414,6 +422,15 @@ mod tests {
             }
             feature.set_field(&mut saved, true);
         }
+        // Screenshots and recording graduated into Annotate's settings.
+        for key in [
+            "screenshots.enabled",
+            "screenshots.auto_close",
+            "screenshots.hotkey",
+        ] {
+            assert_eq!(annotate.setting_lock(key), Some(Lock::Annotate), "{key}");
+        }
+        saved.screenshots.enabled = true;
 
         let mut loaded = saved.clone();
         annotate.enforce(&mut loaded);
@@ -426,6 +443,7 @@ mod tests {
         }
         #[cfg(hex_capture)]
         assert!(!loaded.capture.enabled);
+        assert!(!loaded.screenshots.enabled);
 
         let mut written = loaded.clone();
         annotate.keep_saved(&mut written, &saved);
@@ -438,6 +456,7 @@ mod tests {
         }
         #[cfg(hex_capture)]
         assert_eq!(written.capture.enabled, saved.capture.enabled);
+        assert!(written.screenshots.enabled);
     }
 
     /// An organization's DisableAnnotate lock reaches the agent tools lab: the

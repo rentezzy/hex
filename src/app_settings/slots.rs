@@ -167,7 +167,7 @@ impl HotkeySlot {
             set: |s, b| s.screenshots.hotkey = b,
             reset: |s| s.screenshots.hotkey = HotkeyBinding::screenshot_default(),
             clear: None,
-            reserved_against: |s, _| cfg!(target_os = "macos") && s.screenshots.enabled,
+            reserved_against: |s, _| s.screenshots_active(),
         },
         SlotDescriptor {
             slot: Self::ScreenshotRecord,
@@ -177,7 +177,7 @@ impl HotkeySlot {
             reset: |s| s.screenshots.record_hotkey = None,
             clear: None,
             // A saved record shortcut and Annotate's own capture shortcuts
-            // never share a key while Labs › Screenshots is on, even with
+            // never share a key while screenshots are switched on, even with
             // Annotate off; for every other shortcut it counts only while
             // screenshot recording is available.
             reserved_against: |s, candidate| {

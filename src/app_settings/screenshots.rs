@@ -360,10 +360,10 @@ impl AppSettings {
         }
     }
 
-    /// The screenshot shortcut while it takes effect: macOS, screenshots on,
+    /// The screenshot shortcut while it takes effect: screenshots active,
     /// and sharing no key with another active shortcut.
     pub fn active_screenshot_hotkey(&self) -> Option<&HotkeyBinding> {
-        (cfg!(target_os = "macos") && self.screenshots.enabled)
+        self.screenshots_active()
             .then_some(&self.screenshots.hotkey)
             .filter(|binding| !self.hotkey_in_use(HotkeySlot::Screenshot, binding))
     }
@@ -395,14 +395,21 @@ impl AppSettings {
         (!taken).then_some(binding)
     }
 
-    /// Whether screenshots can record: macOS, screenshots on, and Annotate
-    /// on, since a recording is an Annotate capture.
-    pub fn screenshot_recording_available(&self) -> bool {
+    /// Whether screenshots and recording take effect: macOS, the switch on,
+    /// and Annotate on, whose settings hold the switch and whose recorder
+    /// makes the movies. With Annotate off the saved switch waits.
+    pub fn screenshots_active(&self) -> bool {
         #[cfg(hex_capture)]
         let capture = self.capture_on();
         #[cfg(not(hex_capture))]
         let capture = false;
         cfg!(target_os = "macos") && self.screenshots.enabled && capture
+    }
+
+    /// Whether screenshots can record: whenever they're active, since a
+    /// recording is an Annotate capture.
+    pub fn screenshot_recording_available(&self) -> bool {
+        self.screenshots_active()
     }
 }
 
@@ -526,8 +533,7 @@ pub fn screenshot_auto_close() -> bool {
 }
 
 pub(super) fn apply_screenshots(settings: &AppSettings) {
-    let on = cfg!(target_os = "macos")
-        && settings.screenshots.enabled
+    let on = settings.screenshots_active()
         && !crate::policy::Policy::current().locks(crate::policy::Lock::Annotate);
     SCREENSHOTS_ON.store(on, Ordering::Release);
     SCREENSHOT_AUTO_CLOSE.store(on && settings.screenshots.auto_close, Ordering::Release);

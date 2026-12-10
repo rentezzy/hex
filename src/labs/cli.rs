@@ -129,12 +129,25 @@ fn set_moved(name: &str, key: &str, on: bool) -> Result<()> {
             }
         };
     }
+    if let Some(error) = crate::control::settings::unavailable(key) {
+        return Err(eyre!("{}", error.message));
+    }
     let mut settings = AppSettings::load()?;
     let base = settings.clone();
     match key {
         "airpods_high_quality" => settings.airpods_high_quality = on,
         "keep_bluetooth_mic_warm" => settings.keep_bluetooth_mic_warm = on,
         "screenshots.enabled" => {
+            if on
+                && settings.hotkey_in_use(
+                    crate::app_settings::HotkeySlot::Screenshot,
+                    &settings.screenshots.hotkey,
+                )
+            {
+                return Err(eyre!(
+                    "The screenshot shortcut is already in use; set screenshots.hotkey to another shortcut first"
+                ));
+            }
             settings.screenshots.enabled = on;
             #[cfg(hex_capture)]
             if on {

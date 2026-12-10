@@ -196,7 +196,7 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui) -> bool {
     }
     let settings = &ui.settings.capture;
     let sources = Sources {
-        library: ui.settings.screenshots.enabled,
+        library: ui.settings.screenshots_active(),
         annotate: settings.enabled,
         roots: settings.annotation_roots(),
         days: settings.bundle_days,
@@ -296,13 +296,12 @@ fn types(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
         Filter::Screenshots,
         Filter::Recordings,
     ] {
-        if matches!(f, Filter::Screenshots | Filter::Recordings) && !ui.settings.screenshots.enabled
+        if matches!(f, Filter::Screenshots | Filter::Recordings)
+            && !ui.settings.screenshots_active()
         {
             continue;
         }
-        if f == Filter::Annotations
-            && !(ui.settings.capture.enabled || ui.settings.screenshots.enabled)
-        {
+        if f == Filter::Annotations && !ui.settings.capture.enabled {
             continue;
         }
         menu = menu.item(
@@ -565,7 +564,7 @@ fn entry_kind_label(entry: &Listed) -> &'static str {
 pub(super) fn view(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
     // With no captures to mix in, the filter would list one kind.
     let mut actions = Vec::new();
-    if ui.settings.capture.enabled || ui.settings.screenshots.enabled {
+    if ui.settings.capture.enabled {
         actions.push(types(ui, p, layer));
     }
     let more = header_actions(ui, p);

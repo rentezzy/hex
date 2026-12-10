@@ -158,8 +158,7 @@ pub(crate) fn record() -> bool {
     }
 }
 
-/// Opens the picker to shoot or, with `record`, reopens the recording toolbar
-/// (or the unified picker when Labs › Unified capture is on).
+/// Opens the unified picker to shoot or, with `record`, to record.
 /// The permission helper calls this again once its grant is made.
 pub(crate) fn open(record: bool) -> bool {
     if record {
@@ -287,21 +286,13 @@ pub(crate) fn reconcile_settings() {
         toolbar::close();
         return;
     }
-    let unified_on = crate::app_settings::screenshots_on();
     let can_capture = unified::can_capture();
     if !can_capture {
         toolbar::close();
     }
     let load_mics_for = {
         let mut state = front();
-        if state.is_unified() && !unified_on {
-            if let Some(id) = state.cancel_picker() {
-                drag::set_dragging(false);
-                unified::dock(None);
-                close_session(id);
-            }
-            None
-        } else if state.is_unified() {
+        if state.is_unified() {
             if let Some(id) = state.reconcile_unified_annotate(can_capture) {
                 unified::set_annotate_available(id, can_capture);
                 can_capture.then_some(id)

@@ -38,7 +38,12 @@ pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool
         .picker
         .open_session_with(id, opened, fast_path, move || {
             let mut state = super::front();
-            let is_unified = crate::app_settings::screenshots_on();
+            // Screenshots turned off while the picker asked: it never shows.
+            if !crate::app_settings::screenshots_on() {
+                state.cancel_picker();
+                return None;
+            }
+            let is_unified = true;
             let annotate = can_capture();
             let PermissionOutcome::Allowed(intent) =
                 state.picker_permission(id, true, is_unified, annotate)

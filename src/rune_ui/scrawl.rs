@@ -820,7 +820,7 @@ pub(super) enum View {
 
 /// Whether the Annotations/Captures tab is reachable beside Settings.
 pub(super) fn has_list(ui: &Ui) -> bool {
-    ui.settings.capture.enabled || ui.settings.screenshots.enabled
+    ui.settings.capture.enabled
 }
 
 /// Whether the pane shows its setup screen, which names itself: no pane
@@ -849,7 +849,7 @@ pub(super) fn view_switch(ui: &Ui, p: Paint) -> Option<El> {
     if !has_list(ui) {
         return None;
     }
-    let list_label = if ui.settings.screenshots.enabled {
+    let list_label = if ui.settings.screenshots_active() {
         tr("Captures")
     } else {
         tr("Annotations")
