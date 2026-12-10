@@ -516,22 +516,22 @@ pub fn list_selectable_windows() -> Vec<TargetInfo> {
             return Vec::new();
         };
         let screens = crate::screens::displays();
+        let our_pid = std::process::id() as i32;
 
         crate::windows::in_z_order(content.windows(), &raw_windows_now(), |w| w.window_id())
             .into_iter()
             .filter(|w| {
                 let f = w.frame();
-                let layer = w.window_layer();
-                let normal = layer == 0 && f.size.width >= 80.0 && f.size.height >= 80.0;
-                let panel = (1..crate::windows::PANEL_LAYER_MAX).contains(&layer)
-                    && f.size.width >= 120.0
-                    && f.size.height >= 80.0
+                w.is_on_screen()
                     && w.owning_application().as_ref().is_some_and(|a| {
-                        let app = a.application_name();
-                        !crate::windows::is_passive_system_owner(&app)
-                            && !crate::windows::is_system_prompt_owner(&app)
-                    });
-                w.is_on_screen() && (normal || panel) && w.owning_application().is_some()
+                        crate::windows::is_selectable_window(
+                            w.window_layer(),
+                            [f.size.width, f.size.height],
+                            &a.application_name(),
+                            a.process_id(),
+                            our_pid,
+                        )
+                    })
             })
             .map(|w| {
                 let f = w.frame();

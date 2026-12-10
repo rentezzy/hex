@@ -176,6 +176,31 @@ pub fn is_own_chrome(w: &RawWindow, own_pid: i32, excluded: &[u32]) -> bool {
     excluded.contains(&w.id) || (w.pid == own_pid && w.layer != 0)
 }
 
+/// Whether the Window picker offers a window: a normal window at least 80 points square, or a
+/// substantive floating panel (an accessory app's card) of an app that isn't macOS's own chrome.
+/// The host's own windows above the normal level (its picker overlay, HUD, capsule and ink) never
+/// count, or the full-screen picker would be the window under every point; its normal windows,
+/// such as Hex's Settings, can be picked like any other app's.
+pub fn is_selectable_window(
+    layer: i32,
+    size: [f64; 2],
+    owner: &str,
+    pid: i32,
+    own_pid: i32,
+) -> bool {
+    if pid == own_pid && layer != 0 {
+        return false;
+    }
+    let [width, height] = size;
+    let normal = layer == 0 && width >= 80.0 && height >= 80.0;
+    let panel = (1..PANEL_LAYER_MAX).contains(&layer)
+        && width >= 120.0
+        && height >= 80.0
+        && !is_passive_system_owner(owner)
+        && !is_system_prompt_owner(owner);
+    normal || panel
+}
+
 /// Keeps normal windows (plus regular apps' panels and menus, and the frontmost app's even when
 /// it's a menu bar app), the menu bar and the Dock that overlap the capture, converts them to
 /// capture points and marks the frontmost app's window: its first normal one, else its largest
@@ -790,6 +815,53 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Window picker never offers the host's own overlays, so the full-screen picker can't be
+    /// the window under every point, yet its Settings window and other apps' windows and
+    /// substantive panels stay pickable.
+    #[test]
+    fn the_window_picker_leaves_out_the_hosts_overlays_but_not_its_normal_windows() {
+        let own = 42;
+        let other = 7;
+        let screen = [1512.0, 982.0];
+        // Hex's full-screen picker overlay (above the status level), its HUD, and its capsule.
+        assert!(!is_selectable_window(26, screen, "Hex", own, own));
+        assert!(!is_selectable_window(27, [600.0, 160.0], "Hex", own, own));
+        assert!(!is_selectable_window(3, [300.0, 120.0], "Hex", own, own));
+        // Hex's Settings window is a window like any other app's.
+        assert!(is_selectable_window(0, [980.0, 760.0], "Hex", own, own));
+        // Another app's window and its substantive floating panel.
+        assert!(is_selectable_window(
+            0,
+            [800.0, 600.0],
+            "Safari",
+            other,
+            own
+        ));
+        assert!(is_selectable_window(
+            26,
+            [450.0, 340.0],
+            "Deadbolt",
+            other,
+            own
+        ));
+        // Too small, the system's chrome, and pop-up menus stay out.
+        assert!(!is_selectable_window(0, [60.0, 60.0], "Safari", other, own));
+        assert!(!is_selectable_window(
+            26,
+            [450.0, 340.0],
+            "Dock",
+            other,
+            own
+        ));
+        assert!(!is_selectable_window(
+            PANEL_LAYER_MAX,
+            [450.0, 340.0],
+            "Safari",
+            other,
+            own
+        ));
+    }
 
     fn frame() -> TargetFrame {
         TargetFrame {
