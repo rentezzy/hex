@@ -1338,6 +1338,12 @@ pub fn microphone_policy() -> MicrophonePolicy {
     }
 }
 
+/// Sets the HUD position the overlays read, as saving it would.
+#[cfg(test)]
+pub(crate) fn set_indicator_position_for_test(position: IndicatorPosition) {
+    INDICATOR_POSITION.store(position as u8, Ordering::Relaxed);
+}
+
 /// Where the recording HUD appears, as last saved.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn indicator_position() -> IndicatorPosition {

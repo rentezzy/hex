@@ -653,7 +653,7 @@ fn the_bar_steps_below_a_capsule_in_its_place_and_the_hud_below_the_bar() {
     assert_eq!(
         last(),
         Some(BarAction::Dock(Some(bar_claim(
-            None, width, compact_w, BAR_TOP
+            None, width, compact_w, BAR_TOP, false
         ))))
     );
     let count_before = DOCKED.with(|d| d.borrow().len());
@@ -695,7 +695,7 @@ fn the_bar_steps_below_a_capsule_in_its_place_and_the_hud_below_the_bar() {
     assert_eq!(
         last(),
         Some(BarAction::Dock(Some(bar_claim(
-            None, width, compact_w, below
+            None, width, compact_w, below, false
         ))))
     );
     assert!(!state.dock_bar(), "settled");
@@ -721,7 +721,7 @@ fn the_bar_steps_below_a_capsule_in_its_place_and_the_hud_below_the_bar() {
     assert_eq!(state.bar_place.top(), BAR_TOP);
 
     // What it claims moves a dictation HUD under the menu bar below it.
-    let bar_claim_top = bar_claim(None, 1440.0, compact_w, BAR_TOP);
+    let bar_claim_top = bar_claim(None, 1440.0, compact_w, BAR_TOP, false);
     crate::screenshots::unified::dock(Some(bar_claim_top));
     let hud = |edge| Claim {
         edge,
@@ -742,8 +742,74 @@ fn the_bar_steps_below_a_capsule_in_its_place_and_the_hud_below_the_bar() {
     );
 }
 
+/// With the HUD on the bottom edge the bar rests over the Dock where the
+/// HUD's plate does, its claim is on the bottom edge, and a capsule in its
+/// place moves it up, never down off the display.
+#[test]
+fn the_bar_follows_the_hud_to_the_bottom_edge() {
+    use super::bar_place::{bar_claim, bar_floor};
+    use crate::app_settings::{IndicatorPosition, set_indicator_position_for_test};
+    use crate::desktop::overlay_dock::{self, Edge, GAP, Surface};
+    use crate::rune_ui::controls::CAPSULE;
+
+    // The Dock's inset plus the HUD's gap, kept inside the visible frame.
+    assert_eq!(bar_floor(70.0, 12.0, Some(900.0)), 82.0);
+    assert_eq!(bar_floor(0.0, 12.0, None), 12.0);
+    assert_eq!(bar_floor(70.0, 400.0, Some(300.0)), 300.0 - CAPSULE.island_h);
+    assert_eq!(bar_floor(70.0, 12.0, Some(70.0)), 70.0);
+
+    set_indicator_position_for_test(IndicatorPosition::Bottom);
+    let gap = crate::labs::hud_bottom_gap() as f32;
+    for mode in [Mode::Area, Mode::Window, Mode::Screen] {
+        let state = unified_state(
+            classic::aim(mode, [300.0, 300.0]),
+            sample_bar(Purpose::Record, true),
+        );
+        let [width, height] = state.scene.size;
+        let bottom = height - gap;
+        assert_eq!(state.bar_place.top() + CAPSULE.island_h, bottom);
+        let rt = runtime(state, true);
+        let (island, _) = rt.presented("unified-island").expect("the bar's island");
+        assert!(
+            (island[1] + island[3] - bottom).abs() < 0.5,
+            "{mode:?}: over the Dock, {island:?} on {height}"
+        );
+        assert!(
+            (island[0] + island[2] * 0.5 - width * 0.5).abs() < 0.5,
+            "{mode:?}: centred"
+        );
+        assert!(island[1] > height * 0.75, "{mode:?}: at the bottom");
+    }
+
+    let mut state = unified_state(
+        classic::aim(Mode::Area, [300.0, 300.0]),
+        sample_bar(Purpose::Shot, false),
+    );
+    let [width, height] = state.scene.size;
+    let resting = state.bar_place.top();
+    let compact_w = super::unified_bar::bar_width(state.unified.as_ref().unwrap());
+    assert_eq!(
+        bar_claim(None, width, compact_w, gap, true).edge,
+        Edge::Bottom
+    );
+    // Annotate's capsule over the Dock where the bar rests: the bar steps up.
+    overlay_dock::claim(
+        Surface::AnnotateCapsule,
+        Some(bar_claim(None, width, 300.0, gap, true)),
+    );
+    assert!(state.dock_bar(), "it moved");
+    let above = resting - CAPSULE.island_h - GAP;
+    assert!((state.bar_place.top() - above).abs() < 0.5);
+    assert!(state.bar_place.top() + CAPSULE.island_h < height);
+    overlay_dock::claim(Surface::AnnotateCapsule, None);
+    assert!(state.dock_bar());
+    assert_eq!(state.bar_place.top(), resting);
+    set_indicator_position_for_test(IndicatorPosition::Top);
+}
+
 /// `HEX_UNIFIED_PICKER_SNAPS=<folder>` writes light & dark overlay stills for
-/// visual review (Area idle, Area dragged, Window, Screen, Record bar).
+/// visual review (Area idle, Area dragged, Window, Screen, Record bar, and
+/// the bar over the Dock with the HUD on the bottom edge).
 #[test]
 #[ignore = "writes stills only when HEX_UNIFIED_PICKER_SNAPS is set"]
 fn renders_unified_picker_stills() {
@@ -776,7 +842,28 @@ fn renders_unified_picker_stills() {
             sample_bar(Purpose::Record, true),
         ),
     ];
-    for (name, aim, bar) in cases {
+    let bottom = [
+        (
+            "bottom-area-idle",
+            classic::aim(Mode::Area, [480.0, 300.0]),
+            sample_bar(Purpose::Shot, true),
+        ),
+        (
+            "bottom-screen-record",
+            classic::aim(Mode::Screen, [640.0, 380.0]),
+            sample_bar(Purpose::Record, true),
+        ),
+    ];
+    let cases = cases
+        .into_iter()
+        .map(|case| (false, case))
+        .chain(bottom.into_iter().map(|case| (true, case)));
+    for (on_bottom, (name, aim, bar)) in cases {
+        crate::app_settings::set_indicator_position_for_test(if on_bottom {
+            crate::app_settings::IndicatorPosition::Bottom
+        } else {
+            crate::app_settings::IndicatorPosition::Top
+        });
         for dark in [false, true] {
             let theme = if dark { "dark" } else { "light" };
             let mut rt = runtime(unified_state(aim.clone(), bar.clone()), dark);
