@@ -100,7 +100,7 @@ impl AppearanceTheme {
     }
 }
 
-/// The `labs` switches (`crate::labs`), each off by default; older Labs features keep their own keys, and retired switches (`labs.enabled`, `labs.playground`, `labs.collapsible_meeting_sections`, `labs.meeting_platform_icons`, `labs.transcribe_files`, `labs.restore_shortcut_default`, `labs.yearly_stats`, `labs.airpods_high_quality`, `labs.keep_bluetooth_mic_warm`, `labs.dictate_while_annotating`, `labs.cleanup_tagger`, `labs.cleanup_tagger_v2`, `labs.screen_vocabulary`, `labs.learn_from_corrections`, `labs.live_chapters`, `labs.meeting_import`, `labs.transcript_edits`, `labs.meeting_speaker_names`, `labs.failure_notices`, `labs.confirm_long_cancels`, `labs.meeting_indicator_display`, `labs.calendar_bulk_select`, `labs.paste_last_picker`, and the earlier graduated meeting labs) are ignored.
+/// The `labs` switches (`crate::labs`), each off by default; older Labs features keep their own keys, and retired switches (`labs.enabled`, `labs.playground`, `labs.collapsible_meeting_sections`, `labs.meeting_platform_icons`, `labs.transcribe_files`, `labs.restore_shortcut_default`, `labs.yearly_stats`, `labs.airpods_high_quality`, `labs.keep_bluetooth_mic_warm`, `labs.dictate_while_annotating`, `labs.cleanup_tagger`, `labs.cleanup_tagger_v2`, `labs.screen_vocabulary`, `labs.learn_from_corrections`, `labs.live_chapters`, `labs.meeting_import`, `labs.transcript_edits`, `labs.meeting_speaker_names`, `labs.failure_notices`, `labs.confirm_long_cancels`, `labs.meeting_indicator_display`, `labs.calendar_bulk_select`, `labs.paste_last_picker`, `labs.screenshots`, `labs.screenshot_auto_close`, `labs.unified_capture`, and the earlier graduated meeting labs) are ignored.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct LabsSettings {
@@ -277,9 +277,6 @@ pub struct LabsSettings {
     /// On Wayland, a screen capture asks the desktop for the monitor under the
     /// pointer, and each monitor keeps its own ScreenCast choice (Linux).
     pub annotate_pointer_screen: bool,
-    /// The screenshot shortcut takes an area or a window (macOS); its
-    /// shortcut and folder are `screenshots.*`.
-    pub screenshots: bool,
     /// A written Annotate capture copies as one light zip file (macOS,
     /// Linux, and Windows).
     pub copy_capture_zip: bool,
@@ -383,14 +380,6 @@ pub struct LabsSettings {
     /// arrow keys, Return and Escape work them (macOS; Labs › Arrow keys
     /// pick a session).
     pub annotate_arrow_suggestions: bool,
-    /// A screenshot card left alone in the corner closes by itself after a
-    /// few seconds, as macOS's own thumbnail does (macOS; Labs › Auto-close
-    /// screenshot cards).
-    pub screenshot_auto_close: bool,
-    /// With Screenshots on, the screenshot and record shortcuts open one picker
-    /// with a capture bar, a finer crosshair, Shift to annotate, and a Trash
-    /// target while dragging a card (macOS; Labs › Unified capture).
-    pub unified_capture: bool,
     /// The local API's `process=global` returns transcripts after Global
     /// mode's output processing.
     pub api_processing: bool,
@@ -491,6 +480,18 @@ pub struct LabsSettings {
     /// `keep_bluetooth_mic_warm` once by the same migration. Never written.
     #[serde(skip_serializing)]
     pub keep_bluetooth_mic_warm: Option<bool>,
+    /// Retired: `labs.screenshots`, read into `screenshots.enabled` once by
+    /// the `screenshots-graduation` migration. Never written.
+    #[serde(skip_serializing)]
+    pub screenshots: Option<bool>,
+    /// Retired: `labs.screenshot_auto_close`, read into
+    /// `screenshots.auto_close` once by the same migration. Never written.
+    #[serde(skip_serializing)]
+    pub screenshot_auto_close: Option<bool>,
+    /// Retired: `labs.unified_capture`; the unified capture bar is how
+    /// screenshots work now. Never written.
+    #[serde(skip_serializing)]
+    pub unified_capture: Option<bool>,
 }
 
 /// The idle times Labs › Free memory when idle offers, in minutes.
@@ -693,8 +694,6 @@ impl Default for LabsSettings {
             annotate_last_session: false,
             annotate_repeat_send: false,
             annotate_arrow_suggestions: false,
-            screenshot_auto_close: false,
-            unified_capture: false,
             api_processing: false,
             api_timestamps: false,
             speakers_only: false,
@@ -718,7 +717,6 @@ impl Default for LabsSettings {
             gnome_meeting_capsules: false,
             gnome_annotate: false,
             annotate_pointer_screen: false,
-            screenshots: false,
             copy_capture_zip: false,
             stop_any_call_recording: false,
             meeting_api_status: false,
@@ -740,6 +738,9 @@ impl Default for LabsSettings {
             yearly_stats: None,
             airpods_high_quality: None,
             keep_bluetooth_mic_warm: None,
+            screenshots: None,
+            screenshot_auto_close: None,
+            unified_capture: None,
         }
     }
 }

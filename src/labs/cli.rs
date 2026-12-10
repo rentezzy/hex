@@ -110,9 +110,11 @@ pub fn run(command: Option<&LabsCommand>) -> Result<()> {
 
 /// Graduated labs that became a switch of their own: `hex labs on|off`
 /// still flips it, as scripts written for the lab expect.
-const MOVED_TO_SETTINGS: [(&str, &str); 2] = [
+const MOVED_TO_SETTINGS: [(&str, &str); 4] = [
     ("airpods-high-quality", "airpods_high_quality"),
     ("keep-bluetooth-mic-warm", "keep_bluetooth_mic_warm"),
+    ("screenshots", "screenshots.enabled"),
+    ("screenshot-auto-close", "screenshots.auto_close"),
 ];
 
 fn set_moved(name: &str, key: &str, on: bool) -> Result<()> {
@@ -131,7 +133,15 @@ fn set_moved(name: &str, key: &str, on: bool) -> Result<()> {
     let base = settings.clone();
     match key {
         "airpods_high_quality" => settings.airpods_high_quality = on,
-        _ => settings.keep_bluetooth_mic_warm = on,
+        "keep_bluetooth_mic_warm" => settings.keep_bluetooth_mic_warm = on,
+        "screenshots.enabled" => {
+            settings.screenshots.enabled = on;
+            #[cfg(hex_capture)]
+            if on {
+                settings.clear_record_shortcut_sharing_capture();
+            }
+        }
+        _ => settings.screenshots.auto_close = on,
     }
     if settings == base {
         println!("{name} is already {state}.");
@@ -174,7 +184,7 @@ fn live_typing_note() -> Option<&'static str> {
 
 /// The feature `name` names, if this OS has it and `reaches` admits it.
 /// Features that left Labs: `hex labs` still knows their names.
-const GRADUATED: [(&str, &str); 42] = [
+const GRADUATED: [(&str, &str); 45] = [
     (
         "meetings",
         "meetings graduated: turn on Meetings in the Meetings pane, or hex settings set meetings.enabled true",
@@ -342,6 +352,18 @@ const GRADUATED: [(&str, &str); 42] = [
     (
         "paste-last-picker",
         "paste-last-picker graduated: on macOS, tap Paste Last for the newest dictation or annotation, or hold it to pick another",
+    ),
+    (
+        "screenshots",
+        "screenshots graduated: turn on Screenshots and recording in Annotate › Settings on macOS, or hex settings set screenshots.enabled true",
+    ),
+    (
+        "screenshot-auto-close",
+        "screenshot-auto-close graduated: Close cards by themselves is in Annotate › Settings › Screenshots and recording on macOS, or hex settings set screenshots.auto_close true",
+    ),
+    (
+        "unified-capture",
+        "unified-capture graduated: with Screenshots and recording on, ⌘⇧4 and ⌘⇧5 always open the unified capture bar",
     ),
 ];
 

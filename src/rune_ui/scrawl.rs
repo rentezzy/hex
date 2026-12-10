@@ -1,7 +1,8 @@
 //! The Annotate pane (macOS, Linux, and Windows): Scrawl's captures inside
 //! Hex. The opt-in with Screen Recording while it's missing and the capture
 //! shortcut, How it works in three steps, what happens after an annotation
-//! (how long it's kept and its folder), optional Agents setup, and Advanced
+//! (how long it's kept and its folder), Screenshots and recording on macOS,
+//! optional Agents setup, and Advanced
 //! for the transcriber, demos, and the replay Lab. Scrawl's own app keeps the
 //! shortcut while it runs until "Use Hex for annotations" asks it to quit.
 
@@ -9,6 +10,8 @@ pub(super) mod clipboard;
 #[cfg(not(target_os = "macos"))]
 pub(super) mod folder;
 pub(super) mod routing_rules;
+#[cfg(all(target_os = "macos", hex_capture))]
+pub(super) mod screenshots;
 mod setup;
 
 use crate::rune_ui::lists::row_button;
@@ -817,7 +820,7 @@ pub(super) enum View {
 
 /// Whether the Annotations/Captures tab is reachable beside Settings.
 pub(super) fn has_list(ui: &Ui) -> bool {
-    ui.settings.capture.enabled || ui.settings.labs.screenshots
+    ui.settings.capture.enabled || ui.settings.screenshots.enabled
 }
 
 /// Whether the pane shows its setup screen, which names itself: no pane
@@ -846,7 +849,7 @@ pub(super) fn view_switch(ui: &Ui, p: Paint) -> Option<El> {
     if !has_list(ui) {
         return None;
     }
-    let list_label = if ui.settings.labs.screenshots {
+    let list_label = if ui.settings.screenshots.enabled {
         tr("Captures")
     } else {
         tr("Annotations")
@@ -911,6 +914,10 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
         tr("After an annotation"),
         after_rows(ui, p, &view, layer),
     ));
+    #[cfg(all(target_os = "macos", hex_capture))]
+    {
+        content = content.child(screenshots::section_el(ui, p));
+    }
     if ui.settings.labs.annotate_agent_install {
         content = content.child(agents_section(ui, p));
     }
@@ -961,7 +968,7 @@ mod tests {
         };
         let mut settings = AppSettings::default();
         settings.capture.enabled = false;
-        settings.labs.screenshots = true;
+        settings.screenshots.enabled = true;
         settings.screenshots.record_hotkey = Some(record.clone());
         settings.capture.hotkey = record;
         let before = serde_json::to_value(&settings).unwrap();
@@ -972,12 +979,12 @@ mod tests {
         );
         assert_eq!(serde_json::to_value(&settings).unwrap(), before);
 
-        // With the Lab off, every Mac's saved record shortcut doesn't hold
-        // the key, and turning the Lab on lets the record shortcut go.
-        settings.labs.screenshots = false;
+        // With screenshots off, every Mac's saved record shortcut doesn't
+        // hold the key, and turning screenshots on lets the record shortcut go.
+        settings.screenshots.enabled = false;
         set_enabled(&mut settings, true).unwrap();
         assert!(settings.capture.enabled);
-        crate::labs::Feature::Screenshots.set(&mut settings, true);
+        screenshots::set_enabled(&mut settings, true);
         assert_eq!(settings.screenshots.record_hotkey, None);
         assert!(settings.capture.enabled);
     }

@@ -194,20 +194,6 @@ define_features! {
     GnomeMeetingCapsules => labs(gnome_meeting_capsules), "gnome-meeting-capsules", Meetings, Everyone, LINUX, 20261104;
     GnomeAnnotate => labs(gnome_annotate), "gnome-annotate", Annotate, Everyone, LINUX, 20261108;
     AnnotatePointerScreen => labs(annotate_pointer_screen), "annotate-pointer-screen", Annotate, Everyone, LINUX, 20261120;
-    Screenshots => labs(screenshots), "screenshots", Annotate, Everyone, MACOS, 20261104, extra: [
-        "screenshots.hotkey",
-        "screenshots.record_hotkey",
-        "screenshots.folder",
-        "screenshots.scale_to_1x",
-        "screenshots.max_resolution",
-        "screenshots.frame_rate",
-        "screenshots.quality",
-        "screenshots.export_size",
-        "screenshots.export_folder",
-        "screenshots.record_kind",
-        "screenshots.record_microphone",
-        "screenshots.record_system_audio"
-    ];
     AnnotateReplay => labs(annotate_replay), "annotate-replay", Annotate, Everyone, MACOS, 20261104, extra: ["capture.replay_hotkey"];
     CapsLockDictation => labs(caps_lock_dictation), "caps-lock-dictation", Shortcuts, Everyone, MACOS, 20261107, extra: ["labs.caps_lock_light"];
     OpenCodeInWsl => labs(opencode_in_wsl), "opencode-in-wsl", Output, Everyone, WINDOWS, 20261108;
@@ -247,14 +233,12 @@ define_features! {
     MeetingAudioSource => labs(meeting_audio_source), "meeting-audio-source", Meetings, Everyone, EVERY, 20261124, extra: ["labs.meeting_audio_source_choice"];
     MeetingApiStatus => labs(meeting_api_status), "meeting-api-status", Meetings, Everyone, EVERY, 20261204;
     MiddleMouseDictation => labs(middle_mouse_dictation), "middle-mouse-dictation", Shortcuts, Everyone, MACOS, 20261125;
-    ScreenshotAutoClose => labs(screenshot_auto_close), "screenshot-auto-close", Annotate, Everyone, MACOS, 20261130;
     HideMeetingMenuBarTimer => labs(hide_meeting_menu_bar_timer), "hide-meeting-menu-bar-timer", Meetings, Everyone, MACOS, 20261130;
     DictationMenu => labs(dictation_menu), "dictation-menu", Shortcuts, Everyone, MACOS, 20261130;
     LiquidGlassHud => labs(liquid_glass_hud), "liquid-glass-hud", Dictation, Everyone, MACOS, 20261130;
     VoiceRemote => labs(voice_remote), "voice-remote", Dictation, Dev, MACOS, 20261201;
     MeetingRadar => labs(meeting_radar), "meeting-radar", Meetings, Dev, MACOS, 20261201, extra: ["labs.meeting_radar_terms"];
     MeetingShortcut => labs(meeting_shortcut), "meeting-shortcut", Meetings, Everyone, EVERY, 20261202, extra: ["meetings.hotkey"];
-    UnifiedCapture => labs(unified_capture), "unified-capture", Annotate, Everyone, MACOS, 20261202;
     ClassicIndicator => labs(classic_indicator), "classic-indicator", Dictation, Everyone, EVERY, 20261202;
     RiseAndFallSounds => labs(rise_and_fall_sounds), "rise-and-fall-sounds", Dictation, Everyone, EVERY, 20261204;
     MeetAppSpeakerNames => labs(meet_app_speaker_names), "meet-app-speaker-names", Meetings, Everyone, WINDOWS, 20261203;
@@ -361,13 +345,6 @@ impl Feature {
                 // Off, a modifier-only shortcut can't be double-tap-only, so
                 // it falls back as a fresh load would.
                 settings.normalize_double_tap_settings();
-            }
-            Self::Screenshots =>
-            {
-                #[cfg(hex_capture)]
-                if self.on(settings) {
-                    settings.clear_record_shortcut_sharing_capture();
-                }
             }
             // Off, no shortcut keeps a key only the feature allows.
             Self::StandaloneSpecialKeys => settings.repair_special_keys(),

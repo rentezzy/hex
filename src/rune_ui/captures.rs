@@ -551,7 +551,7 @@ pub(super) fn search_field(ui: &Ui, p: Paint) -> Option<El> {
     }
     Some(
         TextInput::new(&pane.search)
-            .placeholder(if ui.settings.labs.screenshots {
+            .placeholder(if ui.settings.screenshots.enabled {
                 tr("Search captures")
             } else {
                 tr("Search annotations")
@@ -570,7 +570,7 @@ const SEARCH_WIDTH: f32 = 220.0;
 /// The list, or the empty state.
 pub(super) fn pane(ui: &Ui, p: Paint) -> El {
     let pane = &ui.captures;
-    let screenshots = ui.settings.labs.screenshots;
+    let screenshots = ui.settings.screenshots.enabled;
     let searching = !pane.searched.trim().is_empty();
     if pane.entries.is_empty() && !searching {
         let (icon, title, detail) = if screenshots {
@@ -891,7 +891,7 @@ mod tests {
 
         let mut ui = portal_fixture();
         ui.settings.capture.enabled = true;
-        ui.settings.labs.screenshots = true;
+        ui.settings.screenshots.enabled = true;
         ui.platform.scrawl = Some(crate::rune_ui::platform::ScrawlView::preview());
         let mut pane = CapturesPane::fixture();
         let now = crate::history::now_ms();

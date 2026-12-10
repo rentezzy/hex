@@ -72,7 +72,7 @@ fn unsupported(name: &str, env: &Environment<'_>) -> Option<ControlError> {
     {
         "belongs to a Labs feature this OS doesn't have".to_owned()
     } else if env.os != Os::Macos && name.starts_with("screenshots.") {
-        "belongs to Labs › Screenshots, which only macOS has".to_owned()
+        "belongs to Annotate › Screenshots and recording, which only macOS has".to_owned()
     } else if env.os != Os::Macos && name == "extra_dictation_hotkeys" {
         "belongs to Labs › More dictation shortcuts, which only macOS has".to_owned()
     } else {

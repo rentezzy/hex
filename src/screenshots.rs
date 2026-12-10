@@ -15,13 +15,13 @@
 //! ([`recording`]).
 
 mod dim;
+mod drag;
 mod history;
 pub(crate) mod narration;
 mod permission;
 mod picker;
 mod recording;
 pub(crate) mod save;
-mod drag;
 pub(crate) mod system_shortcut;
 mod take;
 mod toolbar;
@@ -105,7 +105,7 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
             name: "Hex screenshot picker",
             screen_label: crate::desktop::i18n::tr("Full screen · Click to capture"),
             exclude_from_capture: !crate::capture_host::own_windows_recorded(),
-            prewarm: crate::labs::screenshots(),
+            prewarm: crate::app_settings::screenshots_on(),
             created: |window| PICKER_WINDOW.store(window, Ordering::Release),
         },
     );
@@ -163,9 +163,9 @@ pub(crate) fn record() -> bool {
 /// The permission helper calls this again once its grant is made.
 pub(crate) fn open(record: bool) -> bool {
     if record {
-        if !crate::labs::screenshots() || !crate::app_settings::capture_on() {
+        if !crate::app_settings::screenshots_on() || !crate::app_settings::capture_on() {
             false
-        } else if crate::labs::unified_capture() {
+        } else if crate::app_settings::screenshots_on() {
             unified::open_record()
         } else {
             toolbar::open()
@@ -188,7 +188,7 @@ pub(super) fn open_as_verified(record: bool, window: bool, verified: bool) -> bo
 }
 
 fn open_mode(record: bool, mode: crate::app_settings::RecordKind, verified: bool) -> bool {
-    if !crate::labs::screenshots()
+    if !crate::app_settings::screenshots_on()
         || (record && !crate::app_settings::capture_on())
         || OVERLAYS.get().is_none()
     {
@@ -246,7 +246,7 @@ fn open_mode(record: bool, mode: crate::app_settings::RecordKind, verified: bool
 /// Restore Last Capture: brings back the card closed last. Safe from any
 /// thread.
 pub(crate) fn restore_last() {
-    if crate::labs::screenshots()
+    if crate::app_settings::screenshots_on()
         && let Some(overlays) = OVERLAYS.get()
     {
         overlays.thumbnail.restore();
@@ -255,7 +255,7 @@ pub(crate) fn restore_last() {
 
 /// Whether Restore Last Capture has a card to bring back.
 pub(crate) fn can_restore() -> bool {
-    crate::labs::screenshots() && crate::rune_ui::screenshot_thumbnail::restorable()
+    crate::app_settings::screenshots_on() && crate::rune_ui::screenshot_thumbnail::restorable()
 }
 
 /// Closes the picker without a shot.
@@ -282,12 +282,12 @@ pub(super) fn cancel_active() -> bool {
 /// Reconciles any open picker or recording toolbar when Labs, Annotate
 /// settings, or active recording state change at runtime.
 pub(crate) fn reconcile_settings() {
-    if !crate::labs::screenshots() {
+    if !crate::app_settings::screenshots_on() {
         cancel();
         toolbar::close();
         return;
     }
-    let unified_on = crate::labs::unified_capture();
+    let unified_on = crate::app_settings::screenshots_on();
     let can_capture = unified::can_capture();
     if !can_capture {
         toolbar::close();
@@ -399,7 +399,10 @@ fn finish_pick(purpose: picker::Purpose, target: CaptureTarget) {
 
 /// `hex screenshot`: the whole display under the pointer, at once.
 pub(crate) fn shoot_display() -> anyhow::Result<std::path::PathBuf> {
-    anyhow::ensure!(crate::labs::screenshots(), "Labs › Screenshots is off");
+    anyhow::ensure!(
+        crate::app_settings::screenshots_on(),
+        "Screenshots are off; turn them on in Annotate › Settings"
+    );
     let at = scrawl_capture::screens::pointer().unwrap_or_default();
     take::take(CaptureTarget::Display { at }, std::time::Instant::now())
 }
@@ -664,7 +667,7 @@ pub(crate) fn reset_tap() {
 /// off and no key it took is still down.
 pub(crate) fn key(key: Key) -> Take {
     let mut taken = TAKEN.lock().unwrap_or_else(|error| error.into_inner());
-    let lab = crate::labs::unified_capture();
+    let lab = crate::app_settings::screenshots_on();
     let (open, unified) = {
         let state = front();
         (
@@ -672,7 +675,7 @@ pub(crate) fn key(key: Key) -> Take {
             state.takes_bar_keys(lab),
         )
     };
-    if taken.0 == 0 && open == Open::Nothing && !crate::labs::screenshots() {
+    if taken.0 == 0 && open == Open::Nothing && !crate::app_settings::screenshots_on() {
         return Take::No;
     }
     let shortcuts = Shortcuts {

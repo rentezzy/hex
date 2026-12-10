@@ -594,7 +594,7 @@ fn card_size(shot: &Shot) -> (f32, f32) {
 }
 
 fn poll(s: &mut Cards, now: f64, tx: &mut Tx) -> bool {
-    step(s, now, tx, crate::labs::screenshot_auto_close())
+    step(s, now, tx, crate::app_settings::screenshot_auto_close())
 }
 
 /// One poll of the cards at `now`; `auto_close` is Labs › Auto-close

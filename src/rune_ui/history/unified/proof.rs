@@ -199,7 +199,7 @@ fn walkthrough(recover: bool) {
         "one row per owner, no duplicate annotation row"
     );
     let mut ui = window::scenes::mac_fixture();
-    ui.settings.labs.screenshots = true;
+    ui.settings.screenshots.enabled = true;
     ui.settings.capture.enabled = true;
     ui.pane = Destination::History;
     ui.history = HistoryPane::shared(Some(h.clone()));

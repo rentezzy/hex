@@ -542,9 +542,9 @@ pub(crate) struct Ui {
     labs_open: bool,
     /// The Labs store's search, tab, and chip.
     lab_store: labs::Store,
-    /// Labs › Screenshots' saves-folder chooser, on the card.
+    /// Annotate › Screenshots and recording's saves-folder chooser.
     #[cfg(all(target_os = "macos", hex_capture))]
-    screenshot_folder: labs::screenshots::FolderChoice,
+    screenshot_folder: scrawl::screenshots::FolderChoice,
     /// A scene previewing the badge of a build kind this binary is not.
     build_preview: Option<BuildKind>,
     /// A scene showing the Paste Last picker over the window.
@@ -707,7 +707,7 @@ impl Ui {
             labs_open: false,
             lab_store: labs::Store::default(),
             #[cfg(all(target_os = "macos", hex_capture))]
-            screenshot_folder: labs::screenshots::FolderChoice::default(),
+            screenshot_folder: scrawl::screenshots::FolderChoice::default(),
             build_preview: None,
             #[cfg(all(target_os = "macos", hex_capture))]
             paste_preview: paste_picker::Preview::default(),
@@ -1383,10 +1383,10 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     changed |= meetings::poll_import(ui);
     changed |= meetings::audio_source::poll(ui, clock);
     changed |= vocabulary::poll(ui);
-    // Labs › Screenshots' folder chooser, on macOS.
+    // Annotate › Screenshots and recording's folder chooser, on macOS.
     #[cfg(all(target_os = "macos", hex_capture))]
     {
-        changed |= labs::screenshots::poll(ui);
+        changed |= scrawl::screenshots::poll(ui);
     }
     changed |= drop_transcribe::poll(ui);
     changed |= found::poll(ui);

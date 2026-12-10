@@ -58,7 +58,6 @@ impl Feature {
             Self::GnomeMeetingCapsules => "Call recording controls on GNOME",
             Self::GnomeAnnotate => "Annotate on GNOME",
             Self::AnnotatePointerScreen => "Record the screen under the pointer",
-            Self::Screenshots => "Screenshots",
             Self::AnnotateReplay => "Annotate last 15 seconds",
             Self::CapsLockDictation => "Caps Lock dictation",
             Self::OpenCodeInWsl => "OpenCode in WSL",
@@ -98,14 +97,12 @@ impl Feature {
             Self::MeetingMicrophoneMute => "Mute the microphone while recording",
             Self::MeetingAudioSource => "Choose meeting audio",
             Self::MiddleMouseDictation => "Middle mouse dictation",
-            Self::ScreenshotAutoClose => "Auto-close screenshot cards",
             Self::HideMeetingMenuBarTimer => "Hide meeting timer in menu bar",
             Self::DictationMenu => "Dictate from menu bar",
             Self::LiquidGlassHud => "Liquid Glass HUD",
             Self::VoiceRemote => "Voice remote",
             Self::MeetingRadar => "Meeting radar",
             Self::MeetingShortcut => "Meeting shortcut",
-            Self::UnifiedCapture => "Unified capture",
             Self::ClassicIndicator => "Classic indicator",
             Self::RiseAndFallSounds => "Rise and fall sounds",
             Self::MeetAppSpeakerNames => "Google Meet speaker names",
@@ -262,9 +259,6 @@ impl Feature {
             Self::AnnotatePointerScreen => {
                 "On Wayland, a capture records the monitor you point at, and each monitor remembers its own screen"
             }
-            Self::Screenshots => {
-                "Press ⌘⇧4 to capture an area, or press Space for a window. The shot goes on the clipboard and into a folder"
-            }
             Self::AnnotateReplay => {
                 "Save the last 15 seconds of your screen. macOS shows the screen-recording dot the whole time it's on"
             }
@@ -386,9 +380,6 @@ impl Feature {
             Self::MiddleMouseDictation => {
                 "Hold the middle mouse button for half a second to start dictating hands-free, and again to finish. Escape cancels"
             }
-            Self::ScreenshotAutoClose => {
-                "Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it"
-            }
             Self::HideMeetingMenuBarTimer => {
                 "Show only Hex's recording icon in the menu bar while a meeting records, without the elapsed time beside it"
             }
@@ -405,9 +396,6 @@ impl Feature {
                 "Mute call audio to your ears while Hex keeps transcribing, and tap your shoulder when someone mentions your watched names or topics"
             }
             Self::MeetingShortcut => "Start or stop recording a meeting with a keyboard shortcut",
-            Self::UnifiedCapture => {
-                "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards"
-            }
             Self::ClassicIndicator => {
                 "Show Hex's classic slim red recording bar instead of the dot indicator"
             }

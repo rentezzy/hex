@@ -224,7 +224,7 @@ impl Trash {
 
 impl Cards {
     pub(super) fn drag_began(&mut self, id: u64, tx: &mut Tx) {
-        self.drag_began_with(id, tx, crate::labs::unified_capture());
+        self.drag_began_with(id, tx, crate::app_settings::screenshots_on());
     }
 
     /// Card `id` was picked up: with Labs › Unified capture on, the zone

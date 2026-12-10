@@ -23,7 +23,7 @@ pub(super) fn take(target: CaptureTarget, started: Instant) -> anyhow::Result<st
     // Never flash before capture: even when own overlays are recorded, the
     // screenshot cannot include its shutter. Keep the existing failed-folder guard.
     let mut flashed = false;
-    if crate::labs::unified_capture()
+    if crate::app_settings::screenshots_on()
         && let Some(overlays) = OVERLAYS.get()
         && let Some(rect) = shot.capture
         && std::fs::create_dir_all(&folder).is_ok()

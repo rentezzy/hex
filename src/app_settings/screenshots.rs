@@ -1,13 +1,21 @@
-//! Labs › Screenshots' settings (macOS): its shortcut and folder, and how
-//! a recording is encoded.
+//! Annotate › Screenshots and recording (macOS): whether it's on, its
+//! shortcuts and folder, its cards, and how a recording is encoded.
 
 use super::*;
 
-/// Where Labs › Screenshots saves, and the shortcut that starts one. The
-/// Lab's switch is `labs.screenshots`.
+/// Where screenshots are saved, and the shortcuts that start one or a
+/// recording through the unified capture bar.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct ScreenshotSettings {
+    /// Screenshots and recording are on: the shortcuts open the unified
+    /// capture bar (off by default; Labs › Screenshots and Unified capture
+    /// before they graduated).
+    pub enabled: bool,
+    /// A card left alone in the corner closes by itself after a few seconds,
+    /// as macOS's own thumbnail does (Labs › Auto-close screenshot cards
+    /// before it graduated).
+    pub auto_close: bool,
     /// Starts a screenshot: Command-Shift-4 by default.
     pub hotkey: HotkeyBinding,
     /// Opens the recording toolbar: Command-Shift-5 by default.
@@ -40,6 +48,8 @@ pub struct ScreenshotSettings {
 impl Default for ScreenshotSettings {
     fn default() -> Self {
         Self {
+            enabled: false,
+            auto_close: false,
             hotkey: HotkeyBinding::screenshot_default(),
             record_hotkey: Some(HotkeyBinding::screenshot_record_default()),
             folder: None,
@@ -350,10 +360,10 @@ impl AppSettings {
         }
     }
 
-    /// The screenshot shortcut while it takes effect: macOS, the Lab on,
+    /// The screenshot shortcut while it takes effect: macOS, screenshots on,
     /// and sharing no key with another active shortcut.
     pub fn active_screenshot_hotkey(&self) -> Option<&HotkeyBinding> {
-        (cfg!(target_os = "macos") && self.labs.screenshots)
+        (cfg!(target_os = "macos") && self.screenshots.enabled)
             .then_some(&self.screenshots.hotkey)
             .filter(|binding| !self.hotkey_in_use(HotkeySlot::Screenshot, binding))
     }
@@ -370,12 +380,12 @@ impl AppSettings {
             .filter(|binding| !self.hotkey_in_use(HotkeySlot::ScreenshotRecord, binding))
     }
 
-    /// Labs › Unified capture's Annotate shortcut while it takes effect:
-    /// ⌘⇧6, beside ⌘⇧4 and ⌘⇧5, with the Lab and Annotate on. It's never
+    /// The unified capture bar's Annotate shortcut while it takes effect:
+    /// ⌘⇧6, beside ⌘⇧4 and ⌘⇧5, with screenshots and Annotate on. It's never
     /// saved or chosen, so any shortcut of the user's on that chord keeps
     /// it, in use or not.
     pub fn active_screenshot_annotate_hotkey(&self) -> Option<HotkeyBinding> {
-        if !(self.screenshot_recording_available() && self.labs.unified_capture) {
+        if !self.screenshot_recording_available() {
             return None;
         }
         let binding = annotate_binding();
@@ -385,14 +395,36 @@ impl AppSettings {
         (!taken).then_some(binding)
     }
 
-    /// Whether Labs › Screenshots can record: macOS, the Lab on, and
-    /// Annotate on, since a recording is an Annotate capture.
+    /// Whether screenshots can record: macOS, screenshots on, and Annotate
+    /// on, since a recording is an Annotate capture.
     pub fn screenshot_recording_available(&self) -> bool {
         #[cfg(hex_capture)]
         let capture = self.capture_on();
         #[cfg(not(hex_capture))]
         let capture = false;
-        cfg!(target_os = "macos") && self.labs.screenshots && capture
+        cfg!(target_os = "macos") && self.screenshots.enabled && capture
+    }
+}
+
+/// Labs › Screenshots and Labs › Auto-close screenshot cards became
+/// `screenshots.enabled` and `screenshots.auto_close` (Annotate › Settings).
+pub(super) const SCREENSHOTS_GRADUATION_MIGRATION: &str = "screenshots-graduation";
+
+impl AppSettings {
+    /// A `labs.screenshots` or `labs.screenshot_auto_close` saved while they
+    /// were Labs reads into the graduated settings once. A later choice
+    /// sticks, and the Labs keys (and the retired `labs.unified_capture`) are
+    /// never written again.
+    pub(super) fn migrate_screenshot_labs(&mut self) {
+        if !self.has_migration(SCREENSHOTS_GRADUATION_MIGRATION) {
+            self.screenshots.enabled |= self.labs.screenshots == Some(true);
+            self.screenshots.auto_close |= self.labs.screenshot_auto_close == Some(true);
+            self.migrations
+                .push(SCREENSHOTS_GRADUATION_MIGRATION.into());
+        }
+        self.labs.screenshots = None;
+        self.labs.screenshot_auto_close = None;
+        self.labs.unified_capture = None;
     }
 }
 
@@ -442,7 +474,7 @@ pub fn settle_screenshot_choices(count: usize) {
     pending.drain(..count);
 }
 
-/// The screenshot shortcut the session tap takes, while the Lab is on.
+/// The screenshot shortcut the session tap takes, while screenshots are on.
 pub fn screenshot_hotkey() -> Option<RuntimeHotkey> {
     *SCREENSHOT_HOTKEY
         .get_or_init(Default::default)
@@ -461,7 +493,7 @@ fn annotate_binding() -> HotkeyBinding {
     }
 }
 
-/// Labs › Unified capture's Annotate shortcut the session tap takes, while
+/// The unified capture bar's Annotate shortcut the session tap takes, while
 /// it takes effect.
 pub fn screenshot_annotate_hotkey() -> Option<RuntimeHotkey> {
     *SCREENSHOT_ANNOTATE_HOTKEY
@@ -478,7 +510,27 @@ pub fn screenshot_record_hotkey() -> Option<RuntimeHotkey> {
         .unwrap_or_else(|error| error.into_inner())
 }
 
+/// Screenshots and recording are on (macOS, and not turned off by a managed
+/// Annotate); read by the session tap on each key press, so nothing runs
+/// while it is off.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn screenshots_on() -> bool {
+    SCREENSHOTS_ON.load(Ordering::Acquire)
+}
+
+/// A screenshot card left alone closes by itself (read on every poll of the
+/// cards, so turning it off keeps every card from then on).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn screenshot_auto_close() -> bool {
+    SCREENSHOT_AUTO_CLOSE.load(Ordering::Acquire)
+}
+
 pub(super) fn apply_screenshots(settings: &AppSettings) {
+    let on = cfg!(target_os = "macos")
+        && settings.screenshots.enabled
+        && !crate::policy::Policy::current().locks(crate::policy::Lock::Annotate);
+    SCREENSHOTS_ON.store(on, Ordering::Release);
+    SCREENSHOT_AUTO_CLOSE.store(on && settings.screenshots.auto_close, Ordering::Release);
     *SCREENSHOT_ANNOTATE_HOTKEY
         .get_or_init(Default::default)
         .write()
@@ -504,6 +556,8 @@ pub(super) fn apply_screenshots(settings: &AppSettings) {
         .map(HotkeyBinding::runtime);
 }
 
+static SCREENSHOTS_ON: AtomicBool = AtomicBool::new(false);
+static SCREENSHOT_AUTO_CLOSE: AtomicBool = AtomicBool::new(false);
 static SCREENSHOT_SETTINGS: OnceLock<RwLock<ScreenshotSettings>> = OnceLock::new();
 static SCREENSHOT_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 static SCREENSHOT_RECORD_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
@@ -517,14 +571,13 @@ mod tests {
     #[cfg(all(target_os = "macos", hex_capture))]
     fn unified_captures_annotate_shortcut_is_command_shift_6_unless_its_taken() {
         let mut settings = AppSettings::default();
-        settings.labs.screenshots = true;
         settings.capture.enabled = true;
-        // Only with Labs › Unified capture.
+        // Only with screenshots on.
         assert_eq!(settings.active_screenshot_annotate_hotkey(), None);
-        settings.labs.unified_capture = true;
+        settings.screenshots.enabled = true;
         let six = settings
             .active_screenshot_annotate_hotkey()
-            .expect("⌘⇧6 while the Lab and Annotate are on");
+            .expect("⌘⇧6 while screenshots and Annotate are on");
         assert_eq!(six.key.as_ref().map(|key| key.code), Some(22));
         assert_eq!(six.modifiers, HotkeyBinding::screenshot_default().modifiers);
         assert!(!six.overlaps(&settings.screenshots.hotkey));
@@ -539,6 +592,41 @@ mod tests {
         settings.screenshots.record_hotkey = Some(six.clone());
         assert_eq!(settings.active_screenshot_annotate_hotkey(), None);
     }
+
+    #[test]
+    fn the_graduated_screenshot_labs_carry_over_once() {
+        let settings = AppSettings::default();
+        assert!(
+            settings.has_migration(SCREENSHOTS_GRADUATION_MIGRATION),
+            "new settings never had the Labs switches"
+        );
+        assert!(!settings.screenshots.enabled);
+        assert!(!settings.screenshots.auto_close);
+
+        let saved: AppSettings = serde_json::from_value(serde_json::json!({
+            "labs": {"screenshots": true, "screenshot_auto_close": true, "unified_capture": true},
+        }))
+        .unwrap();
+        let mut saved = saved;
+        saved.migrations.clear();
+        saved.migrate_screenshot_labs();
+        assert!(saved.screenshots.enabled);
+        assert!(saved.screenshots.auto_close);
+        let written = serde_json::to_value(&saved).unwrap();
+        for retired in ["screenshots", "screenshot_auto_close", "unified_capture"] {
+            assert!(written["labs"].get(retired).is_none(), "{retired} written");
+        }
+        assert_eq!(written["screenshots"]["enabled"], true);
+
+        saved.screenshots.enabled = false;
+        saved.labs.screenshots = Some(true);
+        saved.migrate_screenshot_labs();
+        assert!(
+            !saved.screenshots.enabled,
+            "a choice made after graduating sticks"
+        );
+    }
+
     #[test]
     fn default_folder_resolves_to_pictures_hex_and_custom_folder_overrides() {
         let mut settings = ScreenshotSettings::default();

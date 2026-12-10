@@ -786,7 +786,6 @@ mod tests {
         include_str!("../rune_ui/labs/group.rs"),
         include_str!("../rune_ui/labs/clipboard_phrase.rs"),
         include_str!("../rune_ui/labs/hud_height.rs"),
-        include_str!("../rune_ui/labs/screenshots.rs"),
         include_str!("../rune_ui/labs/signature.rs"),
         include_str!("../rune_ui/labs/store.rs"),
         include_str!("../rune_ui/labs/stop_phrase.rs"),
@@ -850,6 +849,7 @@ mod tests {
         include_str!("../rune_ui/platform_settings.rs"),
         #[cfg(hex_capture)]
         include_str!("../rune_ui/scrawl.rs"),
+        include_str!("../rune_ui/scrawl/screenshots.rs"),
         #[cfg(hex_capture)]
         include_str!("../rune_ui/scrawl/clipboard.rs"),
         #[cfg(hex_capture)]

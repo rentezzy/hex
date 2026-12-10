@@ -744,7 +744,10 @@ fn the_bar_follows_the_hud_to_the_bottom_edge() {
     // The Dock's inset plus the HUD's gap, kept inside the visible frame.
     assert_eq!(bar_floor(70.0, 12.0, Some(900.0)), 82.0);
     assert_eq!(bar_floor(0.0, 12.0, None), 12.0);
-    assert_eq!(bar_floor(70.0, 400.0, Some(300.0)), 300.0 - CAPSULE.island_h);
+    assert_eq!(
+        bar_floor(70.0, 400.0, Some(300.0)),
+        300.0 - CAPSULE.island_h
+    );
     assert_eq!(bar_floor(70.0, 12.0, Some(70.0)), 70.0);
 
     set_indicator_position_for_test(IndicatorPosition::Bottom);

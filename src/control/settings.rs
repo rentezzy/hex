@@ -465,8 +465,8 @@ pub fn apply(
                  shortcut first",
             ));
         }
-        "labs.screenshots"
-            if candidate.labs.screenshots
+        "screenshots.enabled"
+            if candidate.screenshots.enabled
                 && candidate
                     .hotkey_in_use(HotkeySlot::Screenshot, &candidate.screenshots.hotkey) =>
         {
@@ -516,6 +516,10 @@ pub fn apply(
             crate::dictation::post_process::validate_api_key(&trimmed)
                 .map_err(|reason| invalid(name, &reason))?;
             candidate.dictation_processing.post_process.api_key = trimmed;
+        }
+        #[cfg(all(target_os = "macos", hex_capture))]
+        "screenshots.enabled" if candidate.screenshots.enabled => {
+            candidate.clear_record_shortcut_sharing_capture();
         }
         "show_dock_icon" => effects.push(Effect::DockIcon),
         "updates.channel" => effects.push(Effect::CheckForUpdates),
@@ -847,7 +851,7 @@ mod tests {
             },
             ..AppSettings::default()
         };
-        settings.labs.screenshots = true;
+        settings.screenshots.enabled = true;
         settings.capture.hotkey = chord(
             u16::from(b's'),
             "S",

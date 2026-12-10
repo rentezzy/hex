@@ -513,29 +513,6 @@ pub fn annotate_pointer_screen() -> bool {
     feature_on(Feature::AnnotatePointerScreen)
 }
 
-/// The screenshot shortcut takes an area or a window (macOS; read by the
-/// session tap on each key press, so nothing runs while it is off).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn screenshots() -> bool {
-    feature_on(Feature::Screenshots)
-}
-
-/// Labs › Auto-close screenshot cards: a screenshot card left alone closes
-/// by itself (macOS; read on every poll of the cards, so turning it off
-/// keeps every card from then on).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn screenshot_auto_close() -> bool {
-    feature_on(Feature::ScreenshotAutoClose)
-}
-
-/// Labs › Unified capture: one capture bar for screenshots and recordings,
-/// a finer crosshair, Shift to annotate, and a Trash target for cards (macOS).
-/// Needs Labs › Screenshots, which owns the picker, shortcuts, and cards.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn unified_capture() -> bool {
-    feature_on(Feature::UnifiedCapture) && screenshots()
-}
-
 /// Annotate's rolling 15 s display replay buffer (`SCClipBufferingOutput`,
 /// macOS 27+; read where the replay worker starts and on each `hex capture
 /// replay`).

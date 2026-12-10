@@ -59,7 +59,8 @@ pub(crate) use microphone_key::{MicrophoneKey, MicrophoneKeyTap};
 pub use screenshots::{
     ExportSize, MaxResolution, RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE, RecordKind,
     RecordingQuality, SCREENSHOT_FRAME_RATES, ScreenshotSettings, screenshot_annotate_hotkey,
-    screenshot_hotkey, screenshot_record_hotkey, screenshot_settings,
+    screenshot_auto_close, screenshot_hotkey, screenshot_record_hotkey, screenshot_settings,
+    screenshots_on,
 };
 #[cfg(target_os = "macos")]
 pub use screenshots::{
@@ -457,6 +458,7 @@ const MIGRATIONS: &[&str] = &[
     MEETING_LABS_SETTINGS_MIGRATION,
     labs::YEARLY_STATS_MERGE_MIGRATION,
     bluetooth_audio::BLUETOOTH_AUDIO_GRADUATION_MIGRATION,
+    screenshots::SCREENSHOTS_GRADUATION_MIGRATION,
 ];
 #[cfg(not(hex_capture))]
 const MIGRATIONS: &[&str] = &[
@@ -467,6 +469,7 @@ const MIGRATIONS: &[&str] = &[
     MEETING_LABS_SETTINGS_MIGRATION,
     labs::YEARLY_STATS_MERGE_MIGRATION,
     bluetooth_audio::BLUETOOTH_AUDIO_GRADUATION_MIGRATION,
+    screenshots::SCREENSHOTS_GRADUATION_MIGRATION,
 ];
 /// Scrawl's settings were read into `capture` once. Left out of
 /// `MIGRATIONS` so new settings import them too.
@@ -1049,6 +1052,7 @@ impl AppSettings {
         self.migrate_meeting_labs();
         self.migrate_yearly_stats_lab();
         self.migrate_bluetooth_audio_labs();
+        self.migrate_screenshot_labs();
         #[cfg(hex_capture)]
         if !self.has_migration(ANNOTATE_DEFAULT_MIGRATION) {
             self.capture.enabled = true;
@@ -1976,7 +1980,7 @@ mod tests {
             // Another shortcut only sees the record key while a recording
             // is available: the Lab and Annotate on.
             assert!(!settings.hotkey_in_use(HotkeySlot::RawDictation, &record));
-            settings.labs.screenshots = true;
+            settings.screenshots.enabled = true;
             assert!(!settings.hotkey_in_use(HotkeySlot::RawDictation, &record));
             // With the Lab on, Annotate's checks count it, Annotate on or off.
             assert!(settings.hotkey_in_use(HotkeySlot::Capture, &record));
@@ -2033,7 +2037,7 @@ mod tests {
         let (saved, loaded) = load(replay.clone(), Some(replay.clone()));
         if cfg!(target_os = "macos") {
             let mut lab = saved.clone();
-            lab.labs.screenshots = true;
+            lab.screenshots.enabled = true;
             assert!(lab.hotkey_in_use(HotkeySlot::CaptureReplay, &replay));
         }
         assert_eq!(loaded.screenshots.record_hotkey, None);

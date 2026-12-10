@@ -739,7 +739,9 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
         if metered || !matches!(s.surface.pres, Pres::Recording { .. }) {
             changed |= s.surface.set_metered(metered, now);
         }
-        changed |= s.surface.set_badge(crate::labs::unified_capture(), now);
+        changed |= s
+            .surface
+            .set_badge(crate::app_settings::screenshots_on(), now);
         level
     } else {
         None

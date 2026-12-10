@@ -3699,29 +3699,7 @@ fn labs_groups_fold_and_remember_it() {
     assert_eq!(rt.state.settings.labs.groups.get("models"), Some(&true));
 }
 
-#[cfg(target_os = "macos")]
-#[test]
-fn a_saved_record_shortcut_shows_and_clears_while_annotate_is_off() {
-    let mut rt = runtime("mac-labs", true, (980.0, 4000.0));
-    rt.update(|ui, _| {
-        ui.settings.labs.screenshots = true;
-        ui.settings.capture.enabled = false;
-        ui.settings.screenshots.record_hotkey =
-            Some(crate::app_settings::HotkeyBinding::screenshot_default());
-        ui.lab_store.group = Some(crate::labs::Feature::Screenshots.group());
-    });
-    settle(&mut rt);
-    assert!(rt.find("needs-annotate").is_some());
-    assert!(
-        rt.find("clear-screenshot-record-shortcut").is_some(),
-        "the key it holds stays visible and can be freed"
-    );
-    tap(&mut rt, "clear-screenshot-record-shortcut");
-    assert_eq!(rt.state.settings.screenshots.record_hotkey, None);
-    assert!(rt.find("clear-screenshot-record-shortcut").is_none());
-}
-
-/// Labs › Screenshots' saves folder: the row's label is the folder, a picked
+/// Annotate › Screenshots and recording's saves folder: the row's label is the folder, a picked
 /// one is saved and shown, a cancel changes nothing, a chooser that
 /// couldn't open says why, and the last failed save names the folder it
 /// failed into (not the one chosen since) until another pick clears it. The
@@ -3729,14 +3707,14 @@ fn a_saved_record_shortcut_shows_and_clears_while_annotate_is_off() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_chosen_screenshots_folder_is_saved_and_says_why_a_chooser_failed() {
-    use crate::rune_ui::labs::screenshots::apply_chosen_folder;
+    use crate::rune_ui::scrawl::screenshots::apply_chosen_folder;
 
     // The last-save error is one process-wide static: only this test writes
     // it, and it starts and ends clean so a test running beside it never
     // inherits a note.
     crate::screenshots::clear_save_error();
 
-    let mut rt = runtime("mac-labs-screenshots", true, (980.0, 4000.0));
+    let mut rt = runtime("mac-scrawl-screenshots", true, (980.0, 4000.0));
     assert_eq!(rt.state.settings.screenshots.folder, None);
     let shown = element(&rt, "choose-screenshot-folder")
         .label
@@ -3748,7 +3726,7 @@ fn a_chosen_screenshots_folder_is_saved_and_says_why_a_chooser_failed() {
     let open_node = crate::rune_ui::accessibility_tests::node(&rt, "open-screenshot-folder");
     assert_eq!(open_node["role"], "button");
     assert_eq!(open_node["name"], "Open folder");
-    let card = element(&rt, "lab-card-screenshots").rect;
+    let card = element(&rt, "screenshots").rect;
     let chooser_rect = element(&rt, "choose-screenshot-folder").rect;
     let open_rect = element(&rt, "open-screenshot-folder").rect;
     assert_eq!(
@@ -3827,7 +3805,7 @@ fn a_chosen_screenshots_folder_is_saved_and_says_why_a_chooser_failed() {
 #[cfg(target_os = "macos")]
 #[test]
 fn open_screenshots_folder_creates_missing_folder_and_reports_errors() {
-    use crate::rune_ui::labs::screenshots::apply_chosen_folder;
+    use crate::rune_ui::scrawl::screenshots::apply_chosen_folder;
 
     let root = std::env::temp_dir().join(format!(
         "hex-open-screenshots-folder-{}",
@@ -3836,8 +3814,8 @@ fn open_screenshots_folder_creates_missing_folder_and_reports_errors() {
     let _ = std::fs::remove_dir_all(&root);
     let target = root.join("Pictures").join("Hex");
 
-    let mut rt = runtime("mac-labs-screenshots", true, (860.0, 4000.0));
-    let card = element(&rt, "lab-card-screenshots").rect;
+    let mut rt = runtime("mac-scrawl-screenshots", true, (860.0, 4000.0));
+    let card = element(&rt, "screenshots").rect;
     let open_rect = element(&rt, "open-screenshot-folder").rect;
     assert!(
         open_rect[0] + open_rect[2] <= card[0] + card[2],

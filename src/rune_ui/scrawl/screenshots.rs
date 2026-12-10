@@ -1,5 +1,7 @@
-//! Labs › Screenshots' card while on: its shortcut, where shots go, and a note
-//! while macOS's own screenshot shortcut takes the same keys first.
+//! Annotate › Screenshots and recording (macOS): the switch for the unified
+//! capture bar and, while on, its shortcuts, where shots go, how a recording
+//! is made, whether cards close by themselves, and a note while macOS's own
+//! screenshot shortcut takes the same keys first.
 
 use std::path::{Path, PathBuf};
 
@@ -7,10 +9,11 @@ use rune::{El, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Switch};
 
 use super::super::controls::{
-    ButtonKind, DESCRIPTION, Paint, PushSize, button, folder_label, icon_button, note, segmented,
-    value_button,
+    ButtonKind, DESCRIPTION, METRICS, Paint, PushSize, button, folder_label, icon_button,
+    icon_toggle_row, nested, note, section, segmented, value_button,
 };
 use super::super::general::keys_button;
+use super::super::icons::{CAMERA, TIMER};
 use super::super::{ShortcutTarget, Ui};
 use crate::desktop::file_dialog::{Choice, Dialog, Pending, Target};
 use crate::desktop::i18n::{tr, tr_named};
@@ -34,12 +37,63 @@ pub(in crate::rune_ui) struct FolderChoice {
     pub(in crate::rune_ui) opened: Option<PathBuf>,
 }
 
-pub(super) fn body(ui: &Ui, p: Paint, system_takes_shortcut: bool) -> El {
+/// The Screenshots and recording section: its switch, and while on, the
+/// cards' auto-close and the shortcuts, folder, and recording options.
+pub(super) fn section_el(ui: &Ui, p: Paint) -> El {
+    let on = ui.settings.screenshots.enabled;
+    let mut rows = vec![icon_toggle_row(
+        p,
+        "screenshots-enabled",
+        &CAMERA,
+        tr("Screenshots and recording"),
+        tr(
+            "⌘⇧4 and ⌘⇧5 open one capture bar for a screenshot or a recording of an area, a window, or the screen",
+        ),
+        on,
+        |ui: &mut Ui| {
+            let on = !ui.settings.screenshots.enabled;
+            ui.update(|settings| set_enabled(settings, on));
+        },
+    )];
+    if on {
+        rows.push(icon_toggle_row(
+            p,
+            "screenshots-auto-close",
+            &TIMER,
+            tr("Close cards by themselves"),
+            tr("A card in the corner closes after five seconds, unless your pointer is on it"),
+            ui.settings.screenshots.auto_close,
+            |ui: &mut Ui| {
+                ui.update(|settings| {
+                    settings.screenshots.auto_close = !settings.screenshots.auto_close;
+                });
+            },
+        ));
+        rows.push(nested(
+            body(ui, p, crate::screenshots::system_takes_shortcut())
+                .pr(METRICS.row_px)
+                .py(12.0),
+        ));
+    }
+    section(p, "screenshots", tr("Screenshots and recording"), rows)
+}
+
+/// Turns screenshots on or off. On, a record shortcut that shares Annotate's
+/// capture shortcut is cleared, so neither goes dead.
+pub(in crate::rune_ui) fn set_enabled(settings: &mut crate::app_settings::AppSettings, on: bool) {
+    settings.screenshots.enabled = on;
+    #[cfg(hex_capture)]
+    if on {
+        settings.clear_record_shortcut_sharing_capture();
+    }
+}
+
+fn body(ui: &Ui, p: Paint, system_takes_shortcut: bool) -> El {
     let folder = ui.settings.screenshots.folder();
     let label = folder_label(&folder);
     let open_at = folder;
     let mut body = col()
-        .key("screenshots")
+        .key("screenshot-options")
         .gap(12.0)
         .child(fact(
             p,
@@ -54,10 +108,7 @@ pub(super) fn body(ui: &Ui, p: Paint, system_takes_shortcut: bool) -> El {
             record_control(ui, p),
         ))
         .child(folder_row(p, &label, open_at));
-    // How a recording is made, only while one can be.
-    if ui.settings.capture_on() {
-        body = body.child(recording(ui, p));
-    }
+    body = body.child(recording(ui, p));
     if let Some(error) = &ui.screenshot_folder.error {
         body = body.child(note("screenshot-folder-error", error, p.danger()));
     } else if let Some((failed, error)) = crate::screenshots::save_error() {
@@ -244,25 +295,10 @@ fn open_folder(ui: &mut Ui, folder: &Path) {
     }
 }
 
-/// The record shortcut, unbound until recorded, or why it can't record:
-/// a recording is an Annotate capture. With Annotate off, a saved shortcut
-/// still shows (and can be cleared) so the key it holds stays visible.
+/// The record shortcut, unbound until recorded, and a button to clear it.
+/// It shows only in Annotate's settings, so Annotate (which records) is on.
 fn record_control(ui: &Ui, p: Paint) -> El {
     let saved = ui.settings.screenshots.record_hotkey.is_some();
-    if !ui.settings.capture_on() {
-        let mut control = row().key("control").gap(8.0).center_y().child(
-            text(tr("Needs Annotate"))
-                .key("needs-annotate")
-                .font(DESCRIPTION)
-                .color(p.muted()),
-        );
-        if saved {
-            control = control
-                .child(keys_button(ui, p, ShortcutTarget::ScreenshotRecord))
-                .child(clear_record_shortcut(p));
-        }
-        return control;
-    }
     let mut control = row().key("control").gap(4.0).center_y().child(keys_button(
         ui,
         p,
@@ -274,8 +310,7 @@ fn record_control(ui: &Ui, p: Paint) -> El {
     control
 }
 
-/// Clears the saved record shortcut, freeing the key it holds while
-/// Annotate is off.
+/// Clears the saved record shortcut, freeing the key it holds.
 fn clear_record_shortcut(p: Paint) -> El {
     icon_button(
         p,

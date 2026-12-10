@@ -1207,7 +1207,7 @@ fn copy_last_dictation_audio_enabled() -> bool {
 /// Shows Restore Last Capture while Labs › Screenshots is on, as the menu
 /// opens.
 fn refresh_restore_capture() {
-    let shown = crate::labs::screenshots();
+    let shown = crate::app_settings::screenshots_on();
     STATUS_ITEM.with(|controller| {
         if let Some(controller) = controller.borrow().as_ref() {
             controller.restore_capture.setHidden(!shown);

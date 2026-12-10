@@ -1,69 +1,93 @@
-//! Labs › Unified capture strings: the Labs card, the capture bar label, and
-//! the Shift-to-annotate cue.
+//! Annotate › Screenshots and recording strings: the section, its switches,
+//! and the unified capture bar's label.
 //!
 //! Not yet reviewed by native speakers, like their neighbouring tables.
 
 /// Columns: Polish, Chinese (Simplified), Japanese, German, Spanish, Ukrainian.
 #[rustfmt::skip]
 pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
-    ("Unified capture", ["Zunifikowane przechwytywanie", "统一捕获", "統合キャプチャ", "Einheitliche Aufnahme", "Captura unificada", "Єдине захоплення"]),
-    ("One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards", ["Jeden pasek przechwytywania dla zrzutów i nagrań, precyzyjniejszy celownik, Shift do adnotacji i cel Kosza dla kart", "用于截图和录屏的统一捕获栏、更精细的十字准星、按住 Shift 标注以及卡片的废纸篓目标", "スクリーンショットと録画をまとめたキャプチャバー、細いクロスヘア、Shift で注釈、カードのゴミ箱ターゲット", "Eine Aufnahmeleiste für Bildschirmfotos und Aufnahmen, ein feineres Fadenkreuz, Umschalttaste zum Kommentieren und ein Papierkorbziel für Karten", "Una barra de captura para capturas y grabaciones, una mira más fina, Mayús para anotar y un destino de Papelera para las tarjetas", "Єдина панель захоплення для знімків і записів, тонший приціл, Shift для коментування та Кошик для карток"]),
-    ("Hold Shift to annotate", ["Przytrzymaj Shift, aby dodać adnotację", "按住 Shift 进行标注", "Shift キーを押したまま注釈を開始", "Umschalttaste zum Kommentieren gedrückt halten", "Mantén pulsado Mayús para anotar", "Утримуйте Shift для коментування"]),
+    ("Screenshots and recording", ["Zrzuty ekranu i nagrywanie", "截图和录屏", "スクリーンショットと録画", "Bildschirmfotos und Aufnahmen", "Capturas y grabación", "Знімки екрана й запис"]),
+    ("⌘⇧4 and ⌘⇧5 open one capture bar for a screenshot or a recording of an area, a window, or the screen", ["⌘⇧4 i ⌘⇧5 otwierają jeden pasek przechwytywania do zrzutu lub nagrania obszaru, okna albo całego ekranu", "⌘⇧4 和 ⌘⇧5 打开同一个捕获栏，用于截取或录制区域、窗口或整个屏幕", "⌘⇧4 と ⌘⇧5 で、範囲・ウインドウ・画面全体のスクリーンショットや録画用のキャプチャバーを開きます", "⌘⇧4 und ⌘⇧5 öffnen eine Aufnahmeleiste für ein Bildschirmfoto oder eine Aufnahme eines Bereichs, eines Fensters oder des Bildschirms", "⌘⇧4 y ⌘⇧5 abren una barra de captura para hacer una captura o una grabación de un área, una ventana o la pantalla", "⌘⇧4 і ⌘⇧5 відкривають одну панель захоплення для знімка або запису області, вікна чи всього екрана"]),
+    ("Close cards by themselves", ["Zamykaj karty samoczynnie", "自动关闭卡片", "カードを自動で閉じる", "Karten von selbst schließen", "Cerrar las tarjetas solas", "Закривати картки самостійно"]),
+    ("A card in the corner closes after five seconds, unless your pointer is on it", ["Karta w rogu zamyka się po pięciu sekundach, chyba że jest na niej wskaźnik", "角落里的卡片会在五秒后关闭，除非指针停在它上面", "隅のカードは、ポインタが乗っていなければ 5 秒後に閉じます", "Eine Karte in der Ecke schließt nach fünf Sekunden, außer der Zeiger liegt auf ihr", "Una tarjeta en la esquina se cierra a los cinco segundos, salvo que el puntero esté sobre ella", "Картка в куті закривається через п’ять секунд, якщо на ній немає вказівника"]),
     ("Capture bar", ["Pasek przechwytywania", "捕获栏", "キャプチャバー", "Aufnahmeleiste", "Barra de captura", "Панель захоплення"]),
 ];
 
 pub(super) const FRENCH: &[(&str, &str)] = &[
-    ("Unified capture", "Capture unifiée"),
     (
-        "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards",
-        "Une seule barre pour les captures et enregistrements, un réticule plus fin, Maj pour annoter et une corbeille pour les vignettes",
+        "Screenshots and recording",
+        "Captures d’écran et enregistrement",
     ),
-    ("Hold Shift to annotate", "Maintenez Maj pour annoter"),
+    (
+        "⌘⇧4 and ⌘⇧5 open one capture bar for a screenshot or a recording of an area, a window, or the screen",
+        "⌘⇧4 et ⌘⇧5 ouvrent une barre de capture pour une capture ou un enregistrement d’une zone, d’une fenêtre ou de l’écran",
+    ),
+    (
+        "Close cards by themselves",
+        "Fermer les vignettes d’elles-mêmes",
+    ),
+    (
+        "A card in the corner closes after five seconds, unless your pointer is on it",
+        "Une vignette dans le coin se ferme après cinq secondes, sauf si le pointeur est dessus",
+    ),
     ("Capture bar", "Barre de capture"),
 ];
 
 pub(super) const PORTUGUESE: &[(&str, &str)] = &[
-    ("Unified capture", "Captura unificada"),
+    ("Screenshots and recording", "Capturas de tela e gravação"),
     (
-        "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards",
-        "Uma barra para capturas e gravações, mira mais fina, Shift para anotar e um destino de Lixo para os cartões",
+        "⌘⇧4 and ⌘⇧5 open one capture bar for a screenshot or a recording of an area, a window, or the screen",
+        "⌘⇧4 e ⌘⇧5 abrem uma barra de captura para uma captura ou gravação de uma área, uma janela ou da tela",
     ),
-    ("Hold Shift to annotate", "Segure Shift para anotar"),
+    ("Close cards by themselves", "Fechar os cartões sozinhos"),
+    (
+        "A card in the corner closes after five seconds, unless your pointer is on it",
+        "Um cartão no canto fecha após cinco segundos, a menos que o ponteiro esteja sobre ele",
+    ),
     ("Capture bar", "Barra de captura"),
 ];
 
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
-    ("Unified capture", "Единый захват"),
+    ("Screenshots and recording", "Снимки экрана и запись"),
     (
-        "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards",
-        "Единая панель для снимков и записей, более тонкое перекрестие, Shift для аннотации и Корзина для карточек",
+        "⌘⇧4 and ⌘⇧5 open one capture bar for a screenshot or a recording of an area, a window, or the screen",
+        "⌘⇧4 и ⌘⇧5 открывают одну панель захвата для снимка или записи области, окна или всего экрана",
     ),
-    ("Hold Shift to annotate", "Удерживайте Shift для аннотации"),
+    (
+        "Close cards by themselves",
+        "Закрывать карточки самостоятельно",
+    ),
+    (
+        "A card in the corner closes after five seconds, unless your pointer is on it",
+        "Карточка в углу закрывается через пять секунд, если на ней нет указателя",
+    ),
     ("Capture bar", "Панель захвата"),
 ];
 
 pub(super) const HUNGARIAN: &[(&str, &str)] = &[
-    ("Unified capture", "Egységes rögzítés"),
+    ("Screenshots and recording", "Képernyőképek és felvétel"),
     (
-        "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards",
-        "Egy rögzítési sáv képernyőképekhez és felvételekhez, finomabb szálkereszt, Shift a jegyzeteléshez és Kuka cél a kártyákhoz",
+        "⌘⇧4 and ⌘⇧5 open one capture bar for a screenshot or a recording of an area, a window, or the screen",
+        "A ⌘⇧4 és a ⌘⇧5 egy rögzítési sávot nyit képernyőképhez vagy felvételhez egy területről, ablakról vagy a teljes képernyőről",
     ),
+    ("Close cards by themselves", "Kártyák automatikus bezárása"),
     (
-        "Hold Shift to annotate",
-        "Tartsa lenyomva a Shiftet a jegyzeteléshez",
+        "A card in the corner closes after five seconds, unless your pointer is on it",
+        "A sarokban lévő kártya öt másodperc után bezárul, hacsak nincs rajta a mutató",
     ),
     ("Capture bar", "Rögzítési sáv"),
 ];
 
 pub(super) const TURKISH: &[(&str, &str)] = &[
-    ("Unified capture", "Birleşik yakalama"),
+    ("Screenshots and recording", "Ekran görüntüleri ve kayıt"),
     (
-        "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards",
-        "Ekran görüntüleri ve kayıtlar için tek yakalama çubuğu, daha ince artı imleç, not eklemek için Shift ve kartlar için Çöp Kutusu hedefi",
+        "⌘⇧4 and ⌘⇧5 open one capture bar for a screenshot or a recording of an area, a window, or the screen",
+        "⌘⇧4 ve ⌘⇧5, bir alanın, pencerenin veya ekranın görüntüsünü almak ya da kaydını yapmak için tek bir yakalama çubuğu açar",
     ),
+    ("Close cards by themselves", "Kartları kendiliğinden kapat"),
     (
-        "Hold Shift to annotate",
-        "Not eklemek için Shift tuşunu basılı tutun",
+        "A card in the corner closes after five seconds, unless your pointer is on it",
+        "Köşedeki kart, işaretçi üzerinde değilse beş saniye sonra kapanır",
     ),
     ("Capture bar", "Yakalama çubuğu"),
 ];

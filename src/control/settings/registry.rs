@@ -246,22 +246,36 @@ pub(super) const KEYS: &[Key] = &[
          turns it off",
     ),
     key(
+        "screenshots.enabled",
+        Kind::Bool,
+        "Annotate › Screenshots and recording: screenshots.hotkey (command+shift+4) and \
+         screenshots.record_hotkey open one capture bar for a screenshot or a recording of an \
+         area, a window, or the screen; off by default (macOS)",
+    ),
+    key(
+        "screenshots.auto_close",
+        Kind::Bool,
+        "A shot's or recording's card in the corner closes by itself after resting five seconds \
+         with the pointer off it and not open in the editor; Restore Last Capture brings it \
+         back. Off by default (macOS, with screenshots.enabled)",
+    ),
+    key(
         "screenshots.hotkey",
         Kind::Shortcut(HotkeySlot::Screenshot),
-        "Labs: the screenshot shortcut, command+shift+4 by default: drag an area, or \
-         press space to pick a window (macOS, with labs.screenshots)",
+        "The screenshot shortcut, command+shift+4 by default: opens the capture bar to drag \
+         an area or pick a window (macOS, with screenshots.enabled)",
     ),
     optional(
         "screenshots.record_hotkey",
         Kind::Shortcut(HotkeySlot::ScreenshotRecord),
-        "Labs: opens the recording toolbar or unified capture bar (area, window, or full \
-         screen, and its audio), and press it again to stop; command+shift+5 by default, \
-         none turns it off (macOS, with labs.screenshots and capture.enabled)",
+        "Opens the capture bar to record an area, a window, or the screen with its audio, and \
+         press it again to stop; command+shift+5 by default, none turns it off (macOS, with \
+         screenshots.enabled and capture.enabled)",
     ),
     optional(
         "screenshots.folder",
         Kind::Path,
-        "Labs: folder screenshots are saved to; none uses ~/Pictures/Hex (macOS)",
+        "Folder screenshots are saved to; none uses ~/Pictures/Hex (macOS)",
     ),
     key(
         "screenshots.scale_to_1x",
@@ -788,11 +802,6 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: dictation's microphone opens through Apple's voice processing, so Control Center's Mic Mode can offer Voice Isolation and background noise is reduced; meetings, captures, and the level meter stay on normal capture (macOS)",
     ),
     key(
-        "labs.screenshots",
-        Kind::Bool,
-        "Labs: screenshots.hotkey (command+shift+4) drags out an area or, after space, picks a window; the PNG is copied and saved to screenshots.folder (macOS)",
-    ),
-    key(
         "labs.annotate_replay",
         Kind::Bool,
         "Labs: keep a rolling 15-second screen buffer so hex capture replay or capture.replay_hotkey saves what just happened; macOS shows the screen-recording dot the whole time it's on (macOS 27+)",
@@ -826,16 +835,6 @@ pub(super) const KEYS: &[Key] = &[
         "labs.annotate_arrow_suggestions",
         Kind::Bool,
         "Labs: a finished capture with sessions to offer opens its top five, most likely first; Up and Down move the highlight, Return sends to it (Shift-Return also saves a rule), and Escape or a click away folds the list and gives the keys back to the app in front (macOS)",
-    ),
-    key(
-        "labs.screenshot_auto_close",
-        Kind::Bool,
-        "Labs: with Screenshots on, a shot's or recording's card in the corner closes by itself after resting five seconds with the pointer off it and not open in the editor; Restore Last Capture brings it back, and off, cards stay until closed (macOS)",
-    ),
-    key(
-        "labs.unified_capture",
-        Kind::Bool,
-        "Labs: with Screenshots on, one capture bar in the picker (Screenshot or Record; Area, Window, or Full screen), no dim before a drag, Shift alone starts Annotate on the window under the pointer, and a Trash target shows while a card is dragged (macOS)",
     ),
     key(
         "labs.annotate_shortcut_pastes",
@@ -1325,6 +1324,8 @@ const SUMMARIES: Kind = Kind::Choice(&["off", "opencode"]);
 pub(super) const ALIASES: &[(&str, &str)] = &[
     ("labs.airpods_high_quality", "airpods_high_quality"),
     ("labs.keep_bluetooth_mic_warm", "keep_bluetooth_mic_warm"),
+    ("labs.screenshots", "screenshots.enabled"),
+    ("labs.screenshot_auto_close", "screenshots.auto_close"),
 ];
 
 pub(super) const RETIRED: &[(&str, &str)] = &[

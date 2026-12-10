@@ -167,7 +167,7 @@ impl HotkeySlot {
             set: |s, b| s.screenshots.hotkey = b,
             reset: |s| s.screenshots.hotkey = HotkeyBinding::screenshot_default(),
             clear: None,
-            reserved_against: |s, _| cfg!(target_os = "macos") && s.labs.screenshots,
+            reserved_against: |s, _| cfg!(target_os = "macos") && s.screenshots.enabled,
         },
         SlotDescriptor {
             slot: Self::ScreenshotRecord,
@@ -183,7 +183,7 @@ impl HotkeySlot {
             reserved_against: |s, candidate| {
                 cfg!(target_os = "macos")
                     && if candidate.is_annotate_capture() {
-                        s.labs.screenshots
+                        s.screenshots.enabled
                     } else {
                         s.screenshot_recording_available()
                     }

@@ -122,7 +122,7 @@ pub(super) const SCENES: &[Scene] = &[
     ("captures", |ui| {
         *ui = portal_fixture();
         ui.settings.capture.enabled = true;
-        ui.settings.labs.screenshots = true;
+        ui.settings.screenshots.enabled = true;
         ui.platform.scrawl = Some(platform::ScrawlView::preview());
         ui.captures = captures::CapturesPane::fixture();
         ui.pane = Pane::Annotate;
@@ -131,7 +131,7 @@ pub(super) const SCENES: &[Scene] = &[
     ("captures-empty", |ui| {
         *ui = portal_fixture();
         ui.settings.capture.enabled = true;
-        ui.settings.labs.screenshots = true;
+        ui.settings.screenshots.enabled = true;
         ui.platform.scrawl = Some(platform::ScrawlView::preview());
         ui.captures = captures::CapturesPane::fixture_empty();
         ui.pane = Pane::Annotate;
@@ -897,6 +897,12 @@ pub(super) const SCENES: &[Scene] = &[
     ("mac-scrawl-off", |ui| scrawl_fixture(ui, false, |_| {})),
     #[cfg(hex_capture)]
     ("mac-scrawl", |ui| scrawl_fixture(ui, true, |_| {})),
+    // Annotate › Screenshots and recording while on.
+    #[cfg(hex_capture)]
+    ("mac-scrawl-screenshots", |ui| {
+        scrawl_fixture(ui, true, |_| {});
+        ui.settings.screenshots.enabled = true;
+    }),
     #[cfg(hex_capture)]
     ("mac-scrawl-skill", |ui| {
         scrawl_fixture(ui, true, |_| {});
@@ -1020,13 +1026,6 @@ pub(super) const SCENES: &[Scene] = &[
         labs_with_some_on(ui);
         ui.settings.labs.unload_idle = true;
         ui.lab_store.group = Some(crate::labs::Feature::UnloadIdle.group());
-    }),
-    // Labs › Screenshots' card while on (macOS only: elsewhere the lab has
-    // no row).
-    ("mac-labs-screenshots", |ui| {
-        labs_with_some_on(ui);
-        ui.settings.labs.screenshots = true;
-        ui.lab_store.group = Some(crate::labs::Feature::Screenshots.group());
     }),
     // Labs › YOLO mode's card while on, limited to two apps.
     ("mac-labs-yolo-mode", |ui| {
@@ -1178,7 +1177,7 @@ fn scrawl_fixture(ui: &mut Ui, enabled: bool, adjust: fn(&mut platform::ScrawlVi
 fn unified_history(ui: &mut Ui) {
     *ui = mac_fixture();
     ui.settings.capture.enabled = true;
-    ui.settings.labs.screenshots = true;
+    ui.settings.screenshots.enabled = true;
     ui.history = history::HistoryPane::fixture();
     ui.history.unified.enabled = true;
     ui.history.reload(ui.settings.labs.history_stats);

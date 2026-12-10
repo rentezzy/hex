@@ -443,7 +443,7 @@ fn poll() {
 
 #[cfg(hex_capture)]
 fn screenshot_hotkeys() -> [Option<RuntimeHotkey>; 2] {
-    if crate::labs::screenshots() {
+    if crate::app_settings::screenshots_on() {
         [
             crate::app_settings::screenshot_hotkey(),
             crate::app_settings::screenshot_record_hotkey(),
