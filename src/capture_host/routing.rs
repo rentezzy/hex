@@ -2050,9 +2050,9 @@ mod tests {
             }
         }
 
-        fn senses(
-            tab: fn(Option<&str>, Option<&str>, Option<i32>) -> Option<String>,
-        ) -> look::Senses {
+        type TabLookup = fn(Option<&str>, Option<&str>, Option<i32>) -> Option<String>;
+
+        fn senses(tab: TabLookup) -> look::Senses {
             look::Senses {
                 hooks: Hooks {
                     sdk: no_sdk,
