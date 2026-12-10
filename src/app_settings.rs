@@ -43,6 +43,7 @@ pub use bluetooth_audio::{
 #[cfg(hex_capture)]
 pub use capture::*;
 pub use chinese::{ChineseScript, chinese_script, cjk_spacing};
+pub(crate) use dictation_defaults::any_english_configured;
 pub use dictation_defaults::{
     clean_up_uses_english, clean_up_what_i_say, learn_from_corrections, screen_vocabulary,
 };

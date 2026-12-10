@@ -1253,7 +1253,7 @@ fn prepare_transcript(
     };
     let symbolized;
     let transcript = if labs.spoken_symbols {
-        symbolized = crate::dictation::spoken_symbols::apply(transcript);
+        symbolized = crate::dictation::spoken_symbols::apply(transcript, language);
         symbolized.as_str()
     } else {
         transcript
@@ -2167,7 +2167,7 @@ mod tests {
         crate::dictation::cleanup::stand_in_v2(Some(Ok(&["um", "so"])));
 
         let cleaned = run(said, "en", Source::Dictation, on);
-        assert_eq!(cleaned.text, "call Ravi on Thursday.");
+        assert_eq!(cleaned.text, "Call Ravi on Thursday.");
         let observation = cleaned.observation.as_ref().unwrap();
         assert_eq!(observation.profile, "Clean up what I say");
         assert_eq!((&observation.model, &observation.fallback), (&None, &None));

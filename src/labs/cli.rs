@@ -174,7 +174,7 @@ fn live_typing_note() -> Option<&'static str> {
 
 /// The feature `name` names, if this OS has it and `reaches` admits it.
 /// Features that left Labs: `hex labs` still knows their names.
-const GRADUATED: [(&str, &str); 37] = [
+const GRADUATED: [(&str, &str); 42] = [
     (
         "meetings",
         "meetings graduated: turn on Meetings in the Meetings pane, or hex settings set meetings.enabled true",
@@ -322,6 +322,26 @@ const GRADUATED: [(&str, &str); 37] = [
     (
         "keep-bluetooth-mic-warm",
         "keep-bluetooth-mic-warm graduated: Keep Bluetooth microphone warm is in General › Bluetooth audio on macOS, or hex settings set keep_bluetooth_mic_warm true",
+    ),
+    (
+        "failure-notices",
+        "failure-notices graduated: Failure notices are always on now, and a failed dictation says why beside the HUD",
+    ),
+    (
+        "confirm-long-cancels",
+        "confirm-long-cancels graduated: once a dictation has recorded for 5 seconds, cancelling takes two presses",
+    ),
+    (
+        "meeting-indicator-display",
+        "meeting-indicator-display graduated: a meeting capsule can be thrown to any display on macOS and Windows",
+    ),
+    (
+        "calendar-select-all",
+        "calendar-select-all graduated: Select all and Deselect all are in the Calendars menu in Meetings › Settings on macOS",
+    ),
+    (
+        "paste-last-picker",
+        "paste-last-picker graduated: on macOS, tap Paste Last for the newest dictation or annotation, or hold it to pick another",
     ),
 ];
 

@@ -458,11 +458,6 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: live words with a shorter lookahead, so they appear sooner at a little more GPU work",
     ),
     key(
-        "labs.failure_notices",
-        Kind::Bool,
-        "Labs: when a dictation fails, show why for a few seconds beside the HUD",
-    ),
-    key(
         "labs.live_typing",
         Kind::Bool,
         "Labs: provisional words in the focused text field as an underlined input-method preedit, and the final text typed there instead of pasted (Linux Wayland)",
@@ -485,6 +480,13 @@ pub(super) const KEYS: &[Key] = &[
         "labs.vocabulary_files",
         Kind::Bool,
         "Labs: import vocabulary terms from a CSV file in the Vocabulary sheet, and export the list as one",
+    ),
+    key(
+        "labs.vocabulary_spellings",
+        Kind::Bool,
+        "Labs: models that take no vocabulary (Cohere Transcribe 2, GigaAM, SenseVoice, \
+         Apple Speech) write each vocabulary term in place of its \
+         \"misheard as\" spellings after a whole-clip run; off, they ignore the vocabulary",
     ),
     key(
         "labs.vocabulary_menu",
@@ -891,11 +893,6 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: while a meeting records, hide the elapsed-time timer beside Hex's icon in the menu bar; the recording icon and the timer inside the menu stay (macOS)",
     ),
     key(
-        "labs.meeting_indicator_display",
-        Kind::Bool,
-        "Labs: the meeting recording indicator stays on the display it was dragged to, in the corner nearest where it was let go, instead of only the primary display (macOS and Windows)",
-    ),
-    key(
         "labs.output_fixes",
         Kind::Bool,
         "Labs: Output's Try card offers Vocabulary and Fix this, which copies an agent prompt naming the wrong result",
@@ -934,10 +931,10 @@ pub(super) const KEYS: &[Key] = &[
          as a text file next to it",
     ),
     key(
-        "labs.paste_last_picker",
+        "labs.keep_cancelled_words",
         Kind::Bool,
-        "Labs: holding Paste Last opens a picker of recent dictations and annotations, and History \
-         lists dictations, annotations, screenshots, and recordings together (macOS)",
+        "Labs: a cancelled dictation keeps what was said in History, labeled Cancelled, instead of \
+         discarding it (macOS)",
     ),
     key(
         "labs.api_processing",
@@ -963,13 +960,6 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: the menu bar lists the next calendar meetings, each a local start and end time and \
          title; choosing one that has a call link opens it, and that click doesn't start a \
          recording (macOS, with Meetings on and a calendar connected)",
-    ),
-    key(
-        "labs.calendar_bulk_select",
-        Kind::Bool,
-        "Labs: Meetings settings shows Select all or Deselect all beside the Calendars row, so \
-         every calendar is included or left out at once; calendars added later stay included \
-         (macOS)",
     ),
     key(
         "labs.pause_menu",
@@ -1006,12 +996,6 @@ pub(super) const KEYS: &[Key] = &[
         Kind::Bool,
         "Labs: a spoken phrase at the end of a hands-free dictation finishes it, as if the \
          shortcut were pressed again",
-    ),
-    key(
-        "labs.confirm_long_cancels",
-        Kind::Bool,
-        "Labs: once a dictation has recorded for 10 seconds, the first cancel press keeps \
-         recording and asks for a second within 3 seconds",
     ),
     key(
         "labs.stop_phrase_text",
@@ -1075,6 +1059,11 @@ pub(super) const KEYS: &[Key] = &[
         "labs.meeting_lifecycle_events",
         Kind::Bool,
         "Labs: hex status and /control also name a transcribing meeting's id, and GET /meetings/events?events=lifecycle also streams meeting.starting, started, stopping, transcribing, discarded, and failed (ids only)",
+    ),
+    key(
+        "labs.meeting_tags",
+        Kind::Bool,
+        "Labs: add and remove your own tags on finished meetings, filter the Recordings list by tag, and write tags to the exported Markdown's YAML frontmatter",
     ),
     key(
         "meetings.enabled",
@@ -1376,12 +1365,12 @@ pub(super) const NEEDS: &[(&str, &str)] = &[
     ("meetings.", "meetings"),
     ("labs.meeting_shortcut", "meetings"),
     ("labs.meeting_lifecycle_events", "meetings"),
+    ("labs.meeting_tags", "meetings"),
     ("labs.stop_any_call_recording", "meetings"),
     ("labs.meeting_api_status", "meetings"),
     ("labs.meeting_microphone_mute", "meetings"),
     ("labs.meeting_radar", "meetings"),
     ("labs.hide_meeting_menu_bar_timer", "meetings"),
-    ("labs.meeting_indicator_display", "meetings"),
     ("experimental.hex_microphone", "fun"),
     ("typed_text_hotkey", "typed_text"),
     ("show_dock_icon", "dock_icon"),

@@ -428,7 +428,6 @@ pub fn active_names(settings: &AppSettings) -> Vec<String> {
 pub fn log_launch() {
     tracing::info!(
         live_text = live_text(),
-        failure_notices = failure_notices(),
         live_typing = live_typing(),
         live_chapters = crate::app_settings::meeting_live_chapters(),
         speaker_names = crate::app_settings::meeting_speaker_names(),
@@ -439,7 +438,6 @@ pub fn log_launch() {
         cursor_context = cursor_context(),
         copy_dictation_audio = copy_dictation_audio(),
         hold_through_keys = hold_through_keys(),
-        confirm_long_cancels = confirm_long_cancels(),
         "labs"
     );
 }
@@ -475,6 +473,11 @@ mod tests {
             "live-chapters",
             "transcript-edits",
             "meeting-import",
+            "failure-notices",
+            "confirm-long-cancels",
+            "meeting-indicator-display",
+            "calendar-select-all",
+            "paste-last-picker",
         ] {
             let error = resolve(name, |_| true).unwrap_err().to_string();
             assert!(error.contains("graduated"), "{name}: {error}");
@@ -575,17 +578,15 @@ mod tests {
 
     #[test]
     fn the_developer_tools_are_dev_only() {
-        for feature in [Feature::VoiceFilter, Feature::PasteLastPicker] {
+        for feature in [Feature::VoiceFilter, Feature::VoiceRemote] {
             assert_eq!(feature.audience(), Audience::Dev, "{}", feature.name());
             assert!(resolve(feature.name(), |f| f.audience().reaches(false)).is_err());
         }
         let labs = LabsSettings {
-            paste_last_picker: true,
+            voice_remote: true,
             ..LabsSettings::default()
         };
-        assert!(
-            !encode_where(&labs, |f| f.audience().reaches(false)).is_on(Feature::PasteLastPicker)
-        );
+        assert!(!encode_where(&labs, |f| f.audience().reaches(false)).is_on(Feature::VoiceRemote));
     }
 
     /// Stands in for a Dev feature in a stable build.
@@ -636,6 +637,24 @@ mod tests {
         assert!(!feature.on(&AppSettings::default()));
         assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
         assert_eq!(Feature::from_name("vocabulary-menu"), Some(feature));
+    }
+
+    #[test]
+    fn keep_cancelled_words_is_a_macos_history_lab_for_everyone_off_by_default() {
+        let feature = Feature::KeepCancelledWords;
+        assert_eq!(feature.name(), "keep-cancelled-words");
+        assert_eq!(feature.settings_key(), "labs.keep_cancelled_words");
+        assert_eq!(feature.group(), Group::History);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.added(), 20261209);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.title(), "Keep cancelled words");
+        assert_eq!(Feature::from_name("keep-cancelled-words"), Some(feature));
+        assert_eq!(
+            Feature::for_settings_key("labs.keep_cancelled_words"),
+            Some(feature)
+        );
     }
 
     #[test]
@@ -746,25 +765,6 @@ mod tests {
     }
 
     #[test]
-    fn the_meeting_indicator_display_lab_is_a_desktop_meetings_lab_off_by_default() {
-        let feature = Feature::MeetingIndicatorDisplay;
-        assert_eq!(feature.name(), "meeting-indicator-display");
-        assert_eq!(feature.group(), Group::Meetings);
-        assert_eq!(feature.audience(), Audience::Everyone);
-        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows]);
-        assert_eq!(feature.added(), 20261124);
-        assert!(!feature.on(&AppSettings::default()));
-        assert_eq!(
-            feature.on_this_os(),
-            cfg!(any(target_os = "macos", target_os = "windows"))
-        );
-        assert_eq!(
-            Feature::from_name("meeting-indicator-display"),
-            Some(feature)
-        );
-    }
-
-    #[test]
     fn the_choose_meeting_audio_lab_ships_on_every_os_and_is_off_by_default() {
         let feature = Feature::MeetingAudioSource;
         assert_eq!(feature.name(), "meeting-audio-source");
@@ -833,6 +833,27 @@ mod tests {
             Feature::for_settings_key("labs.horizon_typing"),
             Some(feature)
         );
+    }
+
+    #[test]
+    fn the_vocabulary_spellings_lab_is_a_dictation_lab_on_every_os_off_by_default() {
+        let feature = Feature::VocabularySpellings;
+        assert_eq!(feature.name(), "vocabulary-spellings");
+        assert_eq!(feature.settings_key(), "labs.vocabulary_spellings");
+        assert_eq!(feature.title(), "Misheard as for every model");
+        assert_eq!(feature.group(), Group::Dictation);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
+        assert!(!feature.on(&AppSettings::default()));
+        assert!(feature.on_this_os());
+        assert_eq!(
+            Feature::for_settings_key("labs.vocabulary_spellings"),
+            Some(feature)
+        );
+        // Saved under the key it first shipped as, it still loads on.
+        let saved: crate::app_settings::LabsSettings =
+            serde_json::from_str(r#"{"cohere_spellings": true}"#).unwrap();
+        assert!(saved.vocabulary_spellings);
     }
 
     #[test]

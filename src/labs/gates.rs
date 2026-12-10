@@ -15,12 +15,6 @@ pub fn faster_live_text() -> bool {
     feature_on(Feature::FasterLiveText)
 }
 
-/// A failed dictation's explanation beside the HUD (read as each failure
-/// reaches the HUD).
-pub fn failure_notices() -> bool {
-    feature_on(Feature::FailureNotices)
-}
-
 /// Live typing: provisional words in the focused text field as an
 /// input-method preedit on Wayland, and the final text typed there instead of
 /// pasted (Linux; read as each hotkey capture starts).
@@ -70,6 +64,13 @@ pub fn meeting_lifecycle_events() -> bool {
     feature_on(Feature::MeetingLifecycleEvents)
 }
 
+/// Labs › Meeting tags: the Meetings pane edits and filters by a recording's
+/// tags, and exports write them as YAML frontmatter (every OS; read as the
+/// pane draws and each export is written).
+pub fn meeting_tags() -> bool {
+    feature_on(Feature::MeetingTags)
+}
+
 /// Labs › Meeting radar: mute call playback to your ears while Hex keeps
 /// recording and transcribing, and show a quiet alert card on the recording
 /// pill when remote speakers mention watched names or topics (macOS developer
@@ -102,14 +103,6 @@ pub fn meet_app_speaker_names() -> bool {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn hide_meeting_menu_bar_timer() -> bool {
     feature_on(Feature::HideMeetingMenuBarTimer)
-}
-
-/// Labs › Indicator on any display: a released meeting capsule lands in
-/// the corner of the display under the pointer, and the capsules show on the
-/// display they were dragged to instead of only the primary display (macOS
-/// and Windows; read as each capsule draws and as each drag ends).
-pub fn meeting_indicator_display() -> bool {
-    feature_on(Feature::MeetingIndicatorDisplay)
 }
 
 /// Mouse buttons may be recorded as shortcuts (macOS).
@@ -350,6 +343,14 @@ pub(crate) fn history_stats_strip_enabled_under(
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn recent_dictations() -> bool {
     feature_on(Feature::RecentDictations)
+}
+
+/// Labs › Misheard as for every model: a whole-clip run of a model that
+/// takes no vocabulary writes each term in place of its listed "sounds like"
+/// spellings afterwards (every OS; read as each run finishes and by the
+/// Vocabulary sheet's notes).
+pub fn vocabulary_spellings() -> bool {
+    feature_on(Feature::VocabularySpellings)
 }
 
 /// The menu bar's Vocabulary submenu: Add term…, the last saved terms, and
@@ -617,13 +618,6 @@ pub fn voice_prompt_phrase() -> String {
         .clone()
 }
 
-/// Labs › Confirm long cancels: a dictation's cancel shortcut asks for a
-/// second press once it has recorded for 10 seconds (read at each cancel
-/// press, by each OS's shortcut machine).
-pub fn confirm_long_cancels() -> bool {
-    feature_on(Feature::ConfirmLongCancels)
-}
-
 /// Labs › Stop phrase: a spoken phrase at the end of a hands-free dictation
 /// finishes it as if the shortcut were pressed again (read as each hands-free
 /// capture starts). The partials it matches are produced while this or Live
@@ -774,13 +768,13 @@ pub fn yolo_mode_apps() -> Option<Vec<String>> {
         .clone()
 }
 
-/// Labs › Paste Last picker: holding Paste Last opens a picker of recent
-/// dictations and annotations, and History lists them together (macOS; read
-/// on every listener pass for the picker and the cancel-path words, and
-/// where History's unified list starts, so it applies without a restart).
+/// Labs › Keep cancelled words: a cancelled dictation's words still go to
+/// History, labeled Cancelled, instead of being discarded (macOS; read as
+/// each deliberate cancel decides, and when the confirm notice says what a
+/// second press does).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn paste_last_picker() -> bool {
-    feature_on(Feature::PasteLastPicker)
+pub fn keep_cancelled_words() -> bool {
+    feature_on(Feature::KeepCancelledWords)
 }
 
 /// Labs › Agent tools for captures: `hex annotate inspect`, `zoom`, `frames`,
