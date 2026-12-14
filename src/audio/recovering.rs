@@ -202,6 +202,10 @@ pub struct RecoveringAudioInput {
     /// idle closes so Bluetooth auto-release stays active while closed.
     #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
     last_transport: Option<super::transport::Transport>,
+    /// The open stream stands in for the saved microphone for one capture
+    /// (`hex dictation --mic` or Labs › Backup microphone), so its transport
+    /// and UID never replace the saved microphone's for the warm hold.
+    stand_in: bool,
     active_revision: u64,
     recovery: MicrophoneRecovery,
     replacement: Option<PendingReplacement>,
@@ -296,6 +300,7 @@ impl RecoveringAudioInput {
             voice_isolation: VoiceIsolation::from_enabled(crate::labs::voice_isolation()),
             resolved_device: None,
             last_transport: None,
+            stand_in: false,
             active_revision: selection_revision,
             recovery: MicrophoneRecovery::default(),
             replacement: None,
@@ -343,7 +348,9 @@ impl RecoveringAudioInput {
     #[cfg(target_os = "macos")]
     #[cfg_attr(test, allow(dead_code))]
     pub(crate) fn warm_uid(&self) -> Option<String> {
-        if let Some(uid) = self.input.as_ref().and_then(|input| input.uid.clone()) {
+        if !self.stand_in
+            && let Some(uid) = self.input.as_ref().and_then(|input| input.uid.clone())
+        {
             return Some(uid);
         }
         super::bluetooth_idle_uid(
@@ -360,6 +367,16 @@ impl RecoveringAudioInput {
             .as_ref()
             .map_or(self.last_transport, |input| Some(input.transport));
         current == Some(super::transport::Transport::Bluetooth)
+    }
+
+    /// Whether the saved microphone, not a one-capture stand-in open in its
+    /// place, uses Bluetooth: what the warm hold follows.
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    pub(crate) fn saved_is_bluetooth(&self) -> bool {
+        if self.stand_in && self.input.is_some() {
+            return self.last_transport == Some(super::transport::Transport::Bluetooth);
+        }
+        self.is_bluetooth()
     }
 
     /// The stable OS identifier of the currently open or last-resolved
@@ -535,7 +552,10 @@ impl RecoveringAudioInput {
             }
         });
         self.resolved_device = Some((input.device_name.clone(), input.uid.clone()));
-        self.last_transport = Some(input.transport);
+        self.stand_in = self.capture_device.is_some() || input.selection == Selection::Silent;
+        if !self.stand_in {
+            self.last_transport = Some(input.transport);
+        }
         let had_fallback = self.voice_isolation.is_fallback();
         if device_changed {
             // A different resolved microphone, even one the saved setting
@@ -678,6 +698,7 @@ impl RecoveringAudioInput {
                         return RecoveringAudioInputEvent::Timeout;
                     }
                     input.selection = selection;
+                    self.stand_in = self.capture_device.is_some() || selection == Selection::Silent;
                     self.active_revision = opened_revision;
                     // The stream itself kept running, so a failed stream's
                     // backoff it still owes is kept too.

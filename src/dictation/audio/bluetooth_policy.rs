@@ -563,7 +563,8 @@ impl super::Owner {
     /// Holds a warm Bluetooth headset while Keep Bluetooth microphone warm
     /// wants it and the person is here, and lets it go otherwise.
     pub(super) fn reconcile_warm_hold(&mut self) {
-        let wanted = self.is_bluetooth() && self.bluetooth_policy.keeps_warm() && !self.away;
+        let wanted =
+            self.input.saved_is_bluetooth() && self.bluetooth_policy.keeps_warm() && !self.away;
         if !wanted {
             self.bluetooth_policy.drop_warm();
             return;

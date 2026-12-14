@@ -167,13 +167,18 @@ fn panel_size() -> (f32, f32) {
     )
 }
 
-/// The Options, centred under the bar: each a row of a name and its choices.
+/// The Options, centred under the bar, or over it while the bar rests at the
+/// display's bottom: each a row of a name and its choices.
 pub(super) fn popover(p: Paint, s: &PickerState, bar: &Bar) -> El {
     let k = p.k;
     let [display_w, _] = s.scene.size;
     let (w, h) = panel_size();
     let x = ((display_w - w) * 0.5).max(MARGIN).round();
-    let y = s.bar_place.top() + CAPSULE.island_h + DROP;
+    let y = if s.bar_place.on_bottom() {
+        (s.bar_place.top() - DROP - h).max(MARGIN)
+    } else {
+        s.bar_place.top() + CAPSULE.island_h + DROP
+    };
     let options = bar.options;
     let [resolution, max_resolution, frame_rate, codec, quality] = names();
 
