@@ -196,7 +196,8 @@ pub(super) const KEYS: &[Key] = &[
         "cancel_hotkey",
         Kind::Shortcut(HotkeySlot::Cancel),
         "Toggle mode's cancel shortcut, Escape by default: discards the recording, \
-         nothing pasted or saved. Hex takes the key only while a toggled recording runs",
+         nothing pasted or saved. Hex takes the key only while a toggled recording runs, \
+         and in every trigger mode with labs.cancel_any_mode on",
     ),
     optional(
         "raw_dictation_hotkey",
@@ -292,13 +293,20 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "screenshots.frame_rate",
         Kind::NumberChoice(&["30", "60"]),
-        "Labs: a screen recording's frames a second; 30 by default (macOS)",
+        "Labs: a screen recording's frames a second; 60 by default (macOS)",
     ),
     key(
         "screenshots.quality",
         Kind::Choice(&["high", "medium", "low"]),
         "Labs: how much detail a screen recording keeps; high (the default) keeps small \
          text crisp (macOS)",
+    ),
+    key(
+        "screenshots.record_codec",
+        Kind::Choice(&["h264", "hevc"]),
+        "Labs: what a screen recording is encoded as: h264 (the default) plays in every \
+         browser and chat app, at up to 4K; hevc is smaller and keeps a 5K display's pixels \
+         (macOS)",
     ),
     key(
         "screenshots.export_size",
@@ -405,8 +413,7 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "dictation_processing.post_process.endpoint",
         Kind::Text,
-        "Output › Post-processing: the OpenAI-compatible base URL, such as http://127.0.0.1:8080/v1 for \
-         llama-server or http://127.0.0.1:11434/v1 for Ollama",
+        "Output › Post-processing: the OpenAI-compatible base URL, such as http://127.0.0.1:8080/v1 for llama-server or http://127.0.0.1:11434/v1 for Ollama",
     ),
     key(
         "dictation_processing.post_process.model",
@@ -421,8 +428,7 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "dictation_processing.post_process.prompt",
         Kind::Text,
-        "Output › Post-processing: the user message, with ${output} where the transcript goes; without it the \
-         transcript follows on its own line",
+        "Output › Post-processing: the user message, with ${output} where the transcript goes; without it the transcript follows on its own line",
     ),
     key(
         "dictation_processing.post_process.temperature",
@@ -472,6 +478,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: live words with a shorter lookahead, so they appear sooner at a little more GPU work",
     ),
     key(
+        "labs.compositor_shortcuts",
+        Kind::Bool,
+        "Labs: on Wayland, shortcuts bind through the compositor's xx-hotkey-v1 protocol where it offers it (Hyprland 0.57 and newer), else the shortcuts portal (Linux)",
+    ),
+    key(
         "labs.live_typing",
         Kind::Bool,
         "Labs: provisional words in the focused text field as an underlined input-method preedit, and the final text typed there instead of pasted (Linux Wayland)",
@@ -503,6 +514,24 @@ pub(super) const KEYS: &[Key] = &[
          \"misheard as\" spellings after a whole-clip run; off, they ignore the vocabulary",
     ),
     key(
+        "labs.sound_alike_vocabulary",
+        Kind::Bool,
+        "Labs: after a whole-clip run, names and split compounds a transcript spelled another way \
+         that sounds the same take their Vocabulary spelling",
+    ),
+    key(
+        "labs.only_my_languages",
+        Kind::Bool,
+        "Labs: with Language on Auto, a dictation is transcribed only in the languages \
+         labs.auto_languages lists that the model knows",
+    ),
+    key(
+        "labs.auto_languages",
+        Kind::Json,
+        "Labs: the languages Only my languages limits Auto to, as a JSON list or a comma list \
+         of language codes (en,es); empty leaves Auto as it is",
+    ),
+    key(
         "labs.vocabulary_menu",
         Kind::Bool,
         "Labs: the menu bar's Vocabulary submenu lists the last five saved terms and offers \
@@ -525,7 +554,7 @@ pub(super) const KEYS: &[Key] = &[
     ),
     key(
         "labs.unload_idle_minutes",
-        Kind::NumberChoice(&["5", "15", "30", "60"]),
+        Kind::NumberChoice(&["1", "5", "15", "30", "60"]),
         "Minutes unused before Labs › Free memory when idle unloads the model",
     ),
     key(
@@ -537,6 +566,24 @@ pub(super) const KEYS: &[Key] = &[
         "labs.keep_microphone_open_seconds",
         Kind::NumberChoice(&["30", "60", "180", "300", "1800"]),
         "Seconds the microphone stays open after a dictation with Labs › Keep mic open after dictating on: 30 s, 1, 3, 5, or 30 minutes",
+    ),
+    key(
+        "labs.dictation_mic",
+        Kind::Bool,
+        "Labs: `hex dictation start|toggle --mic <name>` records that dictation from the microphone \
+         named, without changing the saved microphone (macOS)",
+    ),
+    key(
+        "labs.backup_microphone",
+        Kind::Bool,
+        "Labs: when the saved microphone opens but delivers only silence, that dictation records \
+         from labs.backup_microphone_device; the next dictation checks the saved one again (macOS)",
+    ),
+    optional(
+        "labs.backup_microphone_device",
+        Kind::Text,
+        "Labs: the backup microphone by name; system-default (or none) uses the system's default \
+         input, as does a backup that isn't connected",
     ),
     key(
         "labs.airpods_direct_capture",
@@ -552,6 +599,11 @@ pub(super) const KEYS: &[Key] = &[
         "labs.keep_on_clipboard",
         Kind::Bool,
         "Labs: leave the dictation on the clipboard after pasting instead of restoring what was there",
+    ),
+    key(
+        "labs.paste_dictation_audio",
+        Kind::Bool,
+        "Labs: paste the dictation's audio alongside the words when dictating into the OpenCode desktop app, without saving anything to disk (macOS)",
     ),
     key(
         "labs.copy_only",
@@ -582,6 +634,18 @@ pub(super) const KEYS: &[Key] = &[
         "labs.filler_words",
         Kind::Bool,
         "Labs: remove filler words such as um and uh from dictations, without an AI model",
+    ),
+    key(
+        "labs.tech_words",
+        Kind::Bool,
+        "Labs: write common tech terms the standard way in English dictations (spoken \"a p i\" \
+         becomes API, \"github\" becomes GitHub), without an AI model",
+    ),
+    key(
+        "labs.italian_cleanup",
+        Kind::Bool,
+        "Labs: remove hesitations such as ehm and mmm from Italian dictations and respell accent and \
+         apostrophe slips such as perchè and pò, without an AI model",
     ),
     key(
         "labs.clean_up_with_apple_intelligence",
@@ -618,6 +682,18 @@ pub(super) const KEYS: &[Key] = &[
         Kind::Bool,
         "Labs: up to four more dictation shortcuts, each with its own binding and activation \
          mode (extra_dictation_hotkeys, macOS)",
+    ),
+    key(
+        "labs.shortcut_picks_mode",
+        Kind::Bool,
+        "Labs: each extra dictation shortcut dictates with the mode it names, instead of the \
+         one matching the app in front (extra_dictation_hotkeys, macOS)",
+    ),
+    key(
+        "labs.history_actions",
+        Kind::Bool,
+        "Labs: History's detail compares a dictation with its original transcript and copies a \
+         mode's transformed version of it without changing the stored entry",
     ),
     key(
         "labs.terminal_paste_shortcut",
@@ -729,6 +805,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: hide Hex's menu bar icon while nothing records; shortcuts keep working, and opening Hex again from Finder or Spotlight shows Settings (macOS)",
     ),
     key(
+        "labs.start_in_menu_bar",
+        Kind::Bool,
+        "Labs: Hex starts with its window closed and opens it only from the menu bar icon, even          with the Dock icon shown (macOS)",
+    ),
+    key(
         "labs.caps_lock_dictation",
         Kind::Bool,
         "Labs: a Caps Lock press starts and stops dictation hands-free, and its light shows when Hex records and transcribes; Caps Lock stays off so typing is unchanged (macOS)",
@@ -737,6 +818,11 @@ pub(super) const KEYS: &[Key] = &[
         "labs.middle_mouse_dictation",
         Kind::Bool,
         "Labs: holding the middle mouse button for half a second starts a hands-free dictation and the next long press finishes it; clicks still reach the app, and Escape cancels a hands-free dictation and stays out of the app (macOS)",
+    ),
+    key(
+        "labs.cancel_any_mode",
+        Kind::Bool,
+        "Labs: the cancel shortcut (cancel_hotkey) discards a recording in every trigger mode, including a held Hold capture and a double-tap lock, not only in Toggle",
     ),
     key(
         "labs.caps_lock_light",
@@ -1005,14 +1091,20 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "labs.signature",
         Kind::Bool,
-        "Labs: every normal dictation is signed with labs.signature_text on its own line at \
-         the end, before it is pasted, kept in History, and remembered for Paste Last",
+        "Labs: every normal dictation is signed with labs.signature_text at the end, before it is \
+         pasted, kept in History, and remembered for Paste Last",
     ),
     key(
         "labs.signature_text",
         Kind::Text,
         "Labs: the line added to each normal dictation, one line of at most 200 characters; \
          \"Sent from Hex\" by default, and empty adds nothing",
+    ),
+    key(
+        "labs.signature_same_line",
+        Kind::Bool,
+        "Labs: the signature ends the dictation's line (\"see you soon x\") instead of taking a \
+         line of its own",
     ),
     key(
         "labs.clipboard_phrase",
@@ -1055,6 +1147,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: meetings.hotkey starts a meeting recording when idle and stops the active one when recording",
     ),
     key(
+        "labs.meeting_retranscribe",
+        Kind::Bool,
+        "Labs: a finished meeting's saved audio can be transcribed again in another language, keeping the old transcript to restore (hex meetings retranscribe)",
+    ),
+    key(
         "labs.meeting_lifecycle_events",
         Kind::Bool,
         "Labs: hex status and /control also name a transcribing meeting's id, and GET /meetings/events?events=lifecycle also streams meeting.starting, started, stopping, transcribing, discarded, and failed (ids only)",
@@ -1063,6 +1160,11 @@ pub(super) const KEYS: &[Key] = &[
         "labs.meeting_tags",
         Kind::Bool,
         "Labs: add and remove your own tags on finished meetings, filter the Recordings list by tag, and write tags to the exported Markdown's YAML frontmatter",
+    ),
+    key(
+        "labs.speaker_diarization",
+        Kind::Bool,
+        "Labs: tell remote speakers apart by voice in any meeting or imported recording as Speaker 1, Speaker 2, and so on, using ephemeral in-memory voice embeddings that never touch disk",
     ),
     key(
         "meetings.enabled",
@@ -1367,6 +1469,8 @@ pub(super) const NEEDS: &[(&str, &str)] = &[
     ("labs.meeting_shortcut", "meetings"),
     ("labs.meeting_lifecycle_events", "meetings"),
     ("labs.meeting_tags", "meetings"),
+    ("labs.meeting_retranscribe", "meetings"),
+    ("labs.speaker_diarization", "meetings"),
     ("labs.stop_any_call_recording", "meetings"),
     ("labs.meeting_api_status", "meetings"),
     ("labs.meeting_microphone_mute", "meetings"),

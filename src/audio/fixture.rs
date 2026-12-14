@@ -129,6 +129,7 @@ pub(super) fn open(path: &Path) -> Result<AudioInput> {
         reported_period: AtomicBool::new(false),
         #[cfg(target_os = "macos")]
         _stereo_hfp: None,
+        replay: Mutex::default(),
     })
 }
 

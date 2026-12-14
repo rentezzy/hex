@@ -157,10 +157,13 @@ define_features! {
     UnloadIdle => labs(unload_idle), "unload-idle", Models, Everyone, EVERY, 20261031, extra: ["labs.unload_idle_minutes"];
     KeepMicrophoneOpen => labs(keep_microphone_open), "keep-microphone-open", Dictation, Everyone, EVERY, 20261111, extra: ["labs.keep_microphone_open_seconds"];
     KeepOnClipboard => labs(keep_on_clipboard), "keep-on-clipboard", Output, Everyone, EVERY, 20261031;
+    PasteDictationAudio => labs(paste_dictation_audio), "paste-dictation-audio", Output, Everyone, MACOS, 20261212;
     CopyOnly => labs(copy_only), "copy-only", Output, Everyone, MACOS_WINDOWS, 20261031;
     ReturnToApp => labs(return_to_app), "return-to-app", Output, Everyone, MACOS, 20261109;
     SpokenFormatting => labs(spoken_formatting), "spoken-formatting", Output, Everyone, EVERY, 20261031;
     FillerWords => labs(filler_words), "filler-words", Output, Everyone, EVERY, 20261031;
+    TechWords => labs(tech_words), "tech-words", Output, Everyone, EVERY, 20261210;
+    ItalianCleanup => labs(italian_cleanup), "italian-cleanup", Output, Everyone, EVERY, 20261210;
     CleanUpWithAppleIntelligence => labs(clean_up_with_apple_intelligence), "clean-up-apple-intelligence", Output, Everyone, MACOS, 20261113;
     NeutralVoice => labs(neutral_voice), "neutral-voice", Output, Everyone, MACOS, 20261120;
     PromptRewrite => labs(prompt_rewrite), "prompt-rewrite", Output, Everyone, MACOS, 20261130;
@@ -188,6 +191,7 @@ define_features! {
     KeepRecordings => labs(keep_recordings), "keep-recordings", History, Everyone, EVERY, 20261102;
     Appearance => labs(appearance), "appearance", Dictation, Everyone, EVERY, 20261109, extra: ["labs.appearance_theme"];
     HideMenuBarIcon => labs(hide_menu_bar_icon), "hide-menu-bar-icon", Dictation, Everyone, MACOS, 20261102;
+    StartInMenuBar => labs(start_in_menu_bar), "start-in-menu-bar", Dictation, Everyone, MACOS, 20261210;
     GnomeClipboardRestore => labs(gnome_clipboard_restore), "gnome-clipboard-restore", Output, Everyone, LINUX, 20261103;
     TypedText => labs(typed_text), "typed-text", Output, Everyone, LINUX, 20261107;
     NotchIndicator => labs(notch_indicator), "notch-indicator", Dictation, Everyone, MACOS, 20261103;
@@ -242,12 +246,22 @@ define_features! {
     ClassicIndicator => labs(classic_indicator), "classic-indicator", Dictation, Everyone, EVERY, 20261202;
     RiseAndFallSounds => labs(rise_and_fall_sounds), "rise-and-fall-sounds", Dictation, Everyone, EVERY, 20261204;
     MeetAppSpeakerNames => labs(meet_app_speaker_names), "meet-app-speaker-names", Meetings, Everyone, WINDOWS, 20261203;
+    DictationMic => labs(dictation_mic), "dictation-mic", Dictation, Everyone, MACOS, 20261210;
+    BackupMicrophone => labs(backup_microphone), "backup-microphone", Dictation, Everyone, MACOS, 20261210, extra: ["labs.backup_microphone_device"];
     AirPodsDirectCapture => labs(airpods_direct_capture), "airpods-direct-capture", Dictation, Everyone, LINUX, 20261203;
     AirpodsStereo => labs(airpods_stereo), "airpods-stereo", Dictation, Everyone, MACOS, 20261204;
     MeetingLifecycleEvents => labs(meeting_lifecycle_events), "meeting-lifecycle-events", Meetings, Everyone, EVERY, 20261204;
     MeetingTags => labs(meeting_tags), "meeting-tags", Meetings, Everyone, EVERY, 20261210;
     HorizonTyping => labs(horizon_typing), "horizon-typing", Output, Everyone, MACOS, 20261208;
     VocabularySpellings => labs(vocabulary_spellings), "vocabulary-spellings", Dictation, Everyone, EVERY, 20261209;
+    SoundAlikeVocabulary => labs(sound_alike_vocabulary), "sound-alike-vocabulary", Dictation, Everyone, EVERY, 20261210;
+    CancelAnyMode => labs(cancel_any_mode), "cancel-any-mode", Shortcuts, Everyone, EVERY, 20261210;
+    MeetingRetranscribe => labs(meeting_retranscribe), "meeting-retranscribe", Meetings, Everyone, EVERY, 20261210;
+    ShortcutPicksMode => labs(shortcut_picks_mode), "shortcut-picks-mode", Shortcuts, Everyone, MACOS, 20261210;
+    HistoryActions => labs(history_actions), "history-actions", History, Everyone, EVERY, 20261210;
+    SpeakerDiarization => labs(speaker_diarization), "speaker-diarization", Meetings, Everyone, EVERY, 20261210;
+    CompositorShortcuts => labs(compositor_shortcuts), "compositor-shortcuts", Shortcuts, Everyone, LINUX, 20261210;
+    OnlyMyLanguages => labs(only_my_languages), "only-my-languages", Models, Everyone, EVERY, 20261210, extra: ["labs.auto_languages"];
 }
 
 impl Feature {

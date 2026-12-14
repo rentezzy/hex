@@ -95,7 +95,7 @@ fn option(
         .label(format!("{name} · {detail}"))
         .checked(on)
         .hit()
-        .on_press_tx(press(id))
+        .on_press(press(id))
         .child(rune::icon(glyph, 16.0).color(if on { p.text() } else { p.muted() }))
         .child(
             col()
@@ -248,7 +248,7 @@ pub(super) fn always_view(
                 .role("button")
                 .label(tr("All rules…"))
                 .hit()
-                .on_press_tx(press(Id::OpenRules))
+                .on_press(press(Id::OpenRules))
                 .child(text(tr("All rules…")).font(medium()).color(p.muted())),
         )
         .child(el().grow(1.0))
@@ -264,7 +264,7 @@ pub(super) fn always_view(
                 .role("button")
                 .label(save_label)
                 .hit()
-                .on_press_tx(press(Id::AlwaysSave))
+                .on_press(press(Id::AlwaysSave))
                 .child(text(save_label).font(medium()).color(c.text_contrast)),
         );
     let line = el()

@@ -10,6 +10,7 @@
 //! design language (`rune-theme-opencode`); see `docs/design-system.md`.
 
 mod activity;
+mod agent_card;
 mod calls;
 #[cfg(hex_capture)]
 pub(crate) mod capture_capsule;
@@ -17,6 +18,7 @@ mod compositor;
 mod controls;
 #[cfg(target_os = "macos")]
 pub(crate) mod deep_link;
+mod drafts;
 mod drop_transcribe;
 mod explainer;
 mod find_popover;
@@ -265,7 +267,11 @@ fn build(init: impl FnOnce() -> Ui + 'static) -> rune::App<Ui> {
         .init(init)
         .on_close(on_close)
         .on_visibility(on_visibility)
-        .compositor(WindowCompositor::shared());
+        .compositor(WindowCompositor::shared())
+        .chrome(rune::Chrome {
+            traffic_lights: Some(sidebar::TRAFFIC_LIGHTS),
+            ..rune::Chrome::DEFAULT
+        });
     // Linux records shortcuts from the window's keys, so a modifier pressed
     // alone reaches the recorder, which says Linux needs a key with it.
     #[cfg(target_os = "linux")]
@@ -297,21 +303,14 @@ fn on_visibility(ui: &mut Ui, visible: bool, tx: &mut Tx) {
 fn on_close(ui: &mut Ui, tx: &mut Tx) {
     ui.on_screen = false;
     release_compositor_resources();
-    find_popover::close(ui);
-    ui.flush_drafts();
-    settings::cancel_capture(ui);
+    ui.leave_pane();
     // A hidden window only polls when woken, so poll's visibility check
     // cannot stop a playback that was running when it closed.
     if let Some(playback) = &mut ui.history.playback {
         playback.stop();
     }
-    ui.open = None;
-    models::close(ui);
-    ui.close_dialogs();
-    // HUD Lab's demo would otherwise stay on screen; reopening starts at
-    // General, and coming back to HUD Lab starts the demo again.
+    // Coming back to HUD Lab starts the demo again.
     if ui.pane == Pane::HudLab {
-        ui.ask(platform::PlatformRequest::EndHudDemo);
         ui.pane = Pane::General;
     }
     if let Service::Live(backend) = &mut ui.service {
@@ -440,12 +439,10 @@ const MIN_WINDOW_SIZE: (f32, f32) = (860.0, 560.0);
 /// (AeroSpace, yabai) float: the first-run tour opens centred this way.
 #[cfg(target_os = "macos")]
 pub(crate) fn fixed_window() -> rune::WindowOptions {
-    rune::WindowOptions {
-        min_size: Some(WINDOW_SIZE),
-        max_size: Some(WINDOW_SIZE),
-        resizable: false,
-        ..Default::default()
-    }
+    rune::WindowOptions::default()
+        .min_size(WINDOW_SIZE)
+        .max_size(WINDOW_SIZE)
+        .resizable(false)
 }
 
 fn spec() -> AppSpec<Ui> {
@@ -519,7 +516,7 @@ pub(crate) struct Ui {
     open: Option<Menu>,
     // General
     microphones: Result<crate::audio::InputDevices, String>,
-    /// The [`crate::audio::input_route_generation`] `microphones` was listed at.
+    /// The [`crate::audio::input_listing_generation`] `microphones` was listed at.
     microphones_route: Option<u64>,
     /// The poll clock `microphones` was last listed at.
     microphones_listed_at: f64,
@@ -552,6 +549,9 @@ pub(crate) struct Ui {
     paste_preview: paste_picker::Preview,
     capture: Capture,
     vocabulary: vocabulary::VocabularyEditor,
+    /// General's Control with an agent card: each agent's hex skill and the
+    /// hex link.
+    agent_card: agent_card::AgentCard,
     /// The model the service was last seen preparing, and since when.
     preparing: Option<(TranscriptionModelId, Instant)>,
     /// When a text field last changed without being saved.
@@ -639,6 +639,10 @@ impl Ui {
         let live_typing_unsupported = connect.is_some()
             && crate::linux::session::LinuxSession::detect().is_wayland()
             && !crate::linux::paste::wayland_offers("zwp_input_method_manager_v2");
+        #[cfg(target_os = "linux")]
+        let compositor_hotkeys = connect.is_some()
+            && crate::linux::session::LinuxSession::detect().is_wayland()
+            && crate::linux::paste::wayland_offers("xx_hotkey_manager_v1");
         let mut ui = Self::with(settings, Service::Pending(connect));
         ui.error = error;
         #[cfg(target_os = "linux")]
@@ -646,6 +650,7 @@ impl Ui {
             ui.platform.paste = paste;
             ui.platform.clipboard_unrestorable = clipboard_unrestorable;
             ui.platform.live_typing_unsupported = live_typing_unsupported;
+            ui.platform.compositor_hotkeys = compositor_hotkeys;
         }
         // A mouse-button shortcut went back to its default: say so once.
         if ui.settings.mouse_shortcut_notice {
@@ -667,6 +672,7 @@ impl Ui {
         ui.tour = onboarding::Tour::start(&ui.settings, &ui.platform);
         onboarding_kit::live::open(&mut ui);
         ui.platform.set_login_item(host::launch_at_login());
+        agent_card::refresh(&mut ui);
         ui
     }
 
@@ -713,6 +719,7 @@ impl Ui {
             paste_preview: paste_picker::Preview::default(),
             capture: Capture::Idle,
             vocabulary,
+            agent_card: agent_card::AgentCard::default(),
             preparing: None,
             draft_since: None,
             duck_volume_drag: None,
@@ -778,6 +785,7 @@ impl Ui {
         self.preparing.is_some()
             || self.microphones_listing.is_some()
             || self.platform.login_item.is_none()
+            || self.platform.login_item_checking
             || !matches!(self.capture, Capture::Idle)
             || self.draft_since.is_some()
             || self.tour.is_some()
@@ -819,110 +827,6 @@ impl Ui {
         let mut candidate = self.drafted();
         change(&mut candidate);
         self.commit(candidate)
-    }
-
-    fn commit(&mut self, mut candidate: AppSettings) -> bool {
-        let submitted = candidate.clone();
-        match &mut self.service {
-            Service::Live(backend) => match backend.save(&self.settings, &candidate) {
-                Ok(saved) => candidate = saved,
-                Err(error) => {
-                    self.error = Some(format!("{error:#}"));
-                    return false;
-                }
-            },
-            Service::Fixture(_) => self.saved += 1,
-            Service::Pending(_) => {}
-        }
-        self.error = None;
-        if candidate.vocabulary != submitted.vocabulary {
-            self.vocabulary.reload(&candidate.vocabulary);
-        }
-        self.lab_store.rebase_labs(&submitted.labs, &candidate.labs);
-        self.meetings.radar_terms.rebase(
-            &submitted.labs.meeting_radar_terms,
-            &candidate.labs.meeting_radar_terms,
-        );
-        #[cfg(hex_capture)]
-        self.annotate_clipboard.rebase(
-            &submitted.capture.clipboard_template,
-            &candidate.capture.clipboard_template,
-        );
-        self.settings = candidate;
-        self.modes.committed(&self.settings);
-        self.vocabulary.committed();
-        self.draft_since = None;
-        self.settings_changed();
-        true
-    }
-
-    /// Meetings turned off forgets its view: turning it back on lists the
-    /// recordings.
-    fn settings_changed(&mut self) {
-        self.post_process
-            .follow(&self.settings.dictation_processing.post_process);
-        if !meetings::available(self) {
-            self.meetings.view = meetings::View::Recordings;
-        }
-    }
-
-    /// The settings with every text field's current text applied.
-    fn drafted(&self) -> AppSettings {
-        self.drafted_inner(true)
-    }
-
-    fn drafted_inner(&self, check_all: bool) -> AppSettings {
-        let mut candidate = self.settings.clone();
-        self.modes.project(&mut candidate);
-        if (check_all || self.vocabulary.drafts_dirty)
-            && !self.vocabulary.matches_saved(&self.settings.vocabulary)
-        {
-            candidate.vocabulary = self.vocabulary.project();
-        }
-        self.lab_store.project(&mut candidate);
-        self.post_process.project(&mut candidate);
-        if let Some(terms) = self.meetings.radar_terms.project() {
-            candidate.labs.meeting_radar_terms = terms;
-        }
-        #[cfg(hex_capture)]
-        if let Some(template) = self.annotate_clipboard.project() {
-            candidate.capture.clipboard_template = template;
-        }
-        candidate
-    }
-
-    /// Which editors hold typing the saved settings don't have yet.
-    fn drafts(&self) -> Drafts {
-        let settings = &self.settings;
-        let mut modes = settings.clone();
-        self.modes.project(&mut modes);
-        Drafts {
-            modes: modes.dictation_processing != settings.dictation_processing,
-            vocabulary: self.vocabulary.drafts_dirty
-                && !self.vocabulary.matches_saved(&settings.vocabulary),
-            labs: self.lab_store.drafts(settings),
-        }
-    }
-
-    /// Saves text-field edits once typing pauses for [`DRAFT_DELAY`].
-    fn save_drafts(&mut self, now: Instant) -> bool {
-        let candidate = self.drafted_inner(false);
-        if candidate == self.settings {
-            self.draft_since = None;
-            return false;
-        }
-        let since = *self.draft_since.get_or_insert(now);
-        if now.duration_since(since) < DRAFT_DELAY {
-            return false;
-        }
-        self.commit(candidate)
-    }
-
-    /// Saves pending text-field edits now (leaving a pane or a mode). False
-    /// when a save failed, with `error` saying why.
-    fn flush_drafts(&mut self) -> bool {
-        let candidate = self.drafted_inner(true);
-        candidate == self.settings || self.commit(candidate)
     }
 
     /// Asks the OS host for something only it can do.
@@ -985,7 +889,12 @@ impl Ui {
                 }
                 // Previews flip at once.
                 platform::PlatformHost::Fixture(_) => {
-                    self.platform.set_login_item(Some(Ok(*enabled)));
+                    let status = if *enabled {
+                        crate::desktop::login_item::LoginItemStatus::Enabled
+                    } else {
+                        crate::desktop::login_item::LoginItemStatus::Disabled
+                    };
+                    self.platform.set_login_item(Some(Ok(status)));
                 }
                 // The switch moves now; macOS's answer settles it.
                 platform::PlatformHost::Native(_) => {
@@ -1153,7 +1062,7 @@ impl Ui {
             Modal::SoundSets => sound_sets::on_close(self),
             Modal::Vocabulary => vocabulary::on_close(self),
             Modal::Calls => calls::on_close(self),
-            Modal::HistoryStats => {}
+            Modal::HistoryStats | Modal::AgentSetup => {}
             #[cfg(hex_capture)]
             Modal::RoutingRules => scrawl::routing_rules::on_close(self),
         }
@@ -1172,29 +1081,45 @@ impl Ui {
         self.close_modal();
     }
 
-    /// Switches panes at once: the new pane replaces the old without a fade,
-    /// already at rest (a grant's morph doesn't replay).
-    fn select_pane(&mut self, pane: Pane, tx: &mut Tx) {
-        let labs = std::mem::take(&mut self.labs_open);
-        if self.pane == pane && !labs {
-            return;
-        }
-        tx.settle();
+    /// End just the interactions that belong to the outgoing view. Labs
+    /// shares General's pane value, but it still leaves General's controls.
+    fn leave_pane(&mut self) {
         self.flush_drafts();
         settings::cancel_capture(self);
         self.open = None;
         models::close(self);
         self.close_dialogs();
         self.output.prompt_copied = false;
+        self.output.fix_copied = None;
         #[cfg(hex_capture)]
         self.annotate_clipboard.reset_copied();
-        // General › History's Clear all stops asking once the pane moves on.
         self.history.clear_armed = false;
+        self.history.delete_armed = None;
+        self.history.selection.delete_armed = false;
+        self.meetings.delete_armed = None;
+        self.meetings.selection.delete_armed = false;
+        self.modes.delete_armed = None;
+        #[cfg(hex_capture)]
+        {
+            self.captures.confirm_trash = None;
+        }
         if self.pane == Pane::HudLab {
             self.ask(platform::PlatformRequest::EndHudDemo);
         }
+    }
+
+    /// Switches panes at once: the new pane replaces the old without a fade,
+    /// already at rest (a grant's morph doesn't replay).
+    fn select_pane(&mut self, pane: Pane, tx: &mut Tx) {
+        if self.pane == pane && !self.labs_open {
+            return;
+        }
+        tx.settle();
+        self.leave_pane();
+        self.labs_open = false;
         self.pane = pane;
         match pane {
+            Pane::General => self.host.refresh_login_item(&mut self.platform),
             Pane::History => self.history.reload(self.settings.labs.history_stats),
             Pane::HudLab => self.ask(platform::PlatformRequest::ConfigureHud(self.platform.hud)),
             #[cfg(hex_capture)]
@@ -1275,10 +1200,14 @@ fn on_key(ui: &mut Ui, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
     } else if ui.open.is_some() {
         ui.open = None;
         true
-    } else if meetings::cancel_edit(ui) {
-        true
     } else {
-        ui.pane == Pane::History && ui.history.cancel_delete(tx)
+        match ui.pane {
+            Pane::General => ui.history.cancel_clear(tx),
+            Pane::History => ui.history.cancel_delete(tx),
+            Pane::Modes => modes::cancel_delete(ui, tx),
+            Pane::Meetings => meetings::cancel_edit(ui),
+            _ => false,
+        }
     }
 }
 
@@ -1363,7 +1292,7 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     {
         changed |= history::unified::poll(ui);
     }
-    if ui.pane == Pane::Output && !ui.labs_open {
+    if on_screen && ui.pane == Pane::Output && !ui.labs_open {
         changed |= output::poll(ui, clock, tx);
     }
     // Mode rows show their applications' icons, which the catalog locates.
@@ -1400,11 +1329,13 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
         !crate::audio::watching_endpoints() && clock >= ui.microphones_listed_at + 3.0;
     #[cfg(not(target_os = "windows"))]
     let windows_fallback = false;
-    if ui.pane == Pane::General
+    // Labs › Backup microphone's menu names the inputs too.
+    let lists_microphones =
+        ui.pane == Pane::General || (ui.labs_open && ui.settings.labs.backup_microphone);
+    if lists_microphones
         && ui.live()
         && on_screen
-        && (ui.microphones_route != Some(crate::audio::input_route_generation())
-            || windows_fallback)
+        && (settings::microphones_outdated(ui) || windows_fallback)
     {
         settings::refresh_microphones(ui);
         ui.microphones_listed_at = clock;
@@ -1471,6 +1402,7 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     changed |= general::bluetooth::poll(ui, on_screen);
     changed |= explainer::poll(ui, clock, on_screen, tx);
     changed |= sound_sets::poll(ui, clock, tx);
+    changed |= agent_card::poll(ui, clock, tx);
     changed |= calls::poll(ui, clock, on_screen);
     #[cfg(hex_capture)]
     {
@@ -1501,7 +1433,7 @@ fn leave_hidden_pane(ui: &mut Ui) -> bool {
 
 fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     let dark = crate::labs::window_dark(&ui.settings.labs, cx.system_dark());
-    let p = Paint::new(dark, cx.env().scale);
+    let p = Paint::window(dark, cx.env().scale);
     // The native title bar takes the window's background and light/dark mode,
     // so its text and buttons stay readable while Labs › Appearance forces a
     // theme. winit repaints the frame from the OS theme on every settings
@@ -1607,6 +1539,7 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
         Some(Modal::HistoryStats) => {
             layer.extend(history::stats_modal(ui, p, cx).into_iter().flatten());
         }
+        Some(Modal::AgentSetup) => layer.extend(agent_card::modal(ui, p)),
         #[cfg(hex_capture)]
         Some(Modal::RoutingRules) => layer.extend(scrawl::routing_rules::modal(ui, p)),
         None => {}
@@ -1633,6 +1566,15 @@ fn window_focused(ui: &mut Ui, focused: bool, tx: &mut Tx) {
     explainer::window_focused(ui, focused, tx);
     if focused {
         ui.send(Request::Desktop(DesktopAction::WindowFocused));
+        // An agent installed since, or a link made in a terminal, shows;
+        // General and the onboarding finale also re-read Launch at login in
+        // case the user changed approval in OS startup settings.
+        if ui.pane == Pane::General {
+            agent_card::refresh(ui);
+        }
+        if ui.pane == Pane::General || ui.tour.is_some() {
+            ui.host.refresh_login_item(&mut ui.platform);
+        }
     }
     // Screen Recording is often switched on in System Settings, so the
     // Annotate pane reads it again as soon as Hex comes back.

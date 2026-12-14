@@ -418,13 +418,14 @@ impl Compositor<Capsule> for Ink {
             self.field = Field::default();
             return;
         };
+        let reduced = f.rt.reduced_motion();
         fit(&mut f.rt.state);
         let Some(wave) = f.rt.state.waveform.as_mut() else {
             self.field = Field::default();
             return;
         };
         self.moving = wave.presence.x > 0.0 || wave.cooling.is_some();
-        wave.reduced = f.rt.reduced_motion;
+        wave.reduced = reduced;
         // The field is composited after the UI, so it must inherit the
         // header's presented opacity explicitly during the offer handoff.
         let opacity = opacity * wave.fade;
@@ -454,7 +455,7 @@ impl Field {
         drawn: &mut DotFrame,
     ) {
         let dev = f.device_key();
-        let scale = f.rt.env.scale;
+        let scale = f.rt.env().scale;
         let px = rect.map(|v| v * scale);
         if opacity < 0.001
             || px[2] < 1.0

@@ -137,9 +137,9 @@ pub(super) fn render_frame(backdrop: &mut Backdrop, f: &mut Frame<'_, CapsuleSta
         return;
     }
 
-    let fallback_scale = f.rt.env.scale;
+    let fallback_scale = f.rt.env().scale;
     let dev = f.device_key();
-    let reduced = f.rt.reduced_motion || f.rt.state.surface.reduced;
+    let reduced = f.rt.reduced_motion() || f.rt.state.surface.reduced;
     // Fit to the slot's live presented width so the wave tracks pill morphs
     // smoothly and stays inset inside the rounded caps.
     let live_span =

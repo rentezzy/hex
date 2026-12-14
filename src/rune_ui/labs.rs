@@ -6,10 +6,12 @@
 //! Modes editor) joins the main sidebar while on and is hidden
 //! while off.
 
+mod backup_microphone;
 mod clipboard_phrase;
 mod group;
 #[cfg(target_os = "macos")]
 mod hud_height;
+mod keys;
 mod signature;
 mod stop_phrase;
 mod store;
@@ -23,13 +25,14 @@ use rune::{El, Icon, TextEdit, Tx, row, text};
 pub(super) use self::store::{page, search_field, tabs};
 use super::controls::{self, Paint};
 use super::icons::{
-    BOOK, CLOCK, FOLDER, GLOBE, KEYBOARD, MIC, MOUSE, PANEL, SPARKLES, TERMINAL, TIMER, VOLUME,
-    WAVE,
+    BOOK, CIRCLE_X, CLOCK, FOLDER, GLOBE, KEYBOARD, LANGUAGES, MIC, MOUSE, PANEL, SPARKLES,
+    TERMINAL, TIMER, VOLUME, WAVE,
 };
-use super::sidebar::{NAV_ROW_GAP, NAV_ROW_HEIGHT, VOICE_FILTER_ICON};
+use super::sidebar::VOICE_FILTER_ICON;
 use super::{Pane, Ui};
 use crate::desktop::i18n::{tr, tr_fill, tr_named};
 use crate::labs::{Feature, Group};
+use keys::row_key;
 
 pub(super) static LABS_ICON: Icon = Icon {
     name: "hex-labs",
@@ -57,81 +60,6 @@ pub(super) fn main_panes(ui: &Ui) -> Vec<Pane> {
 /// Every pane the sidebar can open, in its order, for Command-1 through 9.
 pub(super) fn order(ui: &Ui) -> Vec<Pane> {
     main_panes(ui)
-}
-
-/// A sidebar item that isn't a pane (Labs). Its slot
-/// takes presses in the gaps around it too; assistive technology sees the
-/// item alone, selected while `on`. A focusable item joins the navigation
-/// list's arrows.
-fn nav_row(
-    p: Paint,
-    key: &'static str,
-    icon: &'static Icon,
-    label: &'static str,
-    on: bool,
-    focusable: bool,
-    press: impl Fn(&mut Ui, &mut Tx) + 'static,
-) -> El {
-    let c = &p.k.c;
-    let press = std::rc::Rc::new(press);
-    let in_slot = press.clone();
-    let mut item = row()
-        .key(key)
-        .role("listitem")
-        .label(label)
-        .focus_selected(on)
-        .h(NAV_ROW_HEIGHT)
-        .px(6.0)
-        .gap(8.0)
-        .center_y()
-        .radius(p.k.radius.sm)
-        .hover(c.hover)
-        .press(c.pressed)
-        .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| press(ui, tx))
-        .child(
-            rune::icon(icon, 16.0)
-                .key("icon")
-                .color(if on { c.icon_base } else { c.icon_muted })
-                .a11y_hidden(),
-        )
-        .child(
-            text(label)
-                .key("label")
-                .font(p.k.ty.ui)
-                .color(if on { c.text_base } else { c.text_muted })
-                .a11y_hidden(),
-        );
-    if focusable {
-        item = item.focusable(true);
-    }
-    if on {
-        item = item.fill(c.layer_02);
-    }
-    row()
-        .key(format!("{key}-slot"))
-        .role("none")
-        .pt(NAV_ROW_GAP / 2.0)
-        .pb(NAV_ROW_GAP / 2.0)
-        .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| in_slot(ui, tx))
-        .child(item.grow(1.0))
-}
-
-/// The Labs item: opens the Labs page.
-pub(super) fn nav(ui: &Ui, p: Paint) -> El {
-    let on = ui.labs_open;
-    nav_row(
-        p,
-        "nav-labs",
-        &LABS_ICON,
-        tr("Labs"),
-        on,
-        true,
-        |ui: &mut Ui, tx: &mut Tx| {
-            if !ui.labs_open {
-                open(ui, tx);
-            }
-        },
-    )
 }
 
 /// One lab: a Labs feature, or Annotate in capture builds.
@@ -238,10 +166,6 @@ pub(super) struct LabDrafts {
 pub(super) const FLASH: std::time::Duration = std::time::Duration::from_millis(1500);
 
 impl Store {
-    fn query(&self) -> String {
-        self.search.text.trim().to_lowercase()
-    }
-
     /// Starts the phrase field at `saved` when Labs opens or its lab turns on.
     pub(super) fn sync_phrase(&mut self, saved: &str) {
         self.phrase = TextEdit::new(saved.to_owned());
@@ -537,8 +461,9 @@ pub(super) fn reveal(ui: &mut Ui, link: &LabsLink, tx: &mut Tx) {
     }
 }
 
-fn open(ui: &mut Ui, tx: &mut Tx) {
-    ui.select_pane(Pane::General, tx);
+pub(super) fn open(ui: &mut Ui, tx: &mut Tx) {
+    ui.leave_pane();
+    ui.pane = Pane::General;
     ui.labs_open = true;
     ui.lab_store = Store::default();
     ui.lab_store
@@ -724,9 +649,12 @@ fn rows(ui: &Ui) -> Vec<Row> {
         // Every OS's recorder reports through the same local API.
         rows.push(row(Feature::MeetingLifecycleEvents, None));
         rows.push(row(Feature::MeetingTags, None));
+        rows.push(row(Feature::MeetingRetranscribe, None));
+        rows.push(row(Feature::SpeakerDiarization, None));
     }
     rows.push(row(Feature::VocabularyFiles, Some(&BOOK)));
     rows.push(row(Feature::VocabularySpellings, None));
+    rows.push(row(Feature::SoundAlikeVocabulary, None));
     // macOS's menu-bar menu offers it, right under Speech Model.
     if caps.os == super::platform::Os::Macos {
         rows.push(row(Feature::VocabularyMenu, None));
@@ -737,6 +665,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
     }
     // One key swaps the dictation model with the other saved one, and back.
     rows.push(row(Feature::ModelSwitchShortcut, Some(&KEYBOARD)));
+    // Every OS's dictation runs limit Auto to the languages General lists.
+    rows.push(row(Feature::OnlyMyLanguages, Some(&LANGUAGES)));
     // Every OS's paster can leave a dictation on the clipboard; only macOS's
     // and Windows' can skip the paste.
     rows.push(row(Feature::KeepOnClipboard, None));
@@ -757,6 +687,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
     // macOS's paster can bring the app a capture started in back to the front.
     if caps.os == super::platform::Os::Macos {
         rows.push(row(Feature::ReturnToApp, Some(&PANEL)));
+        // macOS's paster offers dictation audio alongside text for OpenCode Desktop.
+        rows.push(row(Feature::PasteDictationAudio, None));
         // macOS's paster types into Omnissa Horizon instead of pasting, so
         // Linux renders of macOS scenes leave it out.
         if cfg!(target_os = "macos") {
@@ -790,6 +722,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
             rows.push(row(Feature::RecentDictations, None));
             // macOS's status item hides itself while nothing records.
             rows.push(row(Feature::HideMenuBarIcon, None));
+            // A launch that is set up leaves the window closed (macOS).
+            rows.push(row(Feature::StartInMenuBar, None));
             // macOS's status item offers Pause Hex while its keyboard
             // listener stays up.
             rows.push(row(Feature::PauseMenu, None));
@@ -842,6 +776,12 @@ fn rows(ui: &Ui) -> Vec<Row> {
         rows.push(row(Feature::StandaloneSpecialKeys, Some(&KEYBOARD)));
         // Linux's shortcut machine reads it with the listener's options.
         rows.push(row(Feature::TapOrHold, Some(&KEYBOARD)));
+        // Only where the compositor offers `xx-hotkey-v1`, or while it is on.
+        if ui.platform.wayland
+            && (ui.platform.compositor_hotkeys || settings.labs.compositor_shortcuts)
+        {
+            rows.push(row(Feature::CompositorShortcuts, Some(&KEYBOARD)));
+        }
         rows.push(row(Feature::GnomeClipboardRestore, None));
         rows.push(row(Feature::TypedText, Some(&KEYBOARD)));
         rows.push(row(Feature::GnomeMeetingCapsules, None));
@@ -858,6 +798,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
     rows.push(row(Feature::SpokenFormatting, None));
     rows.push(row(Feature::SpokenSymbols, None));
     rows.push(row(Feature::FillerWords, None));
+    rows.push(row(Feature::TechWords, None));
+    rows.push(row(Feature::ItalianCleanup, None));
 
     // Every OS writes each dictation in the chosen style after its
     // corrections and before its transformations.
@@ -958,6 +900,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
     if caps.os == super::platform::Os::Macos {
         rows.push(row(Feature::AirpodsStereo, Some(&MIC)));
         rows.push(row(Feature::VoiceIsolation, Some(&MIC)));
+        rows.push(row(Feature::DictationMic, Some(&MIC)));
+        rows.push(row(Feature::BackupMicrophone, Some(&MIC)));
     }
     if caps.airpods_direct_capture {
         rows.push(row(Feature::AirPodsDirectCapture, Some(&MIC)));
@@ -988,6 +932,9 @@ fn rows(ui: &Ui) -> Vec<Row> {
     }
     // Another shortcut dictates exactly like the main one, on every OS (#627).
     rows.push(row(Feature::SecondDictationShortcut, Some(&KEYBOARD)));
+    // The saved cancel key discards a recording in every trigger mode, not
+    // only in Tap (issue 3399).
+    rows.push(row(Feature::CancelAnyMode, Some(&CIRCLE_X)));
     if caps.os != super::platform::Os::Macos {
         rows.push(row(Feature::TerminalPasteShortcut, Some(&TERMINAL)));
     }
@@ -1071,120 +1018,6 @@ fn live_text_note_for(
             only,
         )),
         [] => Some(tr("The selected speech model doesn't show live words").to_owned()),
-    }
-}
-
-fn row_key(lab: Lab) -> &'static str {
-    let feature = match lab {
-        Lab::Feature(feature) => feature,
-        #[cfg(hex_capture)]
-        Lab::Annotate => return "lab-annotate",
-    };
-    match feature {
-        Feature::VoiceFilter => "lab-voice-filter",
-        Feature::LiveText => "lab-live-text",
-        Feature::FasterLiveText => "lab-faster-live-text",
-        Feature::LiveTyping => "lab-live-typing",
-        Feature::TerminalPaste => "lab-terminal-paste",
-        Feature::KeyboardModelSwitching => "lab-keyboard-model-switching",
-        Feature::ModelSwitchShortcut => "lab-model-switch-shortcut",
-        Feature::MouseShortcuts => "lab-mouse-shortcuts",
-        Feature::PauseBrowser => "lab-pause-browser",
-        Feature::ShareShortcut => "lab-share-shortcut",
-        Feature::UnloadIdle => "lab-unload-idle",
-        Feature::KeepOnClipboard => "lab-keep-on-clipboard",
-        Feature::CopyOnly => "lab-copy-only",
-        Feature::ReturnToApp => "lab-return-to-app",
-        Feature::SpokenFormatting => "lab-spoken-formatting",
-        Feature::FillerWords => "lab-filler-words",
-        Feature::CleanUpWithAppleIntelligence => "lab-clean-up",
-        Feature::NeutralVoice => "lab-neutral-voice",
-        Feature::PromptRewrite => "lab-prompt-rewrite",
-        Feature::SecondDictationShortcut => "lab-second-dictation-shortcut",
-        Feature::MoreDictationShortcuts => "lab-more-dictation-shortcuts",
-        Feature::TerminalPasteShortcut => "lab-terminal-paste-shortcut",
-        Feature::SmartSpacing => "lab-smart-spacing",
-        Feature::SpokenSymbols => "lab-spoken-symbols",
-        Feature::PickerSortFilter => "lab-picker-sort-filter",
-        Feature::SidedChords => "lab-sided-modifier-chords",
-        Feature::TapOrHold => "lab-tap-or-hold",
-        Feature::DoubleTapModifiers => "lab-double-tap-modifiers",
-        Feature::BenchmarkDetails => "lab-benchmark-details",
-        Feature::ParakeetUltra => "lab-parakeet-ultra",
-        Feature::StandaloneSpecialKeys => "lab-special-keys",
-        Feature::HistoryStats => "lab-history-stats",
-        Feature::HistoryStatsStrip => "lab-history-stats-strip",
-        Feature::RecentDictations => "lab-recent-dictations",
-        Feature::SkipPauses => "lab-skip-pauses",
-        Feature::OutputFixes => "lab-output-fixes",
-        Feature::ModelInPlace => "lab-model-in-place",
-        Feature::KQuantModels => "lab-k-quant-models",
-        Feature::PickerDownloaded => "lab-picker-downloaded",
-        Feature::SectionKeyAlone => "lab-section-key",
-        Feature::MicrophoneKeyAlone => "lab-microphone-key",
-        Feature::KeepRecordings => "lab-keep-recordings",
-        Feature::CopyDictationAudio => "lab-copy-dictation-audio",
-        Feature::KeepCancelledWords => "lab-keep-cancelled-words",
-        Feature::Appearance => "lab-appearance",
-        Feature::HideMenuBarIcon => "lab-hide-menu-bar-icon",
-        Feature::PauseMenu => "lab-pause-menu",
-        Feature::CalendarMenu => "lab-calendar-menu",
-        Feature::CapsLockDictation => "lab-caps-lock-dictation",
-        Feature::GnomeClipboardRestore => "lab-gnome-clipboard-restore",
-        Feature::TypedText => "lab-typed-text",
-        Feature::NotchIndicator => "lab-notch-indicator",
-        Feature::GnomeMeetingCapsules => "lab-gnome-meeting-capsules",
-        Feature::GnomeAnnotate => "lab-gnome-annotate",
-        Feature::AnnotatePointerScreen => "lab-annotate-pointer-screen",
-        Feature::AnnotateReplay => "lab-annotate-replay",
-        Feature::CopyCaptureZip => "lab-copy-capture-zip",
-        Feature::AnnotateAgentTools => "lab-annotate-agent-tools",
-        Feature::AnnotateAgentInstall => "lab-annotate-agent-install",
-        Feature::AnnotateShortcutPastes => "lab-annotate-shortcut-pastes",
-        Feature::AnnotateLastSession => "lab-annotate-last-session",
-        Feature::AnnotateRepeatSend => "lab-annotate-repeat-send",
-        Feature::AnnotateArrowSuggestions => "lab-annotate-arrow-suggestions",
-        Feature::OpenCodeInWsl => "lab-opencode-in-wsl",
-        Feature::YoloMode => "lab-yolo-mode",
-        Feature::ApiProcessing => "lab-api-processing",
-        Feature::ApiTimestamps => "lab-api-timestamps",
-        Feature::SpeakersOnly => "lab-speakers-only",
-        Feature::KeepMicrophoneOpen => "lab-keep-microphone-open",
-        Feature::VoicePrompt => "lab-voice-prompt",
-        Feature::CursorContext => "lab-cursor-context",
-        Feature::StopPhrase => "lab-stop-phrase",
-        Feature::Signature => "lab-signature",
-        Feature::HudHeight => "lab-hud-height",
-        Feature::IndicatorFollowsMouse => "lab-indicator-follows-mouse",
-        Feature::VoiceIsolation => "lab-voice-isolation",
-        Feature::HoldThroughKeys => "lab-hold-through-keys",
-        Feature::ModesEditor => "lab-modes-editor",
-        Feature::SkipShortRewrites => "lab-skip-short-rewrites",
-        Feature::DropTranscribe => "lab-drop-transcribe",
-        Feature::VocabularyFiles => "lab-vocabulary-files",
-        Feature::VocabularyMenu => "lab-vocabulary-menu",
-        Feature::DictationStyle => "lab-dictation-style",
-        Feature::StopAnyCallRecording => "lab-stop-any-call-recording",
-        Feature::MeetingApiStatus => "lab-meeting-api-status",
-        Feature::ClipboardPhrase => "lab-clipboard-phrase",
-        Feature::MeetingMicrophoneMute => "lab-meeting-microphone-mute",
-        Feature::MeetingAudioSource => "lab-meeting-audio-source",
-        Feature::MiddleMouseDictation => "lab-middle-mouse-dictation",
-        Feature::HideMeetingMenuBarTimer => "lab-hide-meeting-menu-bar-timer",
-        Feature::DictationMenu => "lab-dictation-menu",
-        Feature::LiquidGlassHud => "lab-liquid-glass-hud",
-        Feature::VoiceRemote => "lab-voice-remote",
-        Feature::MeetingRadar => "lab-meeting-radar",
-        Feature::MeetingShortcut => "lab-meeting-shortcut",
-        Feature::ClassicIndicator => "lab-classic-indicator",
-        Feature::RiseAndFallSounds => "lab-rise-and-fall-sounds",
-        Feature::MeetAppSpeakerNames => "lab-meet-app-speaker-names",
-        Feature::AirPodsDirectCapture => "lab-airpods-direct-capture",
-        Feature::AirpodsStereo => "lab-airpods-stereo",
-        Feature::MeetingLifecycleEvents => "lab-meeting-lifecycle-events",
-        Feature::MeetingTags => "lab-meeting-tags",
-        Feature::HorizonTyping => "lab-horizon-typing",
-        Feature::VocabularySpellings => "lab-vocabulary-spellings",
     }
 }
 
@@ -1292,6 +1125,7 @@ fn extras(ui: &Ui, p: Paint, entry: &Row, layer: &mut Vec<El>) -> Option<El> {
                 .child(keep_microphone_open_for(ui, p, layer)),
         ),
         Lab::Feature(Feature::YoloMode) => Some(yolo_mode::body(ui, p, layer)),
+        Lab::Feature(Feature::BackupMicrophone) => Some(backup_microphone::body(ui, p, layer)),
         Lab::Feature(Feature::CapsLockDictation) => Some(
             row()
                 .key("caps-lock-light-row")
@@ -1419,7 +1253,13 @@ fn unload_after(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     let selected = UNLOAD_IDLE_MINUTES
         .iter()
         .position(|minutes| *minutes == ui.settings.labs.unload_idle_minutes)
-        .unwrap_or(1);
+        .or_else(|| {
+            let default = crate::app_settings::LabsSettings::default().unload_idle_minutes;
+            UNLOAD_IDLE_MINUTES
+                .iter()
+                .position(|minutes| *minutes == default)
+        })
+        .unwrap_or(0);
     super::general::quiet_select(
         ui,
         p,
@@ -1443,12 +1283,9 @@ fn keep_microphone_open_for(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     use crate::app_settings::KEEP_MICROPHONE_OPEN_SECONDS;
     let labels: Vec<String> = KEEP_MICROPHONE_OPEN_SECONDS
         .iter()
-        .map(|seconds| {
-            if *seconds < 60 {
-                tr_fill("{} s", &seconds.to_string())
-            } else {
-                tr_fill("{} min", &(seconds / 60).to_string())
-            }
+        .map(|seconds| match *seconds {
+            0..=59 => tr_fill("{} s", &seconds.to_string()),
+            _ => tr_fill("{} min", &(seconds / 60).to_string()),
         })
         .collect();
     let selected = KEEP_MICROPHONE_OPEN_SECONDS

@@ -1,10 +1,8 @@
 //! The Annotate pane (macOS, Linux, and Windows): Scrawl's captures inside
-//! Hex. The opt-in with Screen Recording while it's missing and the capture
-//! shortcut, How it works in three steps, what happens after an annotation
-//! (how long it's kept and its folder), Screenshots and recording on macOS,
-//! optional Agents setup, and Advanced
-//! for the transcriber, demos, and the replay Lab. Scrawl's own app keeps the
-//! shortcut while it runs until "Use Hex for annotations" asks it to quit.
+//! The shortcut and recording permissions, what happens after an annotation,
+//! Screenshots and recording on macOS, optional agent setup, recording
+//! options, and a fold with the walkthrough. Scrawl keeps its own shortcut
+//! until "Use Hex for annotations" asks it to quit.
 
 pub(super) mod clipboard;
 #[cfg(not(target_os = "macos"))]
@@ -15,7 +13,7 @@ pub(super) mod screenshots;
 mod setup;
 
 use crate::rune_ui::lists::row_button;
-use rune::{El, Tx, row, text};
+use rune::{El, Tx, col, row, text};
 use scrawl_capture::retention::{Policy, Preset};
 
 use super::controls::{
@@ -64,7 +62,7 @@ fn set_enabled(settings: &mut AppSettings, enabled: bool) -> Result<(), &'static
             &candidate.capture.hotkey,
         ) {
             return Err(tr(
-                "The capture shortcut is already in use. Change it below before turning captures on.",
+                "This shortcut is already in use. Choose another to turn on Annotate.",
             ));
         }
     }
@@ -151,16 +149,30 @@ fn how_it_works_steps(p: Paint, brief: bool) -> Vec<El> {
             "how-start",
             1,
             tr("Start"),
-            tr("Tap the shortcut to start recording. Talk as you go."),
+            Some(tr("Tap the shortcut to start recording. Talk as you go.")),
+            None,
         ),
-        step_row(p, "how-draw", 2, tr("Draw"), draw_how),
-        step_row(p, "how-stop", 3, tr("Stop"), &stop_how),
+        step_row(p, "how-draw", 2, tr("Draw"), Some(draw_how), None),
+        step_row(p, "how-stop", 3, tr("Stop"), Some(&stop_how), None),
     ]
 }
 
-/// How it works, always shown.
-fn how_it_works(p: Paint) -> El {
-    section(p, "how", tr("How it works"), how_it_works_steps(p, false))
+/// Setup teaches the gesture. Leave the same walkthrough in reach once set up.
+fn how_it_works(ui: &Ui, p: Paint) -> El {
+    let pane = Pane::Annotate;
+    col()
+        .key("how")
+        .gap(super::METRICS.label_gap)
+        .child(super::general::disclosure_toggle(
+            ui,
+            p,
+            pane,
+            tr("How it works"),
+        ))
+        .children(
+            super::general::advanced_open(ui, pane)
+                .then(|| card(p, "steps", how_it_works_steps(p, false))),
+        )
 }
 
 fn scrawl_request(ui: &mut Ui, request: ScrawlRequest) {
@@ -598,12 +610,19 @@ impl Agents {
         }
     }
 
-    /// A scene's rows: one ready to install, one outdated, one current, one
+    /// A scene's rows: one current, one ready to install, one outdated, one
     /// not found, and the link already installed.
     pub(super) fn fixture() -> Self {
         let home = std::path::PathBuf::from("/Users/you");
         Self {
             statuses: vec![
+                AgentStatus {
+                    agent: Agent::OpenCode,
+                    found: true,
+                    skill: SkillState::Current,
+                    path: home.join(".config/opencode/skills/hex-annotate/SKILL.md"),
+                    linked: false,
+                },
                 AgentStatus {
                     agent: Agent::ClaudeCode,
                     found: true,
@@ -619,13 +638,6 @@ impl Agents {
                     linked: false,
                 },
                 AgentStatus {
-                    agent: Agent::OpenCode,
-                    found: true,
-                    skill: SkillState::Current,
-                    path: home.join(".config/opencode/skills/hex-annotate/SKILL.md"),
-                    linked: false,
-                },
-                AgentStatus {
                     agent: Agent::Pi,
                     found: false,
                     skill: SkillState::Missing,
@@ -633,7 +645,7 @@ impl Agents {
                     linked: false,
                 },
             ],
-            selected: vec![true, true, false, false],
+            selected: vec![false, true, true, false],
             cli: Some(agent_install::cli::Status {
                 state: agent_install::cli::State::Installed,
                 path: std::path::PathBuf::from("/opt/homebrew/bin/hex"),
@@ -865,20 +877,25 @@ pub(super) fn view_switch(ui: &Ui, p: Paint) -> Option<El> {
         &views,
         selected,
         |ui: &mut Ui, index: usize, tx: &mut Tx| {
-            let view = if index == 0 {
-                View::Annotations
-            } else {
-                View::Settings
-            };
-            if ui.captures.view != view {
-                tx.settle();
-                ui.flush_drafts();
-                ui.open = None;
-                ui.captures.view = view;
-                ui.captures.confirm_trash = None;
-            }
+            select_view(
+                ui,
+                if index == 0 {
+                    View::Annotations
+                } else {
+                    View::Settings
+                },
+                tx,
+            );
         },
     ))
+}
+
+pub(super) fn select_view(ui: &mut Ui, view: View, tx: &mut Tx) {
+    if ui.captures.view != view {
+        tx.settle();
+        ui.leave_pane();
+        ui.captures.view = view;
+    }
 }
 
 /// The pane header's actions: the annotations' search while their list shows.
@@ -903,12 +920,12 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     }
     let mut content = page("content").child(card(p, "enable", top_rows(ui, p, &view)));
     if !enabled {
-        return super::scroll_body(p.k, "scroll", content);
+        return super::scroll_body(p.k, "annotate-settings-scroll", content);
     }
     if view.scrawl_running {
         content = content.child(scrawl_running(p, &view));
     }
-    content = content.child(how_it_works(p)).child(section(
+    content = content.child(section(
         p,
         "after",
         tr("After an annotation"),
@@ -924,9 +941,13 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     // Apple's speech recognizer, keeping Hex out of recordings, and replay
     // are macOS's; Linux and Windows transcribe with Hex's model.
     if cfg!(target_os = "macos") {
-        content = content.child(section(p, "advanced", tr("Advanced"), more_rows(ui, p)));
+        content = content.child(section(p, "advanced", tr("Recording"), more_rows(ui, p)));
     }
-    super::scroll_body(p.k, "scroll", content)
+    super::scroll_body(
+        p.k,
+        "annotate-settings-scroll",
+        content.child(how_it_works(ui, p)),
+    )
 }
 
 #[cfg(test)]
@@ -991,11 +1012,15 @@ mod tests {
 
     /// The Scrawl pane drawn from `scene`, laid out headlessly.
     fn pane(scene: &str) -> rune::Runtime<Ui> {
+        pane_sized(scene, (980.0, 760.0))
+    }
+
+    fn pane_sized(scene: &str, size: (f32, f32)) -> rune::Runtime<Ui> {
         use crate::rune_ui::{SCENES, Service};
         let mut state = Ui::with(AppSettings::default(), Service::Fixture(Vec::new()));
         let (_, apply) = SCENES.iter().find(|(name, _)| *name == scene).unwrap();
         apply(&mut state);
-        render(state, (980.0, 760.0))
+        render(state, size)
     }
 
     fn render(state: Ui, size: (f32, f32)) -> rune::Runtime<Ui> {
@@ -1129,8 +1154,11 @@ mod tests {
     }
 
     #[test]
-    fn how_it_works_always_shows_its_three_steps() {
-        let rt = pane("mac-scrawl");
+    fn how_it_works_is_available_after_setup() {
+        // Tall enough to reach the fold below Screenshots and recording.
+        let mut rt = pane_sized("mac-scrawl", (980.0, 1400.0));
+        assert!(rt.find("how-start").is_none());
+        tap(&mut rt, "advanced-toggle");
         assert!(rt.find("how-start").is_some());
         assert!(rt.find("how-draw").is_some());
         assert!(rt.find("how-stop").is_some());
@@ -1288,7 +1316,7 @@ mod tests {
         let mut rt = agents_pane(home);
         assert_eq!(
             rt.state.agents.selected,
-            vec![true, true, false, false],
+            vec![false, true, true, false],
             "found agents without the skill start checked"
         );
         tap(&mut rt, "agents-install");
@@ -1306,7 +1334,7 @@ mod tests {
             "Pi was not found, so nothing was written for it"
         );
         assert_eq!(
-            rt.state.agents.statuses[0].skill,
+            rt.state.agents.statuses[1].skill,
             SkillState::Current,
             "the row says Installed now"
         );
@@ -1330,17 +1358,17 @@ mod tests {
         std::fs::create_dir_all(home.join(".claude")).unwrap();
         std::fs::create_dir_all(home.join(".pi")).unwrap();
         let mut rt = agents_pane(home);
-        assert_eq!(rt.state.agents.selected, vec![true, false, false, true]);
+        assert_eq!(rt.state.agents.selected, vec![false, true, false, true]);
         tap(&mut rt, "agent-claude-code");
         assert_eq!(rt.state.agents.selected, vec![false, false, false, true]);
         tap(&mut rt, "agent-claude-code");
-        assert_eq!(rt.state.agents.selected, vec![true, false, false, true]);
+        assert_eq!(rt.state.agents.selected, vec![false, true, false, true]);
         // Pi is found, so its row toggles; OpenCode is not found, so its row
         // has no switch and tapping it does nothing.
         tap(&mut rt, "agent-pi");
-        assert_eq!(rt.state.agents.selected, vec![true, false, false, false]);
+        assert_eq!(rt.state.agents.selected, vec![false, true, false, false]);
         tap(&mut rt, "agent-opencode");
-        assert_eq!(rt.state.agents.selected, vec![true, false, false, false]);
+        assert_eq!(rt.state.agents.selected, vec![false, true, false, false]);
     }
 
     /// A skill someone else manages through a symlink is read by content but
@@ -1360,8 +1388,8 @@ mod tests {
         )
         .unwrap();
         let mut rt = agents_pane(&home);
-        assert!(rt.state.agents.statuses[0].linked);
-        assert_eq!(rt.state.agents.statuses[0].skill, SkillState::Outdated);
+        assert!(rt.state.agents.statuses[1].linked);
+        assert_eq!(rt.state.agents.statuses[1].skill, SkillState::Outdated);
         assert!(
             texts(&rt).iter().any(|text| text == "Managed elsewhere"),
             "the row says someone else manages it: {:?}",

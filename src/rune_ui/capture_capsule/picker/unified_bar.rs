@@ -1,5 +1,5 @@
 //! The unified capture bar view and audio menu (macOS), centred on the
-//! dictation HUD's edge.
+//! dictation HUD's edge. Its Options are [`super::unified_options`].
 
 #[cfg(target_os = "macos")]
 use rune::{Cursor, El, SpringPair, Transition, Tx, el, row};
@@ -76,6 +76,7 @@ pub(super) fn bar_width(bar: &Bar) -> f32 {
             0.0
         };
         w += group_step + 16.0 + toolbar::ICON + wave_w + 4.0 + toolbar::CHEVRON;
+        w += 2.0 + super::unified_options::button_width(bar.options);
     }
     w
 }
@@ -100,7 +101,9 @@ pub(super) fn bar(p: Paint, s: &PickerState, bar: &Bar) -> El {
     }
     island = island.child(target_track(p, s, purpose, visible).ml(toolbar::GROUP_GAP));
     if bar.annotate && purpose == Purpose::Record {
-        island = island.child(sound_button(p, bar, visible).ml(toolbar::GROUP_GAP));
+        island = island
+            .child(sound_button(p, bar, visible).ml(toolbar::GROUP_GAP))
+            .child(super::unified_options::button(p, bar, visible));
     }
     let mut island = island
         .role("group")
@@ -248,7 +251,7 @@ fn sound_button(p: Paint, bar: &Bar, visible: bool) -> El {
     let button = toolbar::sound_item(p, &bar.microphone, bar.system_audio, None, visible)
         .transition(Transition::opacity().springs(SpringPair::new(FADE, FADE)));
     if visible {
-        button.on_press_tx(|s: &mut PickerState, tx| audio_menu(s, tx))
+        button.on_press(|s: &mut PickerState, tx: &mut Tx| audio_menu(s, tx))
     } else {
         button
     }

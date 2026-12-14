@@ -26,6 +26,7 @@ use super::{Menu, Ui};
 use crate::desktop::file_dialog::{Dialog, Filter, Pending, Target};
 use crate::desktop::i18n::{tr, tr_fill, tr_named};
 
+mod again;
 pub(in crate::rune_ui) mod audio_source;
 mod detail;
 mod fixture;
@@ -66,6 +67,9 @@ pub(super) struct Turn {
     pub(super) mine: bool,
     /// The remote speaker's name, when the meeting could name them.
     pub(super) name: Option<crate::meeting::SpeakerName>,
+    /// The remote speaker's anonymous voice cluster (`Speaker 1`, …), when
+    /// separated by voice without a display name.
+    pub(super) voice: Option<crate::meeting::VoiceCluster>,
     pub(super) start_ms: u64,
     pub(super) text: String,
     /// A silence of 30 s or more before this turn.
@@ -133,17 +137,29 @@ impl Transcript {
 pub(super) struct Meeting {
     pub(super) id: String,
     pub(super) title: String,
+    pub(super) title_source: crate::meeting::TitleSource,
     pub(super) status: Status,
     /// `Today`, `Yesterday`, or a date, from `meeting::day_label`.
     pub(super) day: String,
     /// The start time, from `meeting::clock`.
     pub(super) clock: String,
+    /// The start time on the 12-hour clock (`2:30 PM`), for stripping legacy
+    /// default suffixes after switching to a 24-hour OS clock.
+    pub(super) twelve_hour_clock: String,
+    /// The start time on the 24-hour clock (`14:30`), for stripping legacy
+    /// default suffixes after switching to a 12-hour OS clock.
+    pub(super) twenty_four_hour_clock: String,
     pub(super) duration_ms: u64,
     pub(super) app: Option<String>,
     /// The user's tags (Labs › Meeting tags).
     pub(super) tags: Vec<String>,
     pub(super) summary: Option<String>,
     pub(super) notes_running: bool,
+    /// Labs › Transcribe meetings again: the run under way, or how the
+    /// last one failed.
+    pub(super) again: Option<crate::meeting::retranscribe::Progress>,
+    /// It keeps the transcript the last run replaced, to restore.
+    pub(super) has_previous: bool,
     /// The exported Markdown while it still exists, which `Reveal Markdown`
     /// selects and Trash takes too; otherwise the recording folder, which
     /// only labels Trash.
@@ -283,6 +299,8 @@ pub(super) struct MeetingsPane {
     /// The selected transcript lines (Labs › Delete transcript lines).
     pub(super) selection: selection::Selection,
     action_error: Option<String>,
+    /// Transcribe again's chosen language, for the meeting whose row shows.
+    pub(super) again: Option<again::Pending>,
     /// The last transcript edit that failed.
     pub(super) edit_error: Option<String>,
     /// What was last copied, for the button's "Copied".
@@ -441,6 +459,7 @@ fn finish_rename(ui: &mut Ui) {
         && let Some(meeting) = ui.meetings.meetings.iter_mut().find(|m| m.id == id)
     {
         meeting.title = title;
+        meeting.title_source = crate::meeting::TitleSource::User;
     }
 }
 
@@ -502,7 +521,10 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
             "enable",
             vec![super::platform_settings::meetings_toggle(ui, p)],
         ));
-        return (Vec::new(), super::scroll_body(p.k, "scroll", content));
+        return (
+            Vec::new(),
+            super::scroll_body(p.k, "meetings-locked-scroll", content),
+        );
     }
     let action = recording_action(ui, p);
     if ui.meetings.view == View::Settings {
@@ -533,22 +555,27 @@ pub(super) fn view_switch(ui: &Ui, p: Paint) -> Option<El> {
         &views,
         selected,
         |ui: &mut Ui, index: usize, tx: &mut Tx| {
-            let view = if index == 0 {
-                View::Recordings
-            } else {
-                View::Settings
-            };
-            if ui.meetings.view != view {
-                tx.settle();
-                ui.flush_drafts();
-                ui.open = None;
-                ui.meetings.view = view;
-                ui.meetings.renaming = None;
-                ui.meetings.tagging = None;
-                ui.meetings.delete_armed = None;
-            }
+            select_view(
+                ui,
+                if index == 0 {
+                    View::Recordings
+                } else {
+                    View::Settings
+                },
+                tx,
+            );
         },
     ))
+}
+
+pub(super) fn select_view(ui: &mut Ui, view: View, tx: &mut Tx) {
+    if ui.meetings.view != view {
+        tx.settle();
+        ui.leave_pane();
+        ui.meetings.view = view;
+        ui.meetings.renaming = None;
+        ui.meetings.tagging = None;
+    }
 }
 
 fn search(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
@@ -736,19 +763,32 @@ fn row_meta(pane: &MeetingsPane, meeting: &Meeting, p: Paint) -> (String, Option
 
 /// The title shown in the list and detail header: drops the trailing
 /// ` — <clock>` from Hex's default title (`"Zoom call — 14:05"` or
-/// `"Meeting — 09:58"`) when it repeats `meeting.clock`, since both the row
-/// and the detail meta already show the time. Hex saves its default and
+/// `"Meeting — 09:58"`) when `meeting.title_source` is `TitleSource::Default`
+/// and the suffix matches any of the meeting's current, 12-hour, or 24-hour
+/// clock strings, since both the row and the detail meta already show the
+/// time. User-authored titles stay untouched. Hex saves its default and
 /// untitled-event titles in English, so a bare `"Meeting"` is shown in the
 /// interface language.
 fn shown_title(meeting: &Meeting) -> &str {
     if meeting.title == "Meeting" {
         return tr("Meeting");
     }
-    let Some(prefix) = meeting
-        .title
-        .strip_suffix(meeting.clock.as_str())
-        .and_then(|rest| rest.strip_suffix(" — "))
-    else {
+    if meeting.title_source != crate::meeting::TitleSource::Default {
+        return &meeting.title;
+    }
+    let Some(prefix) = [
+        meeting.clock.as_str(),
+        meeting.twelve_hour_clock.as_str(),
+        meeting.twenty_four_hour_clock.as_str(),
+    ]
+    .into_iter()
+    .filter(|suffix| !suffix.is_empty())
+    .find_map(|suffix| {
+        meeting
+            .title
+            .strip_suffix(suffix)
+            .and_then(|rest| rest.strip_suffix(" — "))
+    }) else {
         return &meeting.title;
     };
     match meeting.app.as_deref() {
@@ -1169,6 +1209,7 @@ mod tests {
         let turn = |mine| Turn {
             mine,
             name: None,
+            voice: None,
             start_ms: 1_000,
             text: "Hi.".into(),
             pause_before_ms: None,
@@ -1238,6 +1279,28 @@ mod tests {
         custom.title = "Meeting".into();
         assert_eq!(shown_title(&custom), "Megbeszélés");
         crate::desktop::i18n::apply(Some("en"));
+
+        // Default titles written under 24-hour or 12-hour clocks still strip
+        // their clock suffix after the OS hour cycle changes.
+        let mut live_24_under_12 = pane.meeting("preview-live").unwrap().clone();
+        live_24_under_12.title = "Zoom call — 14:05".into();
+        live_24_under_12.clock = "2:05 PM".into();
+        live_24_under_12.twelve_hour_clock = "2:05 PM".into();
+        live_24_under_12.twenty_four_hour_clock = "14:05".into();
+        live_24_under_12.title_source = crate::meeting::TitleSource::Default;
+        assert_eq!(shown_title(&live_24_under_12), "Zoom call");
+
+        let mut meeting_12_under_24 = pane.meeting("preview-failed").unwrap().clone();
+        meeting_12_under_24.title = "Meeting — 9:58 AM".into();
+        meeting_12_under_24.clock = "09:58".into();
+        meeting_12_under_24.twelve_hour_clock = "9:58 AM".into();
+        meeting_12_under_24.twenty_four_hour_clock = "09:58".into();
+        meeting_12_under_24.title_source = crate::meeting::TitleSource::Default;
+        assert_eq!(shown_title(&meeting_12_under_24), "Meeting");
+
+        // User-authored titles matching the default pattern stay untouched.
+        live_24_under_12.title_source = crate::meeting::TitleSource::User;
+        assert_eq!(shown_title(&live_24_under_12), "Zoom call — 14:05");
     }
 
     #[test]

@@ -26,6 +26,7 @@ pub(crate) mod english_casing;
 mod environment;
 pub(crate) mod filler_words;
 pub(crate) mod indicator;
+pub(crate) mod italian_cleanup;
 pub(crate) mod live_text;
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) mod modes;
@@ -47,11 +48,13 @@ pub(crate) mod screen_vocabulary;
 pub(crate) mod service;
 pub(crate) mod short_terms;
 pub(crate) mod signature;
+pub(crate) mod sound_alike;
 pub(crate) mod spoken_formatting;
 pub(crate) mod spoken_symbols;
 pub(crate) mod stop_phrase;
 mod streaming_resampler;
 pub(crate) mod style;
+pub(crate) mod tech_words;
 pub(crate) mod text_replacements;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod vocabulary;
@@ -695,7 +698,6 @@ struct Recording {
     /// on every audio chunk never repeats it.
     stream_refusal_logged: bool,
     /// This capture already asked the engine to warm an idle model.
-    #[cfg(not(target_os = "macos"))]
     prewarm_sent: bool,
     pub(super) limit_reached: bool,
     limit_notified: bool,
@@ -770,7 +772,6 @@ impl Recording {
             pause_chunks: None,
             feed_limit: None,
             stream_refusal_logged: false,
-            #[cfg(not(target_os = "macos"))]
             prewarm_sent: false,
             limit_reached: false,
             limit_notified: false,
@@ -1350,8 +1351,9 @@ impl DictationCapture {
         };
         // The hold counts, so the clip will reach the model: a model idle
         // since before a sleep or a long pause warms while the user speaks,
-        // not after they stop (#3718).
-        #[cfg(not(target_os = "macos"))]
+        // not after they stop (#3718). On macOS ggml lets Metal weights go
+        // after about three minutes idle, so the first dictation after a
+        // break paid over a second to bring them back (#3961).
         if !std::mem::replace(&mut recording.prewarm_sent, true) {
             engine.prewarm();
         }
@@ -2878,7 +2880,6 @@ mod tests {
         assert!(commands.try_iter().next().is_none());
     }
 
-    #[cfg(not(target_os = "macos"))]
     #[test]
     fn each_counted_capture_warms_the_model_once_before_its_audio() {
         use crate::transcription::engine::Command;

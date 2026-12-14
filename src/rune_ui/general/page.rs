@@ -13,15 +13,18 @@ pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     if !ui.records_shortcuts() {
         content = content.child(s::desktop_commands(ui, p));
     }
-    content = content.children(basics(ui, p, layer));
+    content = content
+        .child(basics(ui, p, layer))
+        .child(crate::rune_ui::agent_card::section(ui, p));
     for (key, title, rows) in [
+        ("audio", tr("Audio"), audio(ui, p, layer)),
         ("more-dictation", tr("Dictation"), dictation(ui, p, layer)),
         (
             "bluetooth-audio",
             tr("Bluetooth audio"),
             bluetooth::rows(ui, p, layer),
         ),
-        ("output", tr("Output"), output(ui, p, layer)),
+        ("output", tr("Pasting"), pasting(ui, p)),
     ] {
         if !rows.is_empty() {
             content = content.child(section(p, key, title, rows));
@@ -32,7 +35,12 @@ pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     if !application.is_empty() {
         content = content.child(section(p, "application", tr("Application"), application));
     }
-    scroll_body(p.k, "scroll", content)
+    scroll_body(p.k, "general-scroll", content)
+}
+
+pub(in crate::rune_ui) fn shows_keep_audio() -> bool {
+    let feature = crate::labs::Feature::KeepRecordings;
+    feature.audience().reaches(crate::dev_build::is_dev_build()) && feature.managed().is_none()
 }
 
 /// History's settings: how long dictations are kept, Labs › Keep recordings
@@ -51,7 +59,11 @@ fn history_section(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
         "history-retention-row",
         &CLOCK,
         tr("Retention"),
-        saved.is_off().then(|| tr("Keeps no new dictations")),
+        Some(if saved.is_off() {
+            tr("Keeps no new dictations")
+        } else {
+            tr("Shortening this period immediately removes older dictations")
+        }),
         pick_select(
             ui,
             p,
@@ -66,12 +78,8 @@ fn history_section(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
             layer,
         ),
     )];
-    let keep_audio = crate::labs::Feature::KeepRecordings;
-    if keep_audio
-        .audience()
-        .reaches(crate::dev_build::is_dev_build())
-        && keep_audio.managed().is_none()
-    {
+    if shows_keep_audio() {
+        let keep_audio = crate::labs::Feature::KeepRecordings;
         let on = ui.settings.labs.keep_recordings;
         rows.push(
             controls::pressable_row(
@@ -79,7 +87,7 @@ fn history_section(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
                     p,
                     "history-keep-audio",
                     &crate::rune_ui::icons::SPEAKER,
-                    tr("Keep audio too"),
+                    tr("Keep recordings"),
                     Some(tone_tag(p, "lab", tr("Lab"), Tone::Accent)),
                     Some(tr("Lets you transcribe a dictation again")),
                     controls::row_switch(p, on),
@@ -102,7 +110,9 @@ fn history_section(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
                 "history-cancel-clear",
                 tr("Cancel"),
                 ButtonKind::Secondary,
-                |ui: &mut Ui, _| ui.history.clear_armed = false,
+                |ui: &mut Ui, tx| {
+                    ui.history.cancel_clear(tx);
+                },
             ))
             .child(row_button(
                 p,
@@ -116,8 +126,11 @@ fn history_section(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
             p,
             "history-clear",
             tr("Clear…"),
-            ButtonKind::Danger,
-            |ui: &mut Ui, _| history::clear(ui),
+            ButtonKind::Secondary,
+            |ui: &mut Ui, tx| {
+                history::clear(ui);
+                tx.focus("history-cancel-clear", tx.focus_visible());
+            },
         )
     };
     rows.push(icon_row(
@@ -131,10 +144,11 @@ fn history_section(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     section(p, "history", tr("History"), rows)
 }
 
-/// Toggle's cancel shortcut. A shortcuts portal would hold its key from
-/// every app for as long as Hex runs, so on Wayland it says to bind
-/// `hex dictation cancel` in the desktop instead. Its description comes back
-/// for search too.
+/// A cancel shortcut. In Toggle it discards the recording; Labs › Cancel in
+/// any mode makes it do the same in Hold and double-tap. A shortcuts portal
+/// would hold its key from every app for as long as Hex runs, so on Wayland
+/// it says to bind `hex dictation cancel` in the desktop instead. Its
+/// description comes back for search too.
 pub(super) fn cancel_rows(ui: &Ui, p: Paint) -> (&'static str, Vec<CardRow>) {
     if matches!(
         ui.shortcuts(),

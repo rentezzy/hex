@@ -11,6 +11,12 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Close cards by themselves", ["Zamykaj karty samoczynnie", "自动关闭卡片", "カードを自動で閉じる", "Karten von selbst schließen", "Cerrar las tarjetas solas", "Закривати картки самостійно"]),
     ("A card in the corner closes after five seconds, unless your pointer is on it", ["Karta w rogu zamyka się po pięciu sekundach, chyba że jest na niej wskaźnik", "角落里的卡片会在五秒后关闭，除非指针停在它上面", "隅のカードは、ポインタが乗っていなければ 5 秒後に閉じます", "Eine Karte in der Ecke schließt nach fünf Sekunden, außer der Zeiger liegt auf ihr", "Una tarjeta en la esquina se cierra a los cinco segundos, salvo que el puntero esté sobre ella", "Картка в куті закривається через п’ять секунд, якщо на ній немає вказівника"]),
     ("Capture bar", ["Pasek przechwytywania", "捕获栏", "キャプチャバー", "Aufnahmeleiste", "Barra de captura", "Панель захоплення"]),
+    ("Resolution", ["Rozdzielczość", "分辨率", "解像度", "Auflösung", "Resolución", "Роздільність"]),
+    ("Retina 2×", ["Retina 2×", "Retina 2×", "Retina 2×", "Retina 2×", "Retina 2×", "Retina 2×"]),
+    ("1× (half size)", ["1× (połowa rozmiaru)", "1×（一半尺寸）", "1×（半分のサイズ）", "1× (halbe Größe)", "1× (mitad de tamaño)", "1× (половина розміру)"]),
+    ("Codec", ["Kodek", "编码格式", "コーデック", "Codec", "Códec", "Кодек"]),
+    ("Most compatible", ["Najbardziej zgodny", "兼容性最佳", "互換性が最も高い", "Am kompatibelsten", "Más compatible", "Найсумісніший"]),
+    ("Smaller, up to 5K", ["Mniejszy, do 5K", "更小，最高 5K", "より小さく、最大 5K", "Kleiner, bis 5K", "Más pequeño, hasta 5K", "Менший, до 5K"]),
 ];
 
 pub(super) const FRENCH: &[(&str, &str)] = &[
@@ -31,6 +37,12 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
         "Une vignette dans le coin se ferme après cinq secondes, sauf si le pointeur est dessus",
     ),
     ("Capture bar", "Barre de capture"),
+    ("Resolution", "Résolution"),
+    ("Retina 2×", "Retina 2×"),
+    ("1× (half size)", "1× (demi-taille)"),
+    ("Codec", "Codec"),
+    ("Most compatible", "Le plus compatible"),
+    ("Smaller, up to 5K", "Plus léger, jusqu’à 5K"),
 ];
 
 pub(super) const PORTUGUESE: &[(&str, &str)] = &[
@@ -45,6 +57,12 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
         "Um cartão no canto fecha após cinco segundos, a menos que o ponteiro esteja sobre ele",
     ),
     ("Capture bar", "Barra de captura"),
+    ("Resolution", "Resolução"),
+    ("Retina 2×", "Retina 2×"),
+    ("1× (half size)", "1× (metade do tamanho)"),
+    ("Codec", "Codec"),
+    ("Most compatible", "Mais compatível"),
+    ("Smaller, up to 5K", "Menor, até 5K"),
 ];
 
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
@@ -62,6 +80,12 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
         "Карточка в углу закрывается через пять секунд, если на ней нет указателя",
     ),
     ("Capture bar", "Панель захвата"),
+    ("Resolution", "Разрешение"),
+    ("Retina 2×", "Retina 2×"),
+    ("1× (half size)", "1× (половина размера)"),
+    ("Codec", "Кодек"),
+    ("Most compatible", "Наиболее совместимый"),
+    ("Smaller, up to 5K", "Меньше, до 5K"),
 ];
 
 pub(super) const HUNGARIAN: &[(&str, &str)] = &[
@@ -76,6 +100,12 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "A sarokban lévő kártya öt másodperc után bezárul, hacsak nincs rajta a mutató",
     ),
     ("Capture bar", "Rögzítési sáv"),
+    ("Resolution", "Felbontás"),
+    ("Retina 2×", "Retina 2×"),
+    ("1× (half size)", "1× (fele méret)"),
+    ("Codec", "Kodek"),
+    ("Most compatible", "Leginkább kompatibilis"),
+    ("Smaller, up to 5K", "Kisebb, akár 5K"),
 ];
 
 pub(super) const TURKISH: &[(&str, &str)] = &[
@@ -90,4 +120,10 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
         "Köşedeki kart, işaretçi üzerinde değilse beş saniye sonra kapanır",
     ),
     ("Capture bar", "Yakalama çubuğu"),
+    ("Resolution", "Çözünürlük"),
+    ("Retina 2×", "Retina 2×"),
+    ("1× (half size)", "1× (yarı boyut)"),
+    ("Codec", "Kodek"),
+    ("Most compatible", "En uyumlu"),
+    ("Smaller, up to 5K", "Daha küçük, 5K’ya kadar"),
 ];

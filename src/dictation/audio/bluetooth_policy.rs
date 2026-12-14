@@ -542,6 +542,17 @@ impl super::Owner {
         self.release_while_idle && !(self.is_bluetooth() && self.bluetooth_policy.keeps_warm())
     }
 
+    /// Whether idle input closes: Turn off the mic, the person away, or Bluetooth.
+    pub(super) fn releases_while_idle(&self) -> bool {
+        self.releases_idle() || self.away || self.closes_for_bluetooth()
+    }
+
+    /// One pass before waiting for commands: a warm Bluetooth headset that
+    /// starts closed opens here, and a parked one starts its watch.
+    pub(super) fn reconcile_before_commands(&mut self) {
+        self.reconcile_input();
+    }
+
     /// A Bluetooth stream closes once capture is idle, warm or not: a warm
     /// headset is held by its keeper instead, so macOS shows no microphone in
     /// use between dictations.
