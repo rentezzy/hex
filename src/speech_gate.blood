@@ -1,0 +1,36 @@
+/// Whether a dictation holds speech worth decoding. Adds a check for quiet whispers to the shared
+/// loudness gate (`audio_has_speech`), whose fixed floor drops whispers from about -55 dBFS down.
+namespace hex
+
+priv const WHISPER_FRAME: u64 = 320            // 20 ms
+priv const WHISPER_MIN_RUN: u64 = 6            // 120 ms: longer than a key click or mouse press
+priv const WHISPER_OVER_ROOM: f32 = 2.5f32     // +8 dB; steady noise stays within about 2 dB of its own floor
+priv const WHISPER_MIN_RMS: f32 = 0.0006f32    // -64 dBFS
+
+/// True when a run of frames stands clear of the clip's own quiet frames (its 10th percentile).
+/// Measuring against the clip rather than a fixed level hears a whisper in a silent room and still
+/// refuses a fan, hiss or hum at any volume.
+priv fn audio_has_whisper(pcm: [f32]) -> bool {
+    let n = pcm.len() / WHISPER_FRAME
+    if n < WHISPER_MIN_RUN { return false }
+    let levels: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n {
+        levels.push(hex_dsp.measure_chunk(pcm[(i * WHISPER_FRAME)..((i + 1) * WHISPER_FRAME)]).rms)
+    }
+    let ranked = levels.clone()
+    ranked.sort_unstable_by { a, b =>
+        if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+    let bar = hex_dsp.f32_max(ranked[n / 10] * WHISPER_OVER_ROOM, WHISPER_MIN_RMS)
+    let run: u64 = 0
+    for level in levels {
+        run = if level >= bar { run + 1 } else { 0 }
+        if run >= WHISPER_MIN_RUN { return true }
+    }
+    false
+}
+
+/// The dictation gate. Everything the shared gate hears still passes.
+priv fn dictation_has_speech(pcm: [f32]) -> bool {
+    audio_has_speech(pcm) || audio_has_whisper(pcm)
+}

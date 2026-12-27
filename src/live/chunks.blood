@@ -145,7 +145,7 @@ priv fn live_run_offline(mut app: LiveRuntime, gen: u64, now_ns: u64, mut follow
 {
     let asr = app.models.active_handle
     let cap = app.audio.captured_16k.view_of()
-    if !live_text_has_word(app.machine.live_text) && !audio_has_speech(cap) {
+    if !live_text_has_word(app.machine.live_text) && !dictation_has_speech(cap) {
         app.chunks.reset()
         app.pauses.reset()
         followups.push(Event.OfflineFinished { gen, text: "", ok: true, t_ns: now_ns })

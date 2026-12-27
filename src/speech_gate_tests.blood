@@ -1,0 +1,57 @@
+namespace hex
+
+priv const SGT_RATE: u64 = 16_000
+
+/// Deterministic white noise at `rms`, with a louder burst of `burst_rms` over `from..to` samples.
+priv fn sgt_noise(len: u64, rms: f32, burst_rms: f32, from: u64, to: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(len)
+    let seed: u64 = 12345
+    for i in 0..len {
+        seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+        let unit = seed.to_f32() / 1_073_741_824.0 - 1.0
+        // A uniform -1..1 signal has an RMS of 1/sqrt(3).
+        let level = if i >= from && i < to { burst_rms } else { rms }
+        out.push(unit * level * 1.732f32)
+    }
+    out
+}
+
+test "speech gate hears a whisper the loudness gate drops" {
+    // -56 dBFS for 0.4 s over a -72 dBFS room.
+    let whisper = sgt_noise(SGT_RATE * 2, 0.00025, 0.0016, 12_000, 18_400)
+    assert !audio_has_speech(whisper.view_of())
+    assert audio_has_whisper(whisper.view_of())
+    assert dictation_has_speech(whisper.view_of())
+}
+
+test "speech gate refuses silence, steady noise at any level, and short clicks" {
+    let zero = Vec.filled(SGT_RATE, 0.0f32)
+    assert !dictation_has_speech(zero.view_of())
+    for rms in [0.0001f32, 0.001f32, 0.003f32, 0.03f32] {
+        let steady = sgt_noise(SGT_RATE * 3, rms, rms, 0, 0)
+        assert !audio_has_whisper(steady.view_of())
+    }
+    // 60 ms bursts are clicks, not words.
+    let click = sgt_noise(SGT_RATE * 2, 0.00025, 0.002, 12_800, 13_760)
+    assert !dictation_has_speech(click.view_of())
+    // Louder than its room, but still below anything a microphone resolves as speech.
+    let faint = sgt_noise(SGT_RATE * 2, 0.00005, 0.0004, 12_000, 18_400)
+    assert !dictation_has_speech(faint.view_of())
+    let short = sgt_noise(400, 0.01, 0.01, 0, 0)
+    assert !audio_has_whisper(short.view_of())
+}
+
+test "speech gate passes everything the loudness gate passes" {
+    // Loud from the first sample to the last, so nothing stands above the clip's own floor.
+    let solid = sgt_noise(SGT_RATE, 0.05, 0.05, 0, 0)
+    assert audio_has_speech(solid.view_of())
+    assert !audio_has_whisper(solid.view_of())
+    assert dictation_has_speech(solid.view_of())
+}
+
+test "speech gate keeps a whispered stock phrase and still drops one invented for silence" {
+    let whisper = sgt_noise(SGT_RATE * 2, 0.00025, 0.0016, 12_000, 18_400)
+    assert filter_quiet_hallucination(whisper.view_of(), "Thank you.") == "Thank you."
+    let room = sgt_noise(SGT_RATE * 2, 0.00025, 0.00025, 0, 0)
+    assert filter_quiet_hallucination(room.view_of(), "Thank you.") == ""
+}

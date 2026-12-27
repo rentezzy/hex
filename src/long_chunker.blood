@@ -138,7 +138,7 @@ priv fn is_silence_hallucination(text: str) -> bool {
 /// speech that says the same words is kept (Hex `subtitle_credits::is_silence_phrase`, #3575).
 priv fn filter_quiet_hallucination(pcm: [f32], text: str) -> str {
     // Only a stock phrase can be suppressed. Avoid scanning the entire recording for ordinary text.
-    if is_silence_hallucination(text) && !audio_has_speech(pcm) { return "" }
+    if is_silence_hallucination(text) && !dictation_has_speech(pcm) { return "" }
     text.clone()
 }
 
