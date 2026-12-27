@@ -58,7 +58,9 @@ COPYFILE_DISABLE=1 tar --no-xattrs -czf "$OUT/$ASSET" -C "$(dirname "$FORK_APP")
 tar -xzf "$OUT/$ASSET" -C "$OUT/check"
 codesign --verify --deep --strict "$OUT/check/Hex.app"
 [ "$(ls -A "$OUT/check")" = "Hex.app" ] || { echo "release: Hex.app must be the only top-level entry." >&2; exit 1; }
-"$OUT/check/Hex.app/Contents/MacOS/hex" --version
+# The installer runs the CLI through a link, so check it that way.
+ln -s "$OUT/check/Hex.app/Contents/MacOS/hex" "$OUT/check/hex"
+[ "$("$OUT/check/hex" --version)" = "blood-hex $VERSION" ] || { echo "release: the linked CLI doesn't report $VERSION." >&2; exit 1; }
 rm -rf "$OUT/check"
 
 if [ "$DRY_RUN" = 1 ]; then
