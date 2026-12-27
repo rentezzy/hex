@@ -315,6 +315,7 @@ static void test_picker_bar(void) {
         assert(NSEqualRects(c.frame, NSMakeRect(0, 0, NSWidth(bar->glass.view.frame), NSHeight(bar->glass.view.frame))) && NSHeight(c.frame) == HG_PILL_H);
         assert(bar->pill.superlayer == c.layer && NSEqualRects(bar->pill.frame, bar->modes[rec ? 3 : 0].frame));
         NSMutableArray<HexPickerButton *> *row = [NSMutableArray arrayWithArray:bar->modes];
+        [row addObject:bar->pencil];
         if (rec) [row addObjectsFromArray:bar->extras];
         for (NSUInteger i = 0; i < row.count; i++) {
             HexPickerButton *b = row[i];
@@ -328,12 +329,10 @@ static void test_picker_bar(void) {
         // Each seam is centred on the line between its neighbours, and on the bar's own centre line.
         CALayer *s1 = bar->seams[1];
         assert(!s1.hidden && near(CGRectGetMidY(s1.frame), HG_PILL_H * 0.5));
-        CGFloat before = NSMaxX(rec ? bar->extras.lastObject.frame : bar->modes.lastObject.frame);
+        CGFloat before = NSMaxX(rec ? bar->extras.lastObject.frame : bar->pencil.frame);
         assert(fabs((CGRectGetMinX(s1.frame) - before) - (NSMinX(x.frame) - CGRectGetMaxX(s1.frame))) <= 1.0);
-        if (rec) {
-            CALayer *s0 = bar->seams[0];
-            assert(!s0.hidden && fabs((CGRectGetMinX(s0.frame) - NSMaxX(bar->modes.lastObject.frame)) - (NSMinX(bar->extras[0].frame) - CGRectGetMaxX(s0.frame))) <= 1.0);
-        }
+        CALayer *s0 = bar->seams[0];
+        assert(!s0.hidden && fabs((CGRectGetMinX(s0.frame) - NSMaxX(bar->modes.lastObject.frame)) - (NSMinX(bar->pencil.frame) - CGRectGetMaxX(s0.frame))) <= 1.0);
     }
     // A labelled button's symbol is on the centre of its end cap.
     assert(HEX_PK_ICON_X == HG_BTN * 0.5 && [bar->modes[0] fit] == HEX_PK_TEXT_X + hg_text_w(@"Area", HG_F_BODY) + HEX_PK_TRAIL);

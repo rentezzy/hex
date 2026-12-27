@@ -110,8 +110,7 @@ test "capture settings load defaults and save/load round-trip in sqlite" {
         assert defaults.record_codec == RecordCodec.H264
         assert defaults.record_mic && !defaults.record_sys_audio
         assert !defaults.record_copy_file && defaults.record_save_file
-        assert defaults.area_hotkey is .None
-        assert defaults.window_hotkey is .None
+        assert defaults.window_hotkey is .None && !defaults.pencil
         assert defaults.folder == ""
 
         let s = CaptureSettings {
@@ -121,6 +120,7 @@ test "capture settings load defaults and save/load round-trip in sqlite" {
             scale_1x: true,
             copy_file: false,
             quick_access: false,
+            pencil: true,
             freeze_screen: false,
             timer_seconds: 5,
             frame_rate: 30,
@@ -142,7 +142,7 @@ test "capture settings load defaults and save/load round-trip in sqlite" {
         assert loaded.scale_1x
         assert !loaded.copy_file
         assert loaded.save_file
-        assert !loaded.quick_access
+        assert !loaded.quick_access && loaded.pencil
         assert !loaded.freeze_screen
         assert loaded.timer_seconds == 5 && loaded.frame_rate == 30 && loaded.max_resolution == 1920
         assert loaded.record_codec == RecordCodec.Hevc

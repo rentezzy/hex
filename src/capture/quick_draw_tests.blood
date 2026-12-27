@@ -1,0 +1,121 @@
+namespace hex
+
+test "fresh settings start with the three capture shortcuts, and a saved value always wins" {
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let fresh = load_capture_settings(mut db)
+        assert fresh.window_hotkey is .None && fresh.screen_hotkey is .None && fresh.text_hotkey is .None
+        if !std.os.macos() {
+            assert fresh.area_hotkey is .None && fresh.record_hotkey is .None && fresh.annotate_hotkey is .None
+        } else {
+            let labels: Vec<str> = [sc_binding_keys(fresh.annotate_hotkey, .Mac), sc_binding_keys(fresh.area_hotkey, .Mac), sc_binding_keys(fresh.record_hotkey, .Mac)]
+            for i in 0..3u64 {
+                assert labels[i].contains("⌘") && labels[i].contains("⇧") && labels[i].contains("${i + 1}")
+            }
+
+            // Loading saves nothing, and an explicit "none" stays none.
+            assert load_text_setting(mut db, "capture_area_hotkey") is .None
+            history_set_setting(mut db, "capture_area_hotkey", "none")?
+            history_set_setting(mut db, "capture_record_hotkey", HotkeyBinding.paste_last_default().slug())?
+            let saved = load_capture_settings(mut db)
+            assert saved.area_hotkey is .None
+            assert saved.record_hotkey == .Some(HotkeyBinding.paste_last_default())
+            assert saved.annotate_hotkey == fresh.annotate_hotkey
+
+            // Whatever is saved comes back as it was, defaults included.
+            save_capture_settings(mut db, fresh)?
+            let again = load_capture_settings(mut db)
+            assert again.area_hotkey == fresh.area_hotkey && again.record_hotkey == fresh.record_hotkey && again.annotate_hotkey == fresh.annotate_hotkey
+        }
+    }
+}
+
+test "a default capture shortcut gives way to a saved shortcut on the same keys" {
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let mine = HotkeyBinding { cmd: .Left, shift: .Any, key_code: .Some(19u16), mode: .Tap }
+        history_set_setting(mut db, "paste_last_hotkey", mine.slug())?
+        let s = load_capture_settings(mut db)
+        assert s.area_hotkey is .None
+        assert s.record_hotkey is .Some == std.os.macos()
+    }
+}
+
+test "the default recording shortcut is swallowed by the event tap" {
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let cfg = load_capture_settings(mut db)
+        assert cfg.record_hotkey is .Some == std.os.macos()
+        if std.os.macos() {
+            let bind = HotkeyBinding.default()
+            let ls = LiveSettings {
+                binding: bind, matcher: HotkeyMatcher.new(bind), recorder: HotkeyRecorder.new(),
+                user_streaming: false, model_path: "", model_label: "", home_dir: "",
+                paste_last_binding: .Some(HotkeyBinding.paste_last_default()),
+            }
+            let sw = compute_hotkey_swallow_chords(ls, HotkeyTakeFlags {}, false, cfg)
+            // Key code, the valid bit, either Command, either Shift: the slot hotkey_mac.m matches (perf_host_tests.m).
+            let cmd_shift = (1u64 << 31) | 0xC3u64 | (1u64 << 25) | (1u64 << 28)
+            assert sw.c1 == ((19u64 << 32) | cmd_shift)
+            assert sw.c5 == ((20u64 << 32) | cmd_shift)
+            assert sw.c6 == ((18u64 << 32) | cmd_shift)
+        }
+    }
+}
+
+test "the capture bar takes the dictation HUD's edge" {
+    assert cap_bar_edge(.None) == 0
+    assert cap_bar_edge(.Some(HudAnchor.TopCenter)) == 1 && cap_bar_edge(.Some(HudAnchor.Notch)) == 1
+    assert cap_bar_edge(.Some(HudAnchor.BottomCenter)) == 2
+}
+
+test "the pencil is remembered, and a shot keeps it through the countdown" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cap-pencil-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+
+        cap_note_pencil(mut app.capture.settings, false, mut db)
+        assert load_text_setting(mut db, "capture_pencil") is .None
+        cap_note_pencil(mut app.capture.settings, true, mut db)
+        assert app.capture.settings.pencil && load_capture_settings(mut db).pencil
+        cap_note_pencil(mut app.capture.settings, false, mut db)
+        assert !load_capture_settings(mut db).pencil
+
+        app.capture.settings.enabled = true
+        app.capture.settings.timer_seconds = 3
+        let picker = CapturePicker { in_memory: true }
+        let shot = CaptureShotTarget { mode: .Area, target_id: 4, w: 30.0, h: 20.0, pencil: true }
+        assert cap_commit_still_with(mut app, shot, 1_000, mut picker)
+        assert step_live_capture_countdown_with(mut app, 4_000, mut picker)
+        assert picker.shots.len() == 1 && picker.shots[0].pencil
+    }
+}
+
+test "drawing picked for a recording waits for it to roll and ends with it" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cap-recdraw-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.capture.rec_draw_pending = true
+        app.capture.phase = .Starting
+        cap_start_pending_rec_draw(mut app)
+        assert app.capture.rec_draw_pending && !app.capture.rec_hud_annot_on
+        // Tools already out are left alone.
+        app.capture.phase = .Recording
+        app.capture.rec_hud_annot_on = true
+        cap_start_pending_rec_draw(mut app)
+        assert !app.capture.rec_draw_pending && app.capture.rec_hud_annot_on
+        app.capture.rec_hud_annot_on = false
+        app.capture.rec_draw_pending = true
+        cap_reset_rec_controls(mut app.capture)
+        assert !app.capture.rec_draw_pending
+    }
+}

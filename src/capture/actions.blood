@@ -33,6 +33,7 @@ priv fn cap_reset_rec_controls(mut rt: LiveCaptureRuntime) needs { hex_host.Stat
     rt.rec_hud_cam_on = false
     rt.rec_hud_cam_frame = 0
     rt.rec_hud_annot_on = false
+    rt.rec_draw_pending = false
     rt.rec_hud_clicks_on = false
     rt.rec_hud_keys_on = false
     rt.rec_hud_rect_x = 0.0
@@ -148,23 +149,7 @@ priv fn cap_poll_rec_hud(mut app: LiveRuntime) needs { hex_host.StatusHost } {
             }
             app.capture.rec_hud_last_flags = std.u64.MAX
         } else if act == 6 {
-            if !app.capture.rec_hud_annot_on {
-                if app.annot.result_open {
-                    app.annot.result_open = false
-                    app.annot.result_probe_tok = 0
-                    app.annot.result_fetch_tok = 0
-                }
-                let has_rect = app.capture.rec_hud_rect_w > 0.0 && app.capture.rec_hud_rect_h > 0.0
-                let ax = if has_rect { app.capture.rec_hud_rect_x } else { 0.0 }
-                let ay = if has_rect { app.capture.rec_hud_rect_y } else { 0.0 }
-                let aw = if has_rect { app.capture.rec_hud_rect_w } else { 0.0 }
-                let ah = if has_rect { app.capture.rec_hud_rect_h } else { 0.0 }
-                app.capture.rec_hud_annot_on = host_annot_overlay_open_flags(ax, ay, aw, ah, 4u64)
-            } else {
-                host_annot_overlay_close()
-                app.capture.rec_hud_annot_on = false
-            }
-            app.capture.rec_hud_last_flags = std.u64.MAX
+            cap_toggle_rec_draw(mut app)
         } else if act == 14 {
             app.capture.rec_hud_clicks_on = !app.capture.rec_hud_clicks_on
             host_screen_rec_set_effects_flags(cap_rec_effects_flags(app.capture))
@@ -203,6 +188,7 @@ priv fn close_live_capture(mut rt: LiveCaptureRuntime) needs { ui.WindowHost, he
     }
     close_blood_shot_editor(mut rt)
     host_shot_editor_close()
+    host_quick_draw_close_all()
     host_rec_editor_close()
     host_pin_close_all()
     host_thumb_clear()
@@ -308,6 +294,7 @@ priv fn trigger_live_capture_with(mut app: LiveRuntime, mode: CaptureMode, mut p
         return false
     }
     // Always present the picker immediately; `timer_seconds` counts down after a still target is picked.
+    if !picker.in_memory { host_picker_prefs(cap_bar_edge(app.hud.anchor_pref), app.capture.settings.pencil) }
     if !cap_open_picker_with(mut app.capture, mode, mut picker) {
         cap_report_error(mut app, "Could not open screen picker.", false)
         return false
@@ -327,7 +314,8 @@ priv fn cap_shoot_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_
         return true
     }
     let native_mode: u64 = match shot.mode { CaptureMode.Screen => 0u64, CaptureMode.Window => 1u64, _ => 2u64 }
-    let out_path: str = if app.capture.settings.save_file {
+    let keep = app.capture.settings.save_file
+    let out_path: str = if keep {
         let local_ms = capture_local_epoch_ms(now_ms, host_local_tz_offset_secs(now_ms))
         cap_prepare_still_path(capture_root_dir(app.capture), app.capture.settings.format, local_ms)
     } else { "" }
@@ -336,15 +324,19 @@ priv fn cap_shoot_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_
         jpeg_quality: app.capture.settings.jpeg_quality,
         scale_1x: app.capture.settings.scale_1x,
         copy_clip: app.capture.settings.copy_file,
+        quick_draw: shot.pencil,
     }
     let ok = host_screen_capture_png(native_mode, shot.target_id, shot.x, shot.y, shot.w, shot.h, opts, out_path)
-    if ok && out_path.len() > 0 {
-        app.capture.disk_cache.invalidate()
-        app.history.captures.needs_refresh = true
-        if app.capture.settings.quick_access {
-            let _ = host_thumb_push(out_path, CaptureKind.Screenshot.code(), app.capture.settings.stack_corner.code())
+    if ok && shot.pencil {
+        // Quick draw presents the result when it's done; with Save off this only names the pair it may write.
+        let draw_path = if keep { out_path.clone() } else {
+            let local_ms = capture_local_epoch_ms(now_ms, host_local_tz_offset_secs(now_ms))
+            capture_unique_path(capture_default_dir(capture_root_dir(app.capture), .Screenshot), .Screenshot, app.capture.settings.format, local_ms)
         }
-    } else if !ok {
+        if !host_quick_draw_open(draw_path, keep) { cap_present_still(mut app, out_path) }
+    } else if ok {
+        cap_present_still(mut app, out_path)
+    } else {
         app.capture.last_error = "Screenshot capture failed."
     }
     ok
@@ -444,7 +436,7 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
         let root = capture_root_dir(app.capture)
         match picked {
             CaptureMode.Area | CaptureMode.Window | CaptureMode.Screen => {
-                let shot = CaptureShotTarget { mode: picked, target_id: tid, x, y, w, h }
+                let shot = CaptureShotTarget { mode: picked, target_id: tid, x, y, w, h, pencil: (flags & PICK_FLAG_DRAW) != 0 }
                 let _ = cap_commit_still_with(mut app, shot, now_ms, mut picker)
             }
             CaptureMode.OcrText => {
@@ -513,6 +505,7 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
                     app.capture.rec_hud_mic_on = rec_mic
                     app.capture.rec_hud_sys_on = rec_sys
                     cap_reset_rec_controls(mut app.capture)
+                    app.capture.rec_draw_pending = (flags & PICK_FLAG_DRAW) != 0
                     app.capture.rec_hud_clicks_on = fx_clicks
                     app.capture.rec_hud_keys_on = fx_keys
                     if fx_clicks || fx_keys {
@@ -589,6 +582,8 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
     }
 
     cap_poll_rec_hud(mut app)
+    cap_start_pending_rec_draw(mut app)
+    cap_poll_quick_draw(mut app)
     if app.capture.rec_hud_annot_on {
         let _ = host_annot_overlay_drain_strokes_tsv()
         let a_act = host_annot_overlay_poll_action()

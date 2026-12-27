@@ -1,7 +1,7 @@
-// The screen picker's toolbar: one pill of the shared glass (hex_glass_kit.h) with what to capture, what a
+// The screen picker's toolbar: one pill of the shared glass (hex_glass_kit.h) with what to capture, a pencil, what a
 // recording listens to, and a way out. The mode in use sits on a lighter pill that slides to the next one.
 //   - Buttons are real NSButtons, so VoiceOver and keyboard access find them; only their drawing is ours.
-//   - The modes never move. What recording adds comes in at the right and the glass springs out to hold it.
+//   - The modes and the pencil never move. What recording adds comes in at the right and the glass springs out to hold it.
 #ifndef HEX_SCREEN_PICKER_TOOLBAR_H
 #define HEX_SCREEN_PICKER_TOOLBAR_H
 
@@ -11,7 +11,7 @@
 @public
     NSString *symbol, *offSymbol; // `offSymbol` while `on` is NO, for a switch
     int kind;
-    BOOL on, lone, over, down;    // lone: a symbol with no words
+    BOOL on, lone, holds, over, down; // lone: a symbol with no words; holds: shows `on` by itself, with no pill under it
     NSTrackingArea *area;
 }
 @end
@@ -44,9 +44,9 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
     CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
     NSRect r = self.bounds;
     CGFloat mid = NSMidY(r);
-    HgTouch at = { over ? 1.0 : 0.0, down ? 1.0 : 0.0, 0.0 };
+    HgTouch at = { over ? 1.0 : 0.0, down ? 1.0 : 0.0, holds && on ? 1.0 : 0.0 };
     BOOL off = offSymbol != nil && !on;
-    if (kind != HG_QUIET || !on) hg_draw_control(ctx, r, HG_BTN * 0.5, kind, at, YES); // the sliding pill is under the one in use
+    if (kind != HG_QUIET || !on || holds) hg_draw_control(ctx, r, HG_BTN * 0.5, kind, at, YES); // the sliding pill is under the one in use
     NSColor *ink = hg_control_ink(kind, (HgTouch){ at.hover, at.press, on ? 1.0 : 0.0 }, off || lone, YES);
     hg_draw_symbol(ctx, off ? offSymbol : symbol, lone ? 11.5 : 13.0, lone ? NSFontWeightSemibold : NSFontWeightMedium, lone ? NSMidX(r) : HEX_PK_ICON_X, mid, ink);
     if (!lone) hg_text(ctx, self.title, HG_F_BODY, HEX_PK_TEXT_X, mid, NSWidth(r) - HEX_PK_TEXT_X, -1, ink);
@@ -57,7 +57,9 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
 @public
     HgGlass glass;
     NSArray<HexPickerButton *> *modes, *extras; // extras: microphone, system audio and full screen, for Record
-    HexPickerButton *cancel;
+    HexPickerButton *pencil, *cancel;
+    BOOL bottom;     // over the Dock, so what enters rises from it
+    CGFloat restY;   // its lower edge, or below 0 for 64 pt under the top
     NSArray<CALayer *> *seams;
     CALayer *pill;
     HgTrack width;
@@ -67,6 +69,7 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
 }
 - (instancetype)initOn:(NSView *)host target:(id)target modeAction:(SEL)mode mic:(SEL)mic audio:(SEL)audio start:(SEL)start cancel:(SEL)cancel;
 - (void)showMode:(uint64_t)mode mic:(BOOL)mic audio:(BOOL)audio;
+- (void)setDraw:(BOOL)on;
 - (void)overPicture:(BOOL)frozen;
 - (void)enter;
 - (void)drop;
@@ -107,6 +110,9 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
     HexPickerButton *go = [self button:@"Full Screen" symbol:@"record.circle.fill|record.circle" target:t action:start tag:0];
     go->kind = HG_STOP;
     extras = @[ m, a, go ];
+    pencil = [self button:@"Draw" symbol:@"pencil" target:nil action:NULL tag:0];
+    pencil->lone = pencil->holds = YES;
+    restY = -1.0;
     cancel = [self button:@"Cancel" symbol:@"xmark" target:t action:stop tag:0];
     cancel->lone = YES;
     NSMutableArray *lines = [NSMutableArray array];
@@ -136,8 +142,8 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
 }
 - (void)place {
     NSRect hb = glass.view.superview.bounds;
-    CGFloat still = [self run:modes from:HG_INSET] + 13.0 + HG_BTN + HG_INSET; // centred as if nothing were added
-    NSRect r = NSMakeRect(floor((NSWidth(hb) - still) * 0.5), NSHeight(hb) - 64.0 - HG_PILL_H, width.x, HG_PILL_H);
+    CGFloat still = [self run:modes from:HG_INSET] + 2.0 * (13.0 + HG_BTN) + HG_INSET; // centred as if nothing were added
+    NSRect r = NSMakeRect(floor((NSWidth(hb) - still) * 0.5), restY >= 0.0 ? restY : NSHeight(hb) - 64.0 - HG_PILL_H, width.x, HG_PILL_H);
     r.origin.x = MAX(8.0, MIN(r.origin.x, NSWidth(hb) - width.to - 8.0));
     hg_quiet(^{
         hg_glass_place(&self->glass, r, HG_PILL_R);
@@ -145,16 +151,26 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
         [self seam:1 at:NSMinX(self->cancel.frame) - 7.0 shown:YES];
     });
 }
+- (void)setDraw:(BOOL)on {
+    pencil->on = on;
+    pencil.accessibilityValue = on ? @"On" : @"Off";
+    pencil.needsDisplay = YES;
+}
 - (void)showMode:(uint64_t)mode mic:(BOOL)mic audio:(BOOL)audio {
-    BOOL first = shown == UINT64_MAX, rec = mode == 3, still = first || hg_reduce_motion();
+    BOOL first = shown == UINT64_MAX, rec = mode == 3, draws = mode != 4, still = first || hg_reduce_motion();
     extras[0]->on = mic;
     extras[1]->on = audio;
     for (HexPickerButton *b in extras) b.needsDisplay = YES;
     if (mode == shown || mode >= modes.count) return;
     shown = mode;
     CGFloat x = [self run:modes from:HG_INSET];
-    [self run:extras from:x + 13.0];
-    [self seam:0 at:x + 6.0 shown:rec];
+    CGFloat next = [self run:@[ pencil ] from:x + 13.0];
+    [self run:extras from:next + 2.0];
+    [self seam:0 at:x + 6.0 shown:draws];
+    if (draws && pencil.hidden && !still) hg_enter(pencil, 0.8, 0.0);
+    pencil.hidden = !draws;
+    pencil.accessibilityLabel = rec ? @"Draw while recording" : @"Draw on the screenshot";
+    pencil.toolTip = [pencil.accessibilityLabel stringByAppendingString:@" (D)"];
     for (HexPickerButton *b in extras) {
         BOOL was = b.hidden;
         b.hidden = !rec;
@@ -168,7 +184,7 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
         [pill addAnimation:hg_spring_to(@"position.x", HG_C_MOVE, @(from.x), @(pill.position.x)) forKey:@"x"];
         [pill addAnimation:hg_spring_to(@"bounds.size.width", HG_C_MOVE, @(wide), @(pill.bounds.size.width)) forKey:@"w"];
     }
-    width.to = (rec ? NSMaxX(extras.lastObject.frame) : x) + 13.0 + HG_BTN + HG_INSET;
+    width.to = (rec ? NSMaxX(extras.lastObject.frame) : draws ? next : x) + 13.0 + HG_BTN + HG_INSET;
     if (still) width = hg_at(width.to);
     else [self run];
     [self place];
@@ -190,7 +206,7 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
 - (void)overPicture:(BOOL)frozen {
     if (!glass.liquid) ((NSVisualEffectView *)glass.view).blendingMode = frozen ? NSVisualEffectBlendingModeWithinWindow : NSVisualEffectBlendingModeBehindWindow;
 }
-- (void)enter { hg_enter(glass.view, 0.92, 10.0); }
+- (void)enter { hg_enter(glass.view, 0.92, bottom ? -10.0 : 10.0); }
 - (void)drop {
     [link invalidate];
     link = nil;

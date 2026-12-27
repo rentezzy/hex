@@ -258,6 +258,8 @@ uint64_t hex_mac_screen_ocr_area(uint64_t display_or_wid, double x, double y, do
 uint64_t hex_mac_pb_write_file(const uint8_t *path, uint64_t len);
 uint64_t hex_mac_picker_open(uint64_t initial_mode, uint64_t rec_mic, uint64_t rec_sys, uint64_t freeze_screen);
 uint64_t hex_mac_picker_close(void);
+uint64_t hex_mac_picker_prefs(uint64_t edge, uint64_t pencil);
+uint64_t hex_mac_picker_pencil(void);
 uint64_t hex_mac_picker_poll(uint64_t *out_words, uint64_t words_cap, double *out_rect, uint64_t rect_cap);
 uint64_t hex_mac_screen_rec_start(uint64_t mode, uint64_t display_or_wid, double x, double y, double w, double h, uint64_t fps, uint64_t codec_hevc, uint64_t max_height, uint64_t scale_1x, uint64_t cap_system_audio, uint64_t cap_mic, const uint8_t *out_path, uint64_t out_len);
 uint64_t hex_mac_screen_rec_pause(uint64_t paused);
@@ -321,6 +323,9 @@ uint64_t hex_mac_paste_picker_poll(uint64_t *out_words, uint64_t cap);
 uint64_t hex_mac_shot_editor_open(const uint8_t *path, uint64_t path_len);
 uint64_t hex_mac_shot_editor_is_open(void);
 void hex_mac_shot_editor_close(void);
+uint64_t hex_mac_quick_draw_open(const uint8_t *path, uint64_t len, uint64_t kept);
+uint64_t hex_mac_quick_draw_poll(uint64_t *out_action, uint64_t action_cap, uint8_t *out, uint64_t cap);
+uint64_t hex_mac_quick_draw_close_all(void);
 uint64_t hex_mac_rec_editor_open(const uint8_t *path, uint64_t path_len);
 uint64_t hex_mac_rec_editor_is_open(void);
 void hex_mac_rec_editor_close(void);

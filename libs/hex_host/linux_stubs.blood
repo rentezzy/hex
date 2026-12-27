@@ -365,3 +365,25 @@ pub fn linux_file_drop_is_hovering() -> u64 { 0 }
 @target(os: "linux")
 @export("hex_mac_file_drop_poll")
 pub fn linux_file_drop_poll(mut _out: [u8]) -> u64 { 0 }
+
+// ---- Capture bar pencil & quick draw (macOS only) ----
+
+@target(os: "linux")
+@export("hex_mac_picker_prefs")
+pub fn linux_picker_prefs(_edge: u64, _pencil: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_picker_pencil")
+pub fn linux_picker_pencil() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_quick_draw_open")
+pub fn linux_quick_draw_open(_path: [u8], _kept: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_quick_draw_poll")
+pub fn linux_quick_draw_poll(mut _out_action: [u64], mut _out_path: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_quick_draw_close_all")
+pub fn linux_quick_draw_close_all() -> u64 { 1 }

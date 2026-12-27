@@ -22,6 +22,10 @@ In **General → Dictation shortcut**, click the keys and press a new shortcut. 
 
 With a modifier-only shortcut like **⌘⇧**, capture starts immediately. The start sound waits for speech or a 350 ms hold, whichever comes first. Complete another shortcut before then and both the start and cancel sounds stay silent.
 
+On a Mac, new installs start with **⌘⇧1** to annotate, **⌘⇧2** to capture an area, and **⌘⇧3** to record the screen. Change or clear them in **Captures → Settings**. macOS also uses **⌘⇧3** for its own screenshot. If both respond, turn that one off in **System Settings → Keyboard → Keyboard Shortcuts → Screenshots**.
+
+Press **D** while the capture bar is open to draw on what you capture. A screenshot opens with a pen: **Return** copies the drawing and saves it beside the original, **⌘Z** takes back a stroke, and **Esc** keeps only the original.
+
 <img src="docs/preview/shortcut.png" width="528" alt="Left Option has risen while Right Option is still pressed. Both belong to the shortcut.">
 
 In **Appearance** (⌘2), choose **Standard** for neutral keys or **Blood** for a garnet reflection when you press a key. Hover over the shelf to preview an icon, click to choose, or drag across the shelf and release on your favorite (release outside to cancel). **Ruby** is the default, alongside **Classic**, **Garnet**, **Capillary**, and **Eclipse**.

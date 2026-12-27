@@ -127,6 +127,7 @@ priv struct CaptureSettings {
     copy_file: bool = true
     save_file: bool = true
     quick_access: bool = true
+    pencil: bool = false
     stack_corner: CapsuleCorner = CapsuleCorner.BottomLeft
     freeze_screen: bool = true
     timer_seconds: u64 = 0
@@ -183,6 +184,17 @@ priv fn cap_load_hotkey(mut db: bsqlite.Database, key: str) -> Option<HotkeyBind
     parsed
 }
 
+/// A saved shortcut, `"none"` included, or `⌘⇧` with `key_code` where nothing was ever saved (macOS only).
+/// The default steps aside for another saved shortcut that already uses those keys.
+priv fn cap_load_hotkey_or(mut db: bsqlite.Database, key: str, key_code: u16) -> Option<HotkeyBinding> needs { std.sys.Fs } {
+    if !std.os.macos() || load_text_setting(mut db, key) is .Some { return cap_load_hotkey(mut db, key) }
+    let press = RawKeyEvent.KeyDown { code: key_code, mask: MOD_L_CMD | MOD_L_SHIFT, is_repeat: false, t_ns: 0 }
+    for other in ["hotkey", "paste_last_hotkey", "cancel_hotkey", "capture_area_hotkey", "capture_window_hotkey", "capture_screen_hotkey", "capture_text_hotkey", "capture_record_hotkey", "capture_annotate_hotkey"] {
+        if matches_paste_last_binding(cap_load_hotkey(mut db, other), press) { return .None }
+    }
+    .Some(HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(key_code), mode: .Tap })
+}
+
 priv fn cap_bool_setting_str(b: bool) -> str {
     if b { "1" } else { "0" }
 }
@@ -203,6 +215,7 @@ priv fn load_capture_settings(mut db: bsqlite.Database) -> CaptureSettings needs
         copy_file: cap_load_bool(mut db, "capture_copy_file", true),
         save_file: cap_load_bool(mut db, "capture_save_file", true),
         quick_access: cap_load_bool(mut db, "capture_quick_access", true),
+        pencil: cap_load_bool(mut db, "capture_pencil", false),
         stack_corner,
         freeze_screen: cap_load_bool(mut db, "capture_freeze_screen", true),
         timer_seconds: cap_load_u64(mut db, "capture_timer_seconds", 0),
@@ -213,12 +226,12 @@ priv fn load_capture_settings(mut db: bsqlite.Database) -> CaptureSettings needs
         record_sys_audio: cap_load_bool(mut db, "capture_record_sys_audio", false),
         record_copy_file: cap_load_bool(mut db, "capture_record_copy_file", false),
         record_save_file: cap_load_bool(mut db, "capture_record_save_file", true),
-        area_hotkey: cap_load_hotkey(mut db, "capture_area_hotkey"),
+        area_hotkey: cap_load_hotkey_or(mut db, "capture_area_hotkey", 19),
         window_hotkey: cap_load_hotkey(mut db, "capture_window_hotkey"),
         screen_hotkey: cap_load_hotkey(mut db, "capture_screen_hotkey"),
         text_hotkey: cap_load_hotkey(mut db, "capture_text_hotkey"),
-        record_hotkey: cap_load_hotkey(mut db, "capture_record_hotkey"),
-        annotate_hotkey: cap_load_hotkey(mut db, "capture_annotate_hotkey"),
+        record_hotkey: cap_load_hotkey_or(mut db, "capture_record_hotkey", 20),
+        annotate_hotkey: cap_load_hotkey_or(mut db, "capture_annotate_hotkey", 18),
         folder,
     }
 }
@@ -231,6 +244,7 @@ priv fn save_capture_settings(mut db: bsqlite.Database, s: CaptureSettings) need
     history_set_setting(mut db, "capture_copy_file", cap_bool_setting_str(s.copy_file))?
     history_set_setting(mut db, "capture_save_file", cap_bool_setting_str(s.save_file))?
     history_set_setting(mut db, "capture_quick_access", cap_bool_setting_str(s.quick_access))?
+    history_set_setting(mut db, "capture_pencil", cap_bool_setting_str(s.pencil))?
     history_set_setting(mut db, "capture_stack_corner", s.stack_corner.slug())?
     history_set_setting(mut db, "capture_freeze_screen", cap_bool_setting_str(s.freeze_screen))?
     history_set_setting(mut db, "capture_timer_seconds", "${s.timer_seconds}")?
@@ -598,6 +612,7 @@ priv struct CaptureShotTarget {
     y: f64 = 0.0
     w: f64 = 0.0
     h: f64 = 0.0
+    pencil: bool = false
 }
 
 @budget(max_heap_allocs: 0)
@@ -680,6 +695,7 @@ priv struct LiveCaptureRuntime {
     rec_hud_cam_on: bool = false
     rec_hud_cam_frame: u64 = 0
     rec_hud_annot_on: bool = false
+    rec_draw_pending: bool = false
     rec_hud_clicks_on: bool = false
     rec_hud_keys_on: bool = false
     rec_hud_rect_x: f64 = 0.0
