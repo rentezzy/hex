@@ -1,0 +1,163 @@
+/// The volume guard through a Stereo HFP switch, ported from the Rust fork.
+namespace hex
+
+priv fn vt_at(profile: u32, now_ms: u64) -> HfpVolumeNow {
+    HfpVolumeNow { output: FAKE_OUTPUT, profile, held_by_hex: false, now_ns: 1_000_000_000 + now_ms * NS_PER_MS }
+}
+
+priv fn vt_push(st: std.sync.Shared<std.sync.Mutex<FakeHfpState>>, left: f32, right: f32) {
+    std.sync.Shared.with_mutex(st) { mut s =>
+        s.left = left
+        s.right = right
+    }
+}
+
+priv fn vt_level(st: std.sync.Shared<std.sync.Mutex<FakeHfpState>>) -> (f32, f32) {
+    let f = fake_hfp_facts(st)
+    (f.left, f.right)
+}
+
+priv fn vt_finish(mut g: HfpVolumeGuard, profile: u32, held_by_hex: bool) needs { HfpHw } {
+    for ms in [0u64, 250, 600, 950] {
+        let at = vt_at(profile, ms)
+        at.held_by_hex = held_by_hex
+        hfp_volume_tick(mut g, at)
+    }
+}
+
+priv fn vt_entered(mut g: HfpVolumeGuard, st: std.sync.Shared<std.sync.Mutex<FakeHfpState>>, level: f32) needs { HfpHw } {
+    vt_push(st, level, level)
+    hfp_volume_before_entry(mut g, vt_at(HFP_A2DP, 0))
+    hfp_volume_after_entry(mut g, vt_at(HFP_SCO, 0))
+}
+
+priv fn vt_pair(left: f32, right: f32) -> Vec<HfpLevel> {
+    [HfpLevel { element: 1, level: left }, HfpLevel { element: 2, level: right }]
+}
+
+test "entry restores the A2DP level and balance over bluetoothd's cached one" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState { left: 0.5, right: 0.4 })
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()) } {
+        let g = HfpVolumeGuard {}
+        hfp_volume_before_entry(mut g, vt_at(HFP_A2DP, 0))
+        vt_push(st, 0.9, 0.9)
+        hfp_volume_after_entry(mut g, vt_at(HFP_SCO, 0))
+        assert vt_level(st) == (0.5f32, 0.4f32)
+        vt_push(st, 0.9, 0.9)
+        hfp_volume_tick(mut g, vt_at(HFP_SCO, 250))
+        assert vt_level(st) == (0.5f32, 0.4f32)
+        vt_finish(mut g, HFP_SCO, false)
+        assert g.settled == vt_pair(0.5, 0.4)
+    }
+}
+
+test "a change by hand after the spike window is left alone and carried to A2DP" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState {})
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()) } {
+        let g = HfpVolumeGuard {}
+        vt_entered(mut g, st, 0.5)
+        vt_push(st, 0.3, 0.3)
+        hfp_volume_tick(mut g, vt_at(HFP_SCO, 600))
+        assert vt_level(st) == (0.3f32, 0.3f32)
+        assert hfp_volume_due_ns(g) is .None
+        assert hfp_volume_before_release(mut g, vt_at(HFP_SCO, 700)) == vt_pair(0.3, 0.3)
+    }
+}
+
+test "a near-silent push after the window is still bluetoothd" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState {})
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()) } {
+        let g = HfpVolumeGuard {}
+        vt_entered(mut g, st, 0.5)
+        vt_push(st, 0.0, 0.0)
+        hfp_volume_tick(mut g, vt_at(HFP_SCO, 600))
+        assert vt_level(st) == (0.5f32, 0.5f32)
+    }
+}
+
+test "release restores the saved level once A2DP is back" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState {})
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()) } {
+        let g = HfpVolumeGuard {}
+        vt_entered(mut g, st, 0.6)
+        vt_finish(mut g, HFP_SCO, false)
+        let target = hfp_volume_before_release(mut g, vt_at(HFP_SCO, 1_000))
+        vt_push(st, 1.0, 0.2)
+        hfp_volume_after_release(mut g, move target, vt_at(HFP_A2DP, 1_100))
+        assert vt_level(st) == (0.6f32, 0.6f32)
+    }
+}
+
+test "a near-silent A2DP level is never saved, and nothing is written before the switch lands" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState { left: 0.6, right: 0.6 })
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()) } {
+        let g = HfpVolumeGuard {}
+        hfp_volume_before_entry(mut g, vt_at(HFP_A2DP, 0))
+        vt_push(st, 0.01, 0.01)
+        hfp_volume_before_entry(mut g, vt_at(HFP_A2DP, 10))
+        assert g.saved == vt_pair(0.6, 0.6)
+        vt_push(st, 0.8, 0.8)
+        hfp_volume_after_entry(mut g, vt_at(HFP_A2DP, 20))
+        assert fake_hfp_facts(st).writes == 0
+    }
+}
+
+test "Hex muting or ducking the output is neither fought nor carried to A2DP" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState {})
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()) } {
+        let g = HfpVolumeGuard {}
+        vt_entered(mut g, st, 0.8)
+        vt_push(st, 0.0, 0.0)
+        vt_finish(mut g, HFP_SCO, true)
+        assert vt_level(st) == (0.0f32, 0.0f32)
+        vt_push(st, 0.16, 0.16)
+        let at = vt_at(HFP_SCO, 1_000)
+        at.held_by_hex = true
+        assert hfp_volume_before_release(mut g, at) == vt_pair(0.8, 0.8)
+    }
+}
+
+test "muting by hand in call audio carries silence to A2DP without saving it" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState {})
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()) } {
+        let g = HfpVolumeGuard {}
+        vt_entered(mut g, st, 0.5)
+        vt_finish(mut g, HFP_SCO, false)
+        vt_push(st, 0.0, 0.0)
+        assert hfp_volume_before_release(mut g, vt_at(HFP_SCO, 1_000)) == vt_pair(0.0, 0.0)
+        assert g.saved == vt_pair(0.5, 0.5)
+    }
+}
+
+test "muting by hand just after release is left alone" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState { left: 0.6, right: 0.6 })
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()) } {
+        let g = HfpVolumeGuard {}
+        hfp_volume_after_release(mut g, vt_pair(0.6, 0.6), vt_at(HFP_A2DP, 0))
+        vt_push(st, 0.0, 0.0)
+        hfp_volume_tick(mut g, vt_at(HFP_A2DP, 450))
+        assert vt_level(st) == (0.0f32, 0.0f32)
+        assert hfp_volume_due_ns(g) is .None
+    }
+}
+
+test "a retried release still sees the user's call-audio level" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState {})
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()) } {
+        let g = HfpVolumeGuard {}
+        vt_entered(mut g, st, 0.5)
+        vt_finish(mut g, HFP_SCO, false)
+        assert hfp_volume_before_release(mut g, vt_at(HFP_SCO, 1_000)) == vt_pair(0.5, 0.5)
+        vt_push(st, 0.3, 0.3)
+        assert hfp_volume_before_release(mut g, vt_at(HFP_SCO, 3_000)) == vt_pair(0.3, 0.3)
+    }
+}

@@ -1,0 +1,187 @@
+/// A simulated headset behind `HfpHw` and `AudioDevIo` for the Bluetooth audio tests. It follows
+/// BTAudioHALPlugin's rules and flags any call that breaks them.
+namespace hex
+
+priv const FAKE_INPUT: u64 = 41
+priv const FAKE_OUTPUT: u64 = 42
+
+priv struct FakeHfpState {
+    log: Vec<str> = []
+    broken: Vec<str> = []
+    arms: bool = true
+    generation: u64 = 1
+    away: bool = false
+    idle_s: u64 = 0
+    any_blocked: bool = false
+    bluetooth: bool = true
+    supported: bool = true
+    allowed: bool = true
+    alive: bool = true
+    profile: u32 = HFP_A2DP
+    rate: u32 = 48_000
+    /// What the next switch to Stereo HFP settles at.
+    enter_rate: u32 = 48_000
+    playing: bool = false
+    own_cue: bool = false
+    /// Another app records from the headset.
+    call: bool = false
+    unreadable: bool = false
+    stream: bool = false
+    keeper: bool = false
+    keeper_fails: bool = false
+    refuses: bool = false
+    /// The plugin takes the write but the headset stays in call audio.
+    ignores_off: bool = false
+    busy: bool = false
+    left: f32 = 0.5
+    right: f32 = 0.5
+    writes: u64 = 0
+    next_handle: u64 = 1
+}
+
+@derive(Copy)
+priv struct FakeHfpFacts {
+    profile: u32
+    keeper: bool
+    stream: bool
+    left: f32
+    right: f32
+    writes: u64
+}
+
+priv fn fake_hfp_free(move st: std.sync.Shared<std.sync.Mutex<FakeHfpState>>) {
+    std.sync.Shared.release_mutex(move st)
+}
+
+priv fn fake_hfp_facts(st: std.sync.Shared<std.sync.Mutex<FakeHfpState>>) -> FakeHfpFacts {
+    std.sync.Shared.with_mutex(st) { mut s =>
+        FakeHfpFacts { profile: s.profile, keeper: s.keeper, stream: s.stream, left: s.left, right: s.right, writes: s.writes }
+    }
+}
+
+/// Everything asked of the hardware since the last call, in order; never anything against its rules.
+priv fn fake_hfp_log(st: std.sync.Shared<std.sync.Mutex<FakeHfpState>>) -> str {
+    let (log, broken) = std.sync.Shared.with_mutex(st) { mut s => (std.mem.take(mut s.log), s.broken.clone()) }
+    if broken.len() > 0 { return "broken: ${std.text.join(broken, ", ")}" }
+    std.text.join(log, " ")
+}
+
+priv fn fake_hfp_switch(mut s: FakeHfpState, stereo: bool) {
+    s.log.push(if stereo { "on" } else { "off" })
+    if s.refuses { return }
+    let input_runs = s.stream || s.keeper || s.call
+    if stereo {
+        if s.playing || s.own_cue { s.broken.push("on while playing") }
+        if s.stream { s.broken.push("on under an open stream") }
+        s.rate = if s.playing { 24_000 } else { s.enter_rate }
+        s.profile = HFP_SCO
+    } else {
+        if input_runs { s.broken.push("off while the input runs") }
+        if !input_runs && !s.ignores_off {
+            s.profile = HFP_A2DP
+            s.rate = 48_000
+        }
+    }
+}
+
+priv layer FakeHfpHw(move st: std.sync.Shared<std.sync.Mutex<FakeHfpState>>): HfpHw {
+    defer fake_hfp_free(move st)
+    fn arm() -> bool { std.sync.Shared.with_mutex(st) { mut s => s.arms } }
+    fn generation() -> u64 { std.sync.Shared.with_mutex(st) { mut s => s.generation } }
+    fn away() -> bool { std.sync.Shared.with_mutex(st) { mut s => s.away } }
+    fn user_idle_ns() -> u64 { std.sync.Shared.with_mutex(st) { mut s => s.idle_s * 1_000_000_000 } }
+    fn resolve(uid: str) -> HfpTarget {
+        if uid.len() > 0 && uid != "pods" { return HfpTarget { input: 7 } }
+        std.sync.Shared.with_mutex(st) { mut s =>
+            if s.bluetooth && s.alive {
+                HfpTarget { input: FAKE_INPUT, output: FAKE_OUTPUT, bluetooth: true, supported: s.supported, allowed: s.allowed }
+            } else {
+                HfpTarget { input: 7 }
+            }
+        }
+    }
+    fn any_blocked() -> bool { std.sync.Shared.with_mutex(st) { mut s => s.any_blocked } }
+    fn probe(_input: u64, _output: u64) -> HfpProbe {
+        std.sync.Shared.with_mutex(st) { mut s =>
+            HfpProbe {
+                input_alive: s.alive,
+                output_alive: s.alive,
+                profile: s.profile,
+                rate: s.rate,
+                output_running: s.playing || s.own_cue,
+                input_running: s.stream || s.keeper || s.call,
+                allowed: s.allowed,
+            }
+        }
+    }
+    fn recorders(_input: u64) -> HfpRecorders {
+        std.sync.Shared.with_mutex(st) { mut s =>
+            HfpRecorders { known: !s.unreadable, own: s.stream || s.keeper, others: s.call }
+        }
+    }
+    fn quiet_own_cues() -> bool {
+        std.sync.Shared.with_mutex(st) { mut s =>
+            let had = s.own_cue
+            s.own_cue = false
+            had
+        }
+    }
+    fn busy() -> bool { std.sync.Shared.with_mutex(st) { mut s => s.busy } }
+    fn set_format(_output: u64, stereo: bool) { std.sync.Shared.with_mutex(st) { mut s => fake_hfp_switch(mut s, stereo) } }
+    fn format_ok() -> bool { std.sync.Shared.with_mutex(st) { mut s => !s.refuses } }
+    fn keeper_start(_input: u64) {
+        std.sync.Shared.with_mutex(st) { mut s =>
+            s.log.push("keep")
+            s.keeper = !s.keeper_fails
+        }
+    }
+    fn keeper_stop(_input: u64) {
+        std.sync.Shared.with_mutex(st) { mut s =>
+            s.log.push("drop")
+            s.keeper = false
+        }
+    }
+    fn keeper_running(_input: u64) -> bool { std.sync.Shared.with_mutex(st) { mut s => s.keeper } }
+    fn levels(_output: u64) -> Vec<HfpLevel> {
+        let (left, right) = std.sync.Shared.with_mutex(st) { mut s => (s.left, s.right) }
+        [HfpLevel { element: 1, level: left }, HfpLevel { element: 2, level: right }]
+    }
+    fn set_level(_output: u64, level: HfpLevel) {
+        std.sync.Shared.with_mutex(st) { mut s =>
+            s.writes += 1
+            if level.element == 1 { s.left = level.level } else { s.right = level.level }
+        }
+    }
+}
+
+/// The same headset as Hex's microphone, beside a built-in one.
+priv layer FakeHfpMic(move st: std.sync.Shared<std.sync.Mutex<FakeHfpState>>): AudioDevIo {
+    defer fake_hfp_free(move st)
+    fn mic_auth() -> MicAuth { .Authorized }
+    fn mic_request_auth() {}
+    fn route_gen() -> u64 { std.sync.Shared.with_mutex(st) { mut s => s.generation } }
+    fn route_dirty(_handle: u64) -> bool { false }
+    fn list_inputs() -> Vec<AudioDevice> {
+        let alive = std.sync.Shared.with_mutex(st) { mut s => s.alive }
+        if !alive { return parse_audio_devices("builtin\tBuilt-in\t1\t0\t1\n") }
+        parse_audio_devices("pods\tHeadset\t1\t1\t0\nbuiltin\tBuilt-in\t0\t0\t1\n")
+    }
+    fn open_device(uid: str) -> (u64, u32) {
+        let alive = std.sync.Shared.with_mutex(st) { mut s => s.alive }
+        if uid == "pods" && !alive { return (0, 0u32) }
+        let pods = uid.len() == 0 || uid == "pods"
+        let line = if pods { "open" } else { "open:${uid}" }
+        std.sync.Shared.with_mutex(st) { mut s =>
+            s.log.push(line.clone())
+            if pods { s.stream = true }
+            s.next_handle += 1
+            (s.next_handle, 48_000u32)
+        }
+    }
+    fn close(_handle: u64) {
+        std.sync.Shared.with_mutex(st) { mut s =>
+            s.log.push("close")
+            s.stream = false
+        }
+    }
+}

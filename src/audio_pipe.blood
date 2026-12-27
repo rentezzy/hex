@@ -224,6 +224,12 @@ pub struct AudioPipeline {
     priv opened_uid: str = ""
     priv avoid_bt_hfp: bool = true
     priv keep_mic_open: bool = true
+    /// Bluetooth audio lets System default be a headset it keeps in stereo.
+    priv bt_default_ok: bool = false
+    /// Bluetooth audio picks when the next stream opens, so choosing a device never opens it at once.
+    priv bt_decides: bool = false
+    /// Nothing may open a stream yet: the headset is idle or still switching.
+    priv hold_open: bool = false
     priv pending_bt_rebind: bool = false
     priv sample_rate: u32 = 48_000u32
     priv auth_requested: bool = false
@@ -300,6 +306,22 @@ priv fn audio_fallback_uid(devices: [AudioDevice], failed_uid: str, avoid_bt_hfp
     alternate
 }
 
+@budget(max_heap_allocs: 0)
+priv fn audio_avoids_bt(ap: AudioPipeline) -> bool {
+    ap.avoid_bt_hfp && !ap.bt_default_ok
+}
+
+/// The input UID the next open would use, `""` for System default, or `.None` with no usable input.
+priv fn audio_target_uid_io(ap: AudioPipeline) -> Option<str> needs { AudioDevIo } {
+    if ap.device_uid.len() == 0 && !audio_avoids_bt(ap) { return .Some("") }
+    let devs = AudioDevIo.list_inputs()
+    for d in devs {
+        if ap.device_uid.len() > 0 && d.uid == ap.device_uid { return .Some(d.uid.clone()) }
+    }
+    let picked = audio_fallback_uid(devs.view_of(), ap.device_uid, audio_avoids_bt(ap))
+    if ap.device_uid.len() > 0 && picked.len() == 0 { .None } else { .Some(picked) }
+}
+
 /// Narrow device-lifecycle seam so `audio_ensure_open_io` and `audio_on_avoid_bt_changed_io`
 /// can be unit-tested without opening real CoreAudio devices (`AudioHost` is an `extern service`).
 priv service AudioDevIo {
@@ -330,9 +352,9 @@ priv fn audio_open_effective_io(mut ap: AudioPipeline) -> (u64, u32) needs { Aud
             return (h, sr)
         }
     }
-    if ap.avoid_bt_hfp || ap.device_uid.len() > 0 {
+    if audio_avoids_bt(ap) || ap.device_uid.len() > 0 {
         let devs = AudioDevIo.list_inputs()
-        ap.opened_uid = audio_fallback_uid(devs.view_of(), ap.device_uid, ap.avoid_bt_hfp)
+        ap.opened_uid = audio_fallback_uid(devs.view_of(), ap.device_uid, audio_avoids_bt(ap))
         if ap.device_uid.len() > 0 && ap.opened_uid.len() == 0 { return (0, 0u32) }
     } else {
         ap.opened_uid = ""
@@ -347,7 +369,7 @@ priv fn audio_target_changed(ap: AudioPipeline, devices: [AudioDevice]) -> bool 
     for d in devices {
         if d.uid == ap.device_uid { return ap.opened_uid != ap.device_uid }
     }
-    audio_fallback_uid(devices, ap.device_uid, ap.avoid_bt_hfp) != ap.opened_uid
+    audio_fallback_uid(devices, ap.device_uid, audio_avoids_bt(ap)) != ap.opened_uid
 }
 
 priv fn audio_ensure_open_io(mut ap: AudioPipeline, recording: bool, now_ns: u64) -> MicAuth needs { AudioDevIo } {
@@ -359,7 +381,7 @@ priv fn audio_ensure_open_io(mut ap: AudioPipeline, recording: bool, now_ns: u64
         let target_changed = if check_bt || check_gen {
             let devs = AudioDevIo.list_inputs()
             let bt_changed = check_bt && ap.device_uid.len() == 0
-                && audio_fallback_uid(devs.view_of(), "", ap.avoid_bt_hfp) != ap.opened_uid
+                && audio_fallback_uid(devs.view_of(), "", audio_avoids_bt(ap)) != ap.opened_uid
             let gen_changed = check_gen && audio_target_changed(ap, devs.view_of())
             bt_changed || gen_changed
         } else { false }
@@ -397,6 +419,7 @@ priv fn audio_ensure_open_io(mut ap: AudioPipeline, recording: bool, now_ns: u64
     }
     let auth = AudioDevIo.mic_auth()
     if auth is .Authorized {
+        if ap.hold_open { return .Authorized }
         if now_ns < ap.reopen_after_ns && gen == ap.last_route_gen {
             return .Authorized
         }
@@ -473,7 +496,7 @@ priv fn audio_start_error_io(mut ap: AudioPipeline, mic_auth: MicAuth, now_ns: u
     } else {
         mic_auth
     }
-    if ap.handle != 0 { return .None }
+    if ap.handle != 0 || (ap.hold_open && auth is .Authorized) { return .None }
     .Some(match auth {
         MicAuth.Denied => "Microphone denied"
         MicAuth.Restricted => "Microphone restricted"
@@ -523,7 +546,7 @@ priv fn audio_on_avoid_bt_changed_io(mut ap: AudioPipeline, active: bool, now_ns
     }
     if ap.handle != 0 {
         let devs = AudioDevIo.list_inputs()
-        if audio_fallback_uid(devs.view_of(), "", ap.avoid_bt_hfp) == ap.opened_uid { return }
+        if audio_fallback_uid(devs.view_of(), "", audio_avoids_bt(ap)) == ap.opened_uid { return }
     }
     let _ = audio_select_device_io(mut ap, "", now_ns)
 }
@@ -538,7 +561,7 @@ priv fn audio_select_device_io(mut ap: AudioPipeline, uid: str, now_ns: u64) -> 
     ap.pending_bt_rebind = false
     ap.backoff_ns = 0
     ap.reopen_after_ns = 0
-    if !ap.keep_mic_open {
+    if !ap.keep_mic_open || ap.bt_decides {
         if ap.handle != 0 { audio_close_idle_io(mut ap) }
         return true
     }

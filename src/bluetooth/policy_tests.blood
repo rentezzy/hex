@@ -1,0 +1,519 @@
+/// High-quality AirPods audio and the warm headset end to end over the simulated headset: the real
+/// policy, switch and microphone pipeline, with a stepped clock and no hardware.
+namespace hex
+
+priv struct BtRig {
+    bt: BluetoothAudio = BluetoothAudio {}
+    ap: AudioPipeline = AudioPipeline.new()
+    settings: BluetoothSettings = BluetoothSettings {}
+    now_ns: u64 = 5_000_000_000
+    capturing: bool = false
+}
+
+priv fn bt_rig(high_quality: bool, warm: bool) -> BtRig {
+    let rig = BtRig { settings: BluetoothSettings { airpods_high_quality: high_quality, keep_mic_warm: warm } }
+    rig.ap.device_uid = "pods"
+    rig
+}
+
+/// One pass of the live loop's microphone step.
+priv fn bt_pass(mut rig: BtRig) needs { HfpHw, AudioDevIo } {
+    bt_tick_io(mut rig.bt, mut rig.ap, rig.settings, rig.capturing, false, rig.now_ns)
+    if rig.capturing || (rig.ap.keep_mic_open && !bt_manages_mic(rig.bt)) {
+        // Audio keeps arriving, so the stall watchdog stays out of these tests.
+        if rig.ap.handle != 0 { rig.ap.last_audio_ns = rig.now_ns }
+        let _ = audio_ensure_open_io(mut rig.ap, rig.capturing, rig.now_ns)
+    } else if rig.ap.handle != 0 {
+        audio_close_idle_io(mut rig.ap)
+    }
+}
+
+priv fn bt_run(mut rig: BtRig, ms: u64) needs { HfpHw, AudioDevIo } {
+    for _ in 0..(ms / 20) {
+        rig.now_ns += 20 * NS_PER_MS
+        bt_pass(mut rig)
+    }
+}
+
+/// A key press: the loop's extra pass, then the open the start itself asks for.
+priv fn bt_press(mut rig: BtRig) -> bool needs { HfpHw, AudioDevIo } {
+    rig.capturing = true
+    rig.now_ns += 1 * NS_PER_MS
+    bt_tick_io(mut rig.bt, mut rig.ap, rig.settings, true, false, rig.now_ns)
+    assert audio_start_error_io(mut rig.ap, .Authorized, rig.now_ns) is .None
+    rig.ap.handle != 0
+}
+
+priv fn bt_dictate(mut rig: BtRig, ms: u64) needs { HfpHw, AudioDevIo } {
+    let _ = bt_press(mut rig)
+    bt_run(mut rig, ms)
+    rig.capturing = false
+}
+
+priv fn bt_sim(st: std.sync.Shared<std.sync.Mutex<FakeHfpState>>, change: (mut FakeHfpState) -> ()) {
+    std.sync.Shared.with_mutex(st) { mut s => change(mut s) }
+}
+
+test "with both settings off no hardware is asked for anything" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState { arms: false })
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        let rig = bt_rig(false, false)
+        rig.ap.keep_mic_open = false
+        bt_run(mut rig, 200)
+        assert !rig.bt.armed && fake_hfp_log(st) == ""
+        assert bt_next_deadline_ns(rig.bt) is .None
+        assert bt_status(rig.bt) == .Off
+    }
+}
+
+test "a dictation switches the headset before its stream opens and back after it closes" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState {})
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        let rig = bt_rig(true, false)
+        bt_run(mut rig, 200)
+        assert fake_hfp_log(st) == "" && rig.ap.hold_open
+        assert !bt_press(mut rig) && bt_switching(rig.bt)
+        bt_run(mut rig, 1_500)
+        assert fake_hfp_log(st) == "on open"
+        assert bt_status(rig.bt) == .Active { khz: 48 }
+        rig.capturing = false
+        bt_run(mut rig, 1_000)
+        assert fake_hfp_log(st) == "close off"
+        assert bt_status(rig.bt) == .Idle && bt_next_deadline_ns(rig.bt) is .Some
+    }
+}
+
+test "a dictation over playback opens at once without the switch" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState { playing: true })
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        let rig = bt_rig(true, false)
+        bt_run(mut rig, 200)
+        assert bt_press(mut rig)
+        assert bt_status(rig.bt) == .WaitingForPlayback
+        bt_sim(st) { mut s => s.playing = false }
+        bt_run(mut rig, 1_000)
+        assert fake_hfp_log(st) == "open"
+        rig.capturing = false
+        bt_run(mut rig, 500)
+        assert fake_hfp_log(st) == "close"
+    }
+}
+
+test "Hex's own cue tail is silenced instead of costing the switch" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState { own_cue: true })
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        let rig = bt_rig(true, false)
+        bt_run(mut rig, 200)
+        bt_dictate(mut rig, 1_000)
+        assert fake_hfp_log(st) == "on open"
+    }
+}
+
+test "a warm headset is held by its keeper with no stream open" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState {})
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        let rig = bt_rig(true, true)
+        assert rig.ap.keep_mic_open
+        bt_run(mut rig, 2_000)
+        assert fake_hfp_log(st) == "on keep"
+        assert rig.ap.handle == 0 && fake_hfp_facts(st).keeper
+        assert bt_status(rig.bt) == .Active { khz: 48 }
+        // A press opens on the running link at once, and closing it leaves the link alone.
+        assert bt_press(mut rig)
+        bt_run(mut rig, 500)
+        rig.capturing = false
+        bt_run(mut rig, 60_000)
+        assert fake_hfp_log(st) == "open close"
+        rig.settings.keep_mic_warm = false
+        bt_run(mut rig, 500)
+        assert fake_hfp_log(st) == "drop off"
+    }
+}
+
+test "a warm hold waits for playback to pause and settle" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState { playing: true })
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        let rig = bt_rig(true, true)
+        bt_run(mut rig, 5_000)
+        assert fake_hfp_log(st) == "" && bt_status(rig.bt) == .WaitingForPlayback
+        bt_sim(st) { mut s => s.playing = false }
+        bt_run(mut rig, 100)
+        assert fake_hfp_log(st) == ""
+        bt_run(mut rig, 500)
+        assert fake_hfp_log(st) == "on keep"
+    }
+}
+
+test "a headset that settles in 24 kHz is switched again once" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState { enter_rate: 24_000 })
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        let rig = bt_rig(true, true)
+        bt_run(mut rig, 440)
+        assert fake_hfp_log(st) == "on keep" && bt_status(rig.bt) == .LowStereo
+        bt_run(mut rig, 20_000)
+        assert fake_hfp_log(st) == "drop off on keep"
+        assert bt_status(rig.bt) == .LowStereo
+    }
+    let ok = std.sync.Shared.new_mutex(FakeHfpState { enter_rate: 24_000 })
+    defer fake_hfp_free(move ok)
+    provide { FakeHfpHw(ok.share()), FakeHfpMic(ok.share()) } {
+        let rig = bt_rig(true, true)
+        bt_run(mut rig, 440)
+        bt_sim(ok) { mut s => s.enter_rate = 48_000 }
+        bt_run(mut rig, 5_000)
+        assert fake_hfp_log(ok) == "on keep drop off on keep"
+        assert bt_status(rig.bt) == .Active { khz: 48 }
+    }
+}
+
+test "recovery from 24 kHz never interrupts a recording" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState { enter_rate: 24_000 })
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        let rig = bt_rig(true, true)
+        bt_run(mut rig, 440)
+        assert bt_press(mut rig)
+        bt_run(mut rig, 10_000)
+        assert fake_hfp_log(st) == "on keep open"
+    }
+}
+
+test "a headset stuck in call audio with nobody recording is bounced once" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState { profile: HFP_SCO, rate: 16_000 })
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        let rig = bt_rig(true, false)
+        bt_run(mut rig, 200)
+        bt_dictate(mut rig, 3_000)
+        assert fake_hfp_log(st) == "off on open"
+    }
+    let stuck = std.sync.Shared.new_mutex(FakeHfpState { profile: HFP_SCO, rate: 16_000, ignores_off: true })
+    defer fake_hfp_free(move stuck)
+    provide { FakeHfpHw(stuck.share()), FakeHfpMic(stuck.share()) } {
+        let rig = bt_rig(true, false)
+        bt_run(mut rig, 200)
+        bt_dictate(mut rig, 3_000)
+        assert fake_hfp_log(stuck) == "off open"
+        bt_run(mut rig, 500)
+        // It stayed: the next press costs no second wait.
+        assert bt_press(mut rig)
+        assert fake_hfp_log(stuck) == "close open"
+    }
+}
+
+test "another app's call, or one that can't be read, is left alone" {
+    for unreadable in [false, true] {
+        let st = std.sync.Shared.new_mutex(FakeHfpState { profile: HFP_SCO, rate: 24_000, call: !unreadable, unreadable })
+        defer fake_hfp_free(move st)
+        provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+            let rig = bt_rig(true, true)
+            bt_run(mut rig, 10_000)
+            assert fake_hfp_log(st) == ""
+            assert bt_press(mut rig)
+            assert fake_hfp_log(st) == "open"
+        }
+    }
+}
+
+test "a headset macOS blocks records in call audio and lets a warm hold go until it is allowed" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState { allowed: false })
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        let rig = bt_rig(true, true)
+        bt_run(mut rig, 3_000)
+        assert fake_hfp_log(st) == "" && bt_status(rig.bt) == .BlockedByMacos
+        assert bt_press(mut rig)
+        rig.capturing = false
+        bt_run(mut rig, 200)
+        assert fake_hfp_log(st) == "open close"
+        bt_sim(st) { mut s => s.allowed = true }
+        bt_run(mut rig, 1_000)
+        assert fake_hfp_log(st) == "on keep"
+        bt_sim(st) { mut s => s.allowed = false }
+        bt_run(mut rig, 5_000)
+        assert fake_hfp_log(st) == "drop off" && bt_status(rig.bt) == .BlockedByMacos
+    }
+}
+
+test "a release waits as long as another app holds the microphone" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState {})
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        let rig = bt_rig(true, false)
+        bt_run(mut rig, 200)
+        bt_dictate(mut rig, 500)
+        bt_sim(st) { mut s => s.call = true }
+        bt_run(mut rig, 60_000)
+        assert fake_hfp_log(st) == "on open close"
+        bt_sim(st) { mut s => s.call = false }
+        bt_run(mut rig, 3_000)
+        assert fake_hfp_log(st) == "off"
+    }
+}
+
+test "a headset that will not leave call audio is given up after five tries" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState { ignores_off: true })
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        let rig = bt_rig(true, false)
+        bt_run(mut rig, 200)
+        bt_dictate(mut rig, 500)
+        bt_run(mut rig, 60_000)
+        assert fake_hfp_log(st) == "on open close off off off off off"
+    }
+}
+
+test "back-to-back dictations do not bounce the headset between profiles" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState {})
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        let rig = bt_rig(true, false)
+        bt_run(mut rig, 200)
+        bt_dictate(mut rig, 500)
+        bt_run(mut rig, 40)
+        bt_dictate(mut rig, 500)
+        bt_run(mut rig, 500)
+        assert fake_hfp_log(st) == "on open close open close off"
+    }
+}
+
+test "a refused switch, and a write still running, never keep a dictation from recording" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState { refuses: true })
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        let rig = bt_rig(true, false)
+        bt_run(mut rig, 200)
+        bt_dictate(mut rig, 200)
+        assert fake_hfp_log(st) == "on open"
+        bt_run(mut rig, 200)
+        assert fake_hfp_log(st) == "close"
+        bt_sim(st) { mut s => s.busy = true }
+        assert !bt_press(mut rig)
+        bt_run(mut rig, 8_000)
+        assert fake_hfp_log(st) == "open"
+    }
+}
+
+test "turning high quality off while warm finishes the switch back before the keeper starts" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState {})
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        let rig = bt_rig(true, true)
+        bt_run(mut rig, 1_000)
+        rig.settings.airpods_high_quality = false
+        bt_run(mut rig, 1_000)
+        assert fake_hfp_log(st) == "on keep drop off keep"
+        assert bt_status(rig.bt) == .Off
+        // And back on: the plain keeper goes before the switch.
+        rig.settings.airpods_high_quality = true
+        bt_run(mut rig, 3_000)
+        assert fake_hfp_log(st) == "drop on keep"
+    }
+}
+
+test "turning high quality off mid-recording switches back before the microphone is kept open" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState {})
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        let rig = bt_rig(true, false)
+        bt_run(mut rig, 200)
+        let _ = bt_press(mut rig)
+        bt_run(mut rig, 500)
+        rig.settings.airpods_high_quality = false
+        bt_run(mut rig, 500)
+        assert fake_hfp_log(st) == "on open"
+        rig.capturing = false
+        bt_run(mut rig, 2_000)
+        assert fake_hfp_log(st) == "close off open"
+    }
+}
+
+test "a warm headset is let go only after the timeout and ten silent seconds" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState {})
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        let rig = bt_rig(true, true)
+        bt_run(mut rig, 1_000)
+        assert fake_hfp_log(st) == "on keep"
+        // Away past ten minutes, but the headset plays.
+        bt_sim(st) { mut s =>
+            s.idle_s = 3_600
+            s.playing = true
+        }
+        rig.bt.idle_check_ns = 0
+        bt_run(mut rig, 60_000)
+        // A gap between two tracks.
+        bt_sim(st) { mut s => s.playing = false }
+        bt_run(mut rig, 6_000)
+        bt_sim(st) { mut s => s.playing = true }
+        bt_run(mut rig, 6_000)
+        assert fake_hfp_log(st) == "" && !rig.bt.parked
+        bt_sim(st) { mut s => s.playing = false }
+        bt_run(mut rig, 9_000)
+        assert fake_hfp_log(st) == ""
+        bt_run(mut rig, 5_000)
+        assert fake_hfp_log(st) == "drop off" && rig.bt.parked
+        // Music alone doesn't bring it back; the person does.
+        bt_run(mut rig, 30_000)
+        assert fake_hfp_log(st) == ""
+        bt_sim(st) { mut s => s.idle_s = 0 }
+        bt_run(mut rig, 3_000)
+        assert fake_hfp_log(st) == "on keep"
+        rig.settings.warm_timeout_min = 0
+        bt_sim(st) { mut s => s.idle_s = 90_000 }
+        bt_run(mut rig, 60_000)
+        assert fake_hfp_log(st) == ""
+    }
+}
+
+test "sleep and lock let a warm headset go and waking holds it again" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState {})
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        let rig = bt_rig(true, true)
+        bt_run(mut rig, 1_000)
+        bt_sim(st) { mut s => s.away = true }
+        bt_run(mut rig, 500)
+        assert fake_hfp_log(st) == "on keep drop off"
+        bt_sim(st) { mut s => s.away = false }
+        bt_run(mut rig, 1_000)
+        assert fake_hfp_log(st) == "on keep"
+    }
+}
+
+test "Avoid Bluetooth mic gives way only to a default headset kept in stereo" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState {})
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        let rig = bt_rig(false, false)
+        rig.ap.device_uid = ""
+        bt_run(mut rig, 100)
+        assert fake_hfp_log(st) == "open:builtin"
+        rig.settings.airpods_high_quality = true
+        bt_run(mut rig, 100)
+        assert fake_hfp_log(st) == "close" && rig.ap.bt_default_ok
+        bt_dictate(mut rig, 1_000)
+        bt_run(mut rig, 500)
+        assert fake_hfp_log(st) == "on open close off"
+        // A Bluetooth mouse blocks it: back to the built-in microphone.
+        bt_sim(st) { mut s => s.allowed = false }
+        bt_run(mut rig, 4_000)
+        assert fake_hfp_log(st) == "open:builtin" && !rig.ap.bt_default_ok
+    }
+}
+
+test "choosing a headset never opens it at once" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState {})
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        let rig = bt_rig(true, true)
+        rig.ap.device_uid = "builtin"
+        bt_run(mut rig, 200)
+        assert fake_hfp_log(st) == "open:builtin"
+        assert audio_select_device_io(mut rig.ap, "pods", rig.now_ns)
+        bt_run(mut rig, 1_000)
+        assert fake_hfp_log(st) == "close on keep"
+        assert audio_select_device_io(mut rig.ap, "builtin", rig.now_ns)
+        bt_run(mut rig, 1_000)
+        assert fake_hfp_log(st) == "drop open:builtin off"
+    }
+}
+
+test "a headset without Stereo HFP is never switched" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState { supported: false })
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        // High quality alone leaves Keep mic ready to upstream's behaviour.
+        let plain = bt_rig(true, false)
+        bt_run(mut plain, 200)
+        assert fake_hfp_log(st) == "open" && !bt_manages_mic(plain.bt)
+    }
+    let warm = std.sync.Shared.new_mutex(FakeHfpState { supported: false })
+    defer fake_hfp_free(move warm)
+    provide { FakeHfpHw(warm.share()), FakeHfpMic(warm.share()) } {
+        let rig = bt_rig(true, true)
+        bt_run(mut rig, 200)
+        assert bt_press(mut rig)
+        rig.capturing = false
+        bt_run(mut rig, 200)
+        assert fake_hfp_log(warm) == "keep open close"
+    }
+}
+
+test "a keeper that will not start is retried, and a headset that goes away is forgotten" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState { keeper_fails: true })
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        let rig = bt_rig(true, true)
+        bt_run(mut rig, 1_000)
+        assert fake_hfp_log(st) == "on keep"
+        bt_sim(st) { mut s => s.keeper_fails = false }
+        bt_run(mut rig, 5_000)
+        assert fake_hfp_log(st) == "keep"
+        bt_sim(st) { mut s =>
+            s.alive = false
+            s.keeper = false
+            s.generation = 2
+        }
+        bt_run(mut rig, 5_000)
+        assert rig.bt.hfp.headsets.len() == 0
+        assert fake_hfp_log(st).contains("open:builtin")
+        bt_sim(st) { mut s =>
+            s.alive = true
+            s.profile = HFP_A2DP
+            s.generation = 3
+        }
+        bt_run(mut rig, 1_000)
+        assert fake_hfp_log(st) == "close on keep"
+    }
+}
+
+test "device changes fired by the switch itself do not restart it" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState {})
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        let rig = bt_rig(true, true)
+        bt_run(mut rig, 160)
+        assert fake_hfp_log(st) == "" && !bt_mid_switch(rig.bt)
+        while !bt_mid_switch(rig.bt) { bt_run(mut rig, 20) }
+        // The headset's devices blink out while it changes profile.
+        bt_sim(st) { mut s =>
+            s.alive = false
+            s.generation = 2
+        }
+        bt_run(mut rig, 60)
+        bt_sim(st) { mut s => s.alive = true }
+        bt_run(mut rig, 2_000)
+        assert fake_hfp_log(st) == "on keep"
+    }
+}
+
+test "quitting lets the headset go within its deadline" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState {})
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        let rig = bt_rig(true, true)
+        bt_run(mut rig, 1_000)
+        let steps: u64 = 0
+        while !bt_step_quit(mut rig.bt, rig.now_ns) && steps < 125 {
+            rig.now_ns += 20 * NS_PER_MS
+            steps += 1
+        }
+        assert steps < 125
+        assert fake_hfp_log(st) == "on keep drop off"
+    }
+}
+
+test "the warm timeout accepts only the offered choices" {
+    assert bt_parse_timeout("5") == .Some(5) && bt_parse_timeout("30") == .Some(30)
+    assert bt_parse_timeout("never") == .Some(0) && bt_parse_timeout("0") == .Some(0)
+    assert bt_parse_timeout("7") is .None && bt_parse_timeout("") is .None
+    assert bt_timeout_ns(10) == .Some(600_000_000_000) && bt_timeout_ns(0) is .None
+}
