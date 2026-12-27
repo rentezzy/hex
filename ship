@@ -1,45 +1,52 @@
 #!/usr/bin/env bash
-# Builds and signs Blood Hex.app, replaces /Applications/Blood Hex.app and
-# relaunches it in the background. Never touches /Applications/Hex.app.
-#   ./ship [--no-launch]
+# Builds and signs Hex.app, replaces /Applications/Hex.app and relaunches it
+# in the background.
+#   ./ship               build, replace, relaunch
+#   ./ship --build-only  build and sign .build/Hex.app, install nothing
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 source "$ROOT/scripts/fork.sh"
 
-LAUNCH=1
+BUILD_ONLY=0
 case "${1:-}" in
   "") ;;
-  --no-launch) LAUNCH=0 ;;
-  *) echo "usage: ./ship [--no-launch]" >&2; exit 2 ;;
+  --build-only) BUILD_ONLY=1 ;;
+  *) echo "usage: ./ship [--build-only]" >&2; exit 2 ;;
 esac
 
-DEST="/Applications/Blood Hex.app"
-EXE="$DEST/Contents/MacOS/blood-hex"
-STAGED="/Applications/.Blood Hex.app.installing"
-
-if [ "$LAUNCH" = 0 ] && pgrep -f "^$EXE" >/dev/null; then
-  echo "ship: Blood Hex is running; quit it first or drop --no-launch." >&2
-  exit 1
+VERSION="$(fork_next_version)"
+fork_build "$VERSION" "$(git rev-list --count HEAD)"
+if [ "$BUILD_ONLY" = 1 ]; then
+  echo "ship: built $FORK_APP"
+  exit 0
 fi
 
-fork_build 4.0.0 "$(git rev-list --count HEAD)"
+DEST="/Applications/Hex.app"
+STAGED="/Applications/.Hex.app.installing"
+# Only the app itself, which runs without arguments: `hex mcp` and other CLI
+# calls from the same bundle are left alone.
+RUNNING='^/Applications/Hex\.app/Contents/MacOS/(blood-)?hex$'
 
+if [ -e "$DEST" ] && [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$DEST/Contents/Info.plist")" != "$FORK_BUNDLE_ID" ]; then
+  echo "ship: $DEST is not Hex; nothing was replaced." >&2
+  exit 1
+fi
 rm -rf "$STAGED"
 ditto "$FORK_APP" "$STAGED"
-if pgrep -f "^$EXE" >/dev/null; then
-  pkill -TERM -f "^$EXE" || true
+if pgrep -f "$RUNNING" >/dev/null; then
+  pkill -TERM -f "$RUNNING" || true
   for _ in $(seq 1 60); do
-    pgrep -f "^$EXE" >/dev/null || break
+    pgrep -f "$RUNNING" >/dev/null || break
     sleep 0.5
   done
-  if pgrep -f "^$EXE" >/dev/null; then
+  if pgrep -f "$RUNNING" >/dev/null; then
     rm -rf "$STAGED"
-    echo "ship: Blood Hex did not quit; nothing was replaced." >&2
+    echo "ship: Hex did not quit; nothing was replaced." >&2
     exit 1
   fi
 fi
 rm -rf "$DEST"
 mv "$STAGED" "$DEST"
-[ "$LAUNCH" = 0 ] || open -g "$DEST"
-echo "ship: installed $DEST"
+open -g "$DEST"
+echo "ship: installed $DEST ($VERSION)"

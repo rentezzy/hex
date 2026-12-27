@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests, builds, signs and packages Blood Hex.app, then publishes it as a
+# Tests, builds, signs and packages Hex.app, then publishes it as a
 # GitHub Release on the fork.
 #   ./release              test, build, package, publish
 #   ./release --dry-run    everything except publishing
@@ -19,7 +19,6 @@ case "${1:-}" in
 esac
 
 REPO="rentezzy/hex"
-BASE_VERSION="4.0.0"
 ASSET="Hex-macos-arm64.tar.gz"
 OUT="$ROOT/.build/release"
 HEAD_SHA="$(git rev-parse HEAD)"
@@ -31,14 +30,13 @@ if [ "$DRY_RUN" = 0 ]; then
     echo "release: push HEAD to origin/dev first." >&2; exit 1; }
 fi
 
-LAST="$(git ls-remote --tags origin "refs/tags/v$BASE_VERSION-ren.*" | sed -n 's/.*-ren\.\([0-9][0-9]*\)$/\1/p' | sort -n | tail -n 1)"
-NUMBER=$(( ${LAST:-0} + 1 ))
-TAG="v$BASE_VERSION-ren.$NUMBER"
+VERSION="$(fork_next_version)"
+TAG="v$VERSION"
 
 bash "$ROOT/scripts/install-toolchain.sh"
 BLOOD_HEX_CODESIGN_ID="$(fork_identity_hash)" bash "$ROOT/scripts/bootstrap.sh"
-bash "$ROOT/scripts/test.sh"
-fork_build "$BASE_VERSION" "$NUMBER"
+bash "$ROOT/scripts/test-parallel.sh"
+fork_build "$VERSION" "$(git rev-list --count HEAD)"
 
 # The certificate's name and email are public by design; nothing else private is.
 if LC_ALL=C grep -raqE -- "-----BEGIN [A-Z ]*PRIVATE KEY-----" "$FORK_APP"; then
@@ -58,7 +56,9 @@ mkdir -p "$OUT/check"
 COPYFILE_DISABLE=1 tar --no-xattrs -czf "$OUT/$ASSET" -C "$(dirname "$FORK_APP")" "$(basename "$FORK_APP")"
 (cd "$OUT" && shasum -a 256 "$ASSET" > "$ASSET.sha256")
 tar -xzf "$OUT/$ASSET" -C "$OUT/check"
-codesign --verify --deep --strict "$OUT/check/Blood Hex.app"
+codesign --verify --deep --strict "$OUT/check/Hex.app"
+[ "$(ls -A "$OUT/check")" = "Hex.app" ] || { echo "release: Hex.app must be the only top-level entry." >&2; exit 1; }
+"$OUT/check/Hex.app/Contents/MacOS/hex" --version
 rm -rf "$OUT/check"
 
 if [ "$DRY_RUN" = 1 ]; then
@@ -66,5 +66,5 @@ if [ "$DRY_RUN" = 1 ]; then
   exit 0
 fi
 gh release create "$TAG" "$OUT/$ASSET" "$OUT/$ASSET.sha256" -R "$REPO" --target "$HEAD_SHA" --latest \
-  --title "Blood Hex $BASE_VERSION-ren.$NUMBER" \
-  --notes "Personal build of Blood Hex for Apple silicon, macOS 15 or later. Signed with an Apple Development certificate and not notarized, so download it with curl, gh or mise rather than a browser."
+  --title "Hex $VERSION" \
+  --notes "Personal build of Hex for Apple silicon, macOS 15 or later. Signed with an Apple Development certificate and not notarized, so download it with curl, gh or mise rather than a browser."
