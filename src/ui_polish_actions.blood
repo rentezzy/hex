@@ -333,6 +333,18 @@ priv fn apply_extra_settings_action(mut app: LiveRuntime, act: ExtraSettingsActi
             app.history.status_note = if ok { "Copied agent prompt" } else { "Copy failed" }
         }
         ExtraSettingsAction.ImportFromHex => run_ui_import_from_hex(mut app, mut db)
+        ExtraSettingsAction.ToggleAirpodsHighQuality => {
+            app.settings.bluetooth.airpods_high_quality = !app.settings.bluetooth.airpods_high_quality
+            save_bool_setting(mut db, BT_KEY_HIGH_QUALITY, app.settings.bluetooth.airpods_high_quality)
+        }
+        ExtraSettingsAction.ToggleBluetoothWarm => {
+            app.settings.bluetooth.keep_mic_warm = !app.settings.bluetooth.keep_mic_warm
+            save_bool_setting(mut db, BT_KEY_WARM, app.settings.bluetooth.keep_mic_warm)
+        }
+        ExtraSettingsAction.SetBluetoothTimeout { minutes } => {
+            app.settings.bluetooth.warm_timeout_min = minutes
+            save_setting_quiet(mut db, BT_KEY_TIMEOUT, "${minutes}")
+        }
     }
     if app.hud.haptics_enabled { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
     app.history.dirty = true

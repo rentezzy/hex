@@ -1,0 +1,34 @@
+/// Tests can never reach a real headset: only the live layer names the hardware service, only the live loop
+/// provides that layer, and no test file mentions either. `hfp_mac.m` also stays inert outside an
+/// app bundle (`libs/hex_host/mac/tests/hfp_host_tests.m`).
+namespace hex
+
+test "only the live app can reach the Stereo HFP hardware" {
+    // Spelled apart so this file does not name them.
+    let host = "Hfp${"Host"}"
+    let layer = "Live${"HfpHw"}"
+    let may_name_host: Vec<str> = ["src/host/hfp_mac.blood", "src/bluetooth/live.blood", "src/live/app.blood", "src/main.blood", "cmd/hex/main.blood", "libs/hex_host/hfp.blood"]
+    let may_name_layer: Vec<str> = ["src/host/hfp_mac.blood", "src/bluetooth/live.blood"]
+    provide { std.sys.Host } {
+        let stack: Vec<str> = ["src", "cmd", "libs/hex_host", "tools"]
+        let named: u64 = 0
+        while !stack.is_empty() {
+            let dir = stack.pop() ?? ""
+            for e in std.sys.Fs.list(dir)? {
+                let path = "${dir}/${e.name}"
+                if e.kind is std.sys.FileKind.Dir {
+                    if e.name != "node_modules" && e.name != "vendor" { stack.push(path) }
+                    continue
+                }
+                if !e.name.ends_with(".blood") { continue }
+                let txt = std.sys.Fs.read_text(path)?
+                if txt.contains(host) {
+                    named += 1
+                    assert may_name_host.contains(path) && !path.ends_with("_tests.blood")
+                }
+                if txt.contains(layer) { assert may_name_layer.contains(path) }
+            }
+        }
+        assert named >= 2
+    }
+}

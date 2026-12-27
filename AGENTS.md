@@ -8,6 +8,7 @@ Native voice dictation and transcription app written in **Blood** (`anomalyco/he
 - `./ship` builds, signs, installs, and relaunches `/Applications/Hex.app` in the background (`--build-only` installs nothing). `./release` tests, builds, and publishes the next `v4.0.x` with `Hex-macos-arm64.tar.gz` to the fork's GitHub Releases (`--dry-run` only packages).
 - Both sign with the owner's Apple Development certificate (`scripts/fork.sh`). Upstream's auto-updater stays off (`UPDATER_FORK_DISABLED`), because it would replace the fork with upstream's build.
 - The released app is `Hex.app` with bundle ID `anomaly.hex` and its CLI at `Contents/MacOS/hex`. The owner's `mise` installer depends on those names, on `Hex.app` at the top of the archive, and on plain `v4.0.x` tags.
+- Bluetooth audio (`src/bluetooth/`) switches supported AirPods to 48 kHz Stereo HFP while Hex records. The policy is a pure state machine over the `HfpHw` service; `src/host/hfp_mac.blood` and `libs/hex_host/mac/hfp_mac.m` are its only hardware layer, and `hardware_guard_tests.blood` keeps tests off it.
 - `scripts/test-parallel.sh` runs everything `scripts/test.sh` runs, sharded.
 
 ## Quick Start

@@ -44,6 +44,9 @@ priv enum ExtraSettingsAction {
     RunOnboarding
     CopyAgentPrompt
     ImportFromHex
+    ToggleAirpodsHighQuality
+    ToggleBluetoothWarm
+    SetBluetoothTimeout { minutes: u32 }
 }
 
 priv const sex_stop_phrases: [str; 4] = [

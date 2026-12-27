@@ -1,0 +1,110 @@
+/// The Bluetooth audio settings section, its persisted keys, and `ctl`.
+namespace hex
+
+priv fn bv_snap(high_quality: bool, warm: bool) -> SettingsSnap {
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    snap.bluetooth_available = true
+    snap.bluetooth = BluetoothSettings { airpods_high_quality: high_quality, keep_mic_warm: warm }
+    snap
+}
+
+priv fn bv_click(snap: SettingsSnap, i: u64) -> HistoryUiAction {
+    let st = HistoryUiState.new()
+    st.height = 2_400.0
+    let lay = general_layout(st.width, snap, general_open_target(st))
+    let sw = row_switch_rect(group_row_rect(bt_card(lay.prefs, snap), i, DS_DESC_ROW_H))
+    general_click(mut st, snap, sw.x + sw.w * 0.5, sw.y + sw.h * 0.5)
+}
+
+test "the section owns Avoid Bluetooth mic and shows a row only for what is on" {
+    let off = bv_snap(false, false)
+    assert bt_row_count(off) == 3 && general_pref_count(off) == 4
+    for i in 0..general_pref_count(off) { assert !(general_pref_kind_for(off, i) is .AvoidBluetooth) }
+    assert general_pref_kind_for(off, 2) == .KeepMicOpen && general_pref_kind_for(off, 3) == .KeepAudio
+    assert bt_row_at(off, 0) == .Avoid && bt_row_at(off, 1) == .HighQuality && bt_row_at(off, 2) == .Warm
+    let on = bv_snap(true, true)
+    assert bt_row_count(on) == 5
+    assert bt_row_at(on, 2) == .Status && bt_row_at(on, 3) == .Warm && bt_row_at(on, 4) == .Timeout
+    let warm = bv_snap(false, true)
+    assert bt_row_count(warm) == 4 && bt_row_at(warm, 2) == .Warm && bt_row_at(warm, 3) == .Timeout
+    // Elsewhere the page is exactly as before.
+    let plain = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    let r = ui.Rect.new(10.0, 20.0, 300.0, 40.0)
+    assert bt_row_count(plain) == 0 && bt_anchor(r, plain).y == 20.0
+}
+
+test "each control clicks through the General pane" {
+    let snap = bv_snap(true, true)
+    assert bv_click(snap, 0) == .ToggleAvoidBtHfp
+    assert bv_click(snap, 1) == .ExtraSettings { act: .ToggleAirpodsHighQuality }
+    assert bv_click(snap, 2) == .None
+    assert bv_click(snap, 3) == .ExtraSettings { act: .ToggleBluetoothWarm }
+    let st = HistoryUiState.new()
+    st.height = 2_400.0
+    let lay = general_layout(st.width, snap, general_open_target(st))
+    let labels = bt_timeout_labels()
+    let row = group_row_rect(bt_card(lay.prefs, snap), 4, DS_DESC_ROW_H)
+    let seg = row_segmented_rect(row, labels)
+    for i in 0..4u64 {
+        let act = general_click(mut st, snap, segment_x(seg, labels, i) + 8.0, row.y + row.h * 0.5)
+        assert act == .ExtraSettings { act: .SetBluetoothTimeout { minutes: BT_WARM_TIMEOUTS_MIN[i] } }
+    }
+    // The sections below moved down with it and still take clicks.
+    let out = extra_settings_output_card(bt_anchor(lay.prefs, snap))
+    assert out.y >= row.y + row.h
+    let sw = row_switch_rect(group_row_rect(out, 0, DS_DESC_ROW_H))
+    assert general_click(mut st, snap, sw.x + 4.0, sw.y + 4.0) == .ExtraSettings { act: .ToggleCommands }
+}
+
+test "the Status row names every state" {
+    let states: Vec<(BluetoothStatus, str, str)> = [
+        (BluetoothStatus.Active { khz: 48 }, "Active · 48 kHz", "active-48khz"),
+        (BluetoothStatus.Idle, "Idle", "idle"),
+        (BluetoothStatus.WaitingForPlayback, "Waiting for a pause", "waiting"),
+        (BluetoothStatus.LowStereo, "24 kHz", "low-stereo"),
+        (BluetoothStatus.BlockedByMacos, "Blocked by macOS", "blocked"),
+    ]
+    for s in states {
+        let snap = bv_snap(true, false)
+        snap.bluetooth_status = s.0
+        let fb = ui.engine.FrameBuffers.new()
+        let tb: Vec<u8> = []
+        let card = ui.Rect.new(0.0, 0.0, 480.0, 10.0)
+        let clip = ui.Rect.new(0.0, 0.0, 480.0, 900.0)
+        draw_bluetooth_settings(mut fb, mut tb, card, snap, CompanionAnim.at_rest(snap, .Closed), Pointer {}, clip, Palette.dark())
+        let drawn = std.text.from_utf8(tb) ?? ""
+        assert drawn.contains(s.1) && drawn.contains(bt_status_detail(s.0))
+        assert bt_status_slug(s.0) == s.2
+    }
+}
+
+test "the settings default off, validate, persist, and round-trip through ctl" {
+    assert (BluetoothSettings {}) == BluetoothSettings { airpods_high_quality: false, keep_mic_warm: false, warm_timeout_min: 10 }
+    assert validate_setting_kv("airpods_high_quality", "on") == .Ok("1")
+    assert validate_setting_kv("keep_bluetooth_mic_warm", "maybe") is .Err
+    assert validate_setting_kv("bluetooth_warm_timeout_minutes", "Never") == .Ok("0")
+    assert validate_setting_kv("bluetooth_warm_timeout_minutes", "7") is .Err
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-bt-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        assert app.settings.bluetooth == BluetoothSettings {}
+        let reload = false
+        assert ctl_get_setting(app, "airpods_high_quality", mut db) == "0\n"
+        assert ctl_get_setting(app, "bluetooth_warm_timeout_minutes", mut db) == "10\n"
+        assert ctl_set_setting(mut app, "airpods_high_quality", "on", false, 0, mut db, mut reload) == "ok airpods_high_quality=1\n"
+        assert ctl_set_setting(mut app, "keep_bluetooth_mic_warm", "1", false, 0, mut db, mut reload) == "ok keep_bluetooth_mic_warm=1\n"
+        assert ctl_set_setting(mut app, "bluetooth_warm_timeout_minutes", "never", false, 0, mut db, mut reload) == "ok bluetooth_warm_timeout_minutes=0\n"
+        let want = BluetoothSettings { airpods_high_quality: true, keep_mic_warm: true, warm_timeout_min: 0 }
+        assert app.settings.bluetooth == want && load_bluetooth_settings(mut db) == want
+        let json = ctl_format_state_or_settings_json(app, 0, 48_000, false)
+        assert json.contains("\"airpods_high_quality\":true,\"keep_bluetooth_mic_warm\":true,\"bluetooth_warm_timeout_minutes\":0")
+        assert ctl_format_state_or_settings_json(app, 0, 48_000, true).contains("\"bluetooth_audio\":\"off\"")
+        let _ = std.json.decode<std.json.Value>(json)?
+        // A hand-edited timeout reads as the default.
+        history_set_setting(mut db, "bluetooth_warm_timeout_minutes", "7")?
+        assert load_bluetooth_settings(mut db).warm_timeout_min == 10
+    }
+}

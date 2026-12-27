@@ -1,0 +1,128 @@
+/// Settings, General: the Bluetooth audio section (macOS). Avoid Bluetooth mic, High-quality AirPods
+/// audio with its live Status row, and the warm headset microphone with its timeout. It sits between
+/// Preferences and Output. Shared geometry for drawing and hit-testing.
+namespace hex
+
+@derive(Copy, Eq, Show)
+priv enum BtRow {
+    Avoid
+    HighQuality
+    Status
+    Warm
+    Timeout
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bt_row_count(snap: SettingsSnap) -> u64 {
+    if !snap.bluetooth_available { return 0 }
+    3 + (if snap.bluetooth.airpods_high_quality { 1 } else { 0 }) + (if snap.bluetooth.keep_mic_warm { 1 } else { 0 })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bt_row_at(snap: SettingsSnap, i: u64) -> BtRow {
+    if i == 0 { return .Avoid }
+    if i == 1 { return .HighQuality }
+    let k = if snap.bluetooth.airpods_high_quality { i } else { i + 1 }
+    if k == 2 { .Status } else if k == 3 { .Warm } else { .Timeout }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bt_card(prefs: ui.Rect, snap: SettingsSnap) -> ui.Rect {
+    ui.Rect.new(prefs.x, prefs.y + prefs.h + DS_SECTION_GAP, prefs.w, bt_row_count(snap).to_f32() * DS_DESC_ROW_H)
+}
+
+/// The card the following sections hang below: this one, or Preferences where there is none.
+@budget(max_heap_allocs: 0)
+priv fn bt_anchor(prefs: ui.Rect, snap: SettingsSnap) -> ui.Rect {
+    if bt_row_count(snap) == 0 { prefs } else { bt_card(prefs, snap) }
+}
+
+priv fn bt_timeout_labels() -> Vec<str> {
+    ["5 min", "10 min", "30 min", "Never"]
+}
+
+priv fn bt_status_label(s: BluetoothStatus) -> str {
+    match s {
+        .Off => "Off"
+        .Idle => "Idle"
+        .Active { khz } => "Active · ${khz} kHz"
+        .WaitingForPlayback => "Waiting for a pause"
+        .LowStereo => "24 kHz"
+        .BlockedByMacos => "Blocked by macOS"
+    }
+}
+
+priv fn bt_status_detail(s: BluetoothStatus) -> str {
+    match s {
+        .Off | .Active { .. } => ""
+        .Idle => "Switches to 48 kHz when Hex uses the AirPods mic"
+        .WaitingForPlayback => "Switches when playback on the AirPods pauses"
+        .LowStereo => "Hex tries 48 kHz again at the next pause"
+        .BlockedByMacos => "Often caused by a Bluetooth mouse or keyboard"
+    }
+}
+
+priv fn bt_status_color(s: BluetoothStatus, pal: Palette) -> ui.Color {
+    match s {
+        .Off | .Idle => pal.label_tertiary
+        .Active { .. } => pal.status_ok
+        .WaitingForPlayback | .LowStereo => pal.warning
+        .BlockedByMacos => pal.danger
+    }
+}
+
+priv fn bt_settings_click(prefs: ui.Rect, snap: SettingsSnap, x: f32, y: f32) -> Option<HistoryUiAction> {
+    let card = bt_card(prefs, snap)
+    for i in 0..bt_row_count(snap) {
+        let row = group_row_rect(card, i, DS_DESC_ROW_H)
+        match bt_row_at(snap, i) {
+            .Avoid => if sex_switch_hit(row, x, y) { return .Some(.ToggleAvoidBtHfp) }
+            .HighQuality => if sex_switch_hit(row, x, y) { return .Some(.ExtraSettings { act: .ToggleAirpodsHighQuality }) }
+            .Warm => if sex_switch_hit(row, x, y) { return .Some(.ExtraSettings { act: .ToggleBluetoothWarm }) }
+            .Status => ()
+            .Timeout => {
+                let labels = bt_timeout_labels()
+                if segment_at(slop(row_segmented_rect(row, labels), 3.0), labels, x, y) is .Some(seg) {
+                    return .Some(.ExtraSettings { act: .SetBluetoothTimeout { minutes: BT_WARM_TIMEOUTS_MIN[seg] } })
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn draw_bt_status_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, status: BluetoothStatus, clip: ui.Rect, pal: Palette) {
+    let label = bt_status_label(status)
+    let value_w = approx_text_w(label, DS_FONT_BODY) * 1.05
+    let right = row.x + row.w - DS_ROW_PX
+    let cy = row.y + row.h * 0.5
+    let dot_x = right - value_w - DS_SPACE_2 - 3.0
+    draw_row_icon_text(mut fb, mut tb, row, dot_x - DS_SPACE_3 - row.x - DS_ROW_PX, clip, "info.circle", "Status", bt_status_detail(status), pal)
+    push_text(mut fb, mut tb, text_line(right - value_w, cy, value_w, DS_FONT_BODY), clip, label, DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_RIGHT, pal.label_primary)
+    draw_status_dot(mut fb, dot_x, cy, clip, bt_status_color(status, pal))
+}
+
+priv fn draw_bluetooth_settings(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, prefs: ui.Rect, snap: SettingsSnap, anim: CompanionAnim, ptr: Pointer, clip: ui.Rect, pal: Palette) {
+    let n = bt_row_count(snap)
+    if n == 0 { return }
+    let card = bt_card(prefs, snap)
+    draw_section_label(mut fb, mut tb, card, clip, "Bluetooth audio", pal)
+    draw_group(mut fb, card, clip, pal)
+    draw_group_separators(mut fb, card, n, DS_DESC_ROW_H, clip, pal)
+    for i in 0..n {
+        let row = group_row_rect(card, i, DS_DESC_ROW_H)
+        match bt_row_at(snap, i) {
+            .Avoid => sex_draw_toggle_row(mut fb, mut tb, row, clip, "antenna.radiowaves.left.and.right", "Avoid Bluetooth mic", "Keeps headsets out of call-quality audio", anim.avoid_bt_hfp, ptr, pal)
+            .HighQuality => sex_draw_toggle_row(mut fb, mut tb, row, clip, "airpods.pro", "High-quality AirPods audio", "48 kHz stereo while Hex records, on AirPods Pro 2, AirPods 4, and later", anim.bt_high_quality, ptr, pal)
+            .Status => draw_bt_status_row(mut fb, mut tb, row, snap.bluetooth_status, clip, pal)
+            .Warm => sex_draw_toggle_row(mut fb, mut tb, row, clip, "mic", "Keep Bluetooth mic warm", "Starts right away, with no mic indicator while idle", anim.bt_warm, ptr, pal)
+            .Timeout => {
+                let labels = bt_timeout_labels()
+                let seg = row_segmented_rect(row, labels)
+                draw_row_icon_text(mut fb, mut tb, row, seg.x - DS_SPACE_3 - row.x - DS_ROW_PX, clip, "timer", "Warm timeout", "Lets go once you're away and nothing plays", pal)
+                let hov: Option<u64> = if ptr.on(seg) is .Idle { .None } else { segment_at(seg, labels, ptr.hover_x, ptr.hover_y) }
+                draw_segmented(mut fb, mut tb, seg, clip, labels, anim.bt_timeout.x, Option<u64>.None, hov, pal.control_well, pal)
+            }
+        }
+    }
+}

@@ -58,6 +58,9 @@ pub struct CompanionAnim {
     priv hud_style: Spring = Spring {}
     priv avoid_bt_hfp: Spring = Spring {}
     priv keep_mic_open: Spring = Spring {}
+    priv bt_high_quality: Spring = Spring {}
+    priv bt_warm: Spring = Spring {}
+    priv bt_timeout: Spring = Spring {}
     priv save_audio: Spring = Spring {}
     priv commands: Spring = Spring {}
     priv continuation: Spring = Spring {}
@@ -150,6 +153,9 @@ pub fn CompanionAnim.at_rest(snap: SettingsSnap, picker: GeneralPicker) -> Compa
         hud_style: Spring { x: hud_style_index(snap.hud_visible, snap.live_preview).to_f32(), v: 0.0 },
         avoid_bt_hfp: Spring { x: on_f(snap.avoid_bt_hfp), v: 0.0 },
         keep_mic_open: Spring { x: on_f(snap.keep_mic_open), v: 0.0 },
+        bt_high_quality: Spring { x: on_f(snap.bluetooth.airpods_high_quality), v: 0.0 },
+        bt_warm: Spring { x: on_f(snap.bluetooth.keep_mic_warm), v: 0.0 },
+        bt_timeout: Spring { x: (bt_timeout_index(snap.bluetooth.warm_timeout_min) ?? 1).to_f32(), v: 0.0 },
         save_audio: Spring { x: on_f(snap.save_audio_enabled), v: 0.0 },
         commands: Spring { x: on_f(snap.commands_enabled), v: 0.0 },
         continuation: Spring { x: on_f(snap.ax_continuation_enabled), v: 0.0 },
@@ -221,6 +227,9 @@ pub fn HistoryUiState.step_anim(mut st: HistoryUiState, dt_s: f32, snap: Setting
     if a.hud_style.step(goal.hud_style.x, DS_ANIM_THUMB_OMEGA, dt) { live = true }
     if a.avoid_bt_hfp.step(goal.avoid_bt_hfp.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }
     if a.keep_mic_open.step(goal.keep_mic_open.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }
+    if a.bt_high_quality.step(goal.bt_high_quality.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }
+    if a.bt_warm.step(goal.bt_warm.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }
+    if a.bt_timeout.step(goal.bt_timeout.x, DS_ANIM_THUMB_OMEGA, dt) { live = true }
     if a.save_audio.step(goal.save_audio.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }
     if a.commands.step(goal.commands.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }
     if a.continuation.step(goal.continuation.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }
