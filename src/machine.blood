@@ -61,7 +61,8 @@ priv struct DictationConfig {
     /// runs authoritative whole-clip offline decode (0 streaming cutoffs + full sentence context).
     draft_stream_only: bool = false
     /// Minimum peak linear level required to bother running ASR (unless speech frames triggered).
-    min_peak_level: f32 = 0.002
+    /// Low enough for a whisper; `dictation_has_speech` judges everything above it.
+    min_peak_level: f32 = 0.001
     toggle_stop_immediately: bool = false
 }
 

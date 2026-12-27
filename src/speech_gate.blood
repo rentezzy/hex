@@ -7,7 +7,7 @@ priv const WHISPER_MIN_RUN: u64 = 6            // 120 ms: longer than a key clic
 priv const WHISPER_OVER_ROOM: f32 = 2.5f32     // +8 dB; steady noise stays within about 2 dB of its own floor
 priv const WHISPER_MIN_RMS: f32 = 0.0006f32    // -64 dBFS
 
-/// True when a run of frames stands clear of the clip's own quiet frames (its 10th percentile).
+/// True when a run of frames stands clear of the clip's own quiet frames (its 3rd percentile).
 /// Measuring against the clip rather than a fixed level hears a whisper in a silent room and still
 /// refuses a fan, hiss or hum at any volume.
 priv fn audio_has_whisper(pcm: [f32]) -> bool {
@@ -21,7 +21,7 @@ priv fn audio_has_whisper(pcm: [f32]) -> bool {
     ranked.sort_unstable_by { a, b =>
         if a < b { .Less } else if a > b { .Greater } else { .Equal }
     }
-    let bar = hex_dsp.f32_max(ranked[n / 10] * WHISPER_OVER_ROOM, WHISPER_MIN_RMS)
+    let bar = hex_dsp.f32_max(ranked[n * 3 / 100] * WHISPER_OVER_ROOM, WHISPER_MIN_RMS)
     let run: u64 = 0
     for level in levels {
         run = if level >= bar { run + 1 } else { 0 }
