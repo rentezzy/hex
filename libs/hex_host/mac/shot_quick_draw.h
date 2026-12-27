@@ -294,10 +294,16 @@ static NSMutableSet<HexQuickDraw *> *g_qd_open = nil; // main thread
     if (e.keyCode == 36 || e.keyCode == 76) { if (!e.isARepeat) [self save]; return YES; }
     return NO;
 }
+- (void)hush {
+    if (!note) return;
+    [panel removeChildWindow:note];
+    [note orderOut:nil];
+    note = nil;
+}
 - (void)save {
     if (saving) return;
     saving = YES;
-    [note orderOut:nil];
+    [self hush];
     [ink end];
     NSMutableArray<SeMark *> *marks = [NSMutableArray array];
     for (SeMark *m in ink->marks) [marks addObject:[m copy]];
@@ -326,6 +332,7 @@ static NSMutableSet<HexQuickDraw *> *g_qd_open = nil; // main thread
     [self shut];
 }
 - (void)say:(NSString *)words {
+    [self hush];
     CGFloat w = hg_text_w(words, HG_F_BODY) + 32.0;
     NSRect at = panel.frame, room = panel.screen ? panel.screen.visibleFrame : at;
     CGFloat x = fmax(NSMinX(room) + 8.0, fmin(NSMidX(at) - w * 0.5, NSMaxX(room) - w - 8.0));
@@ -351,7 +358,7 @@ static NSMutableSet<HexQuickDraw *> *g_qd_open = nil; // main thread
 }
 - (void)shut {
     panel.onKey = nil;
-    if (note) { [panel removeChildWindow:note]; [note orderOut:nil]; note = nil; }
+    [self hush];
     [panel orderOut:nil];
     [NSCursor.arrowCursor set];
     [g_qd_open removeObject:self];

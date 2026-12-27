@@ -219,7 +219,7 @@ pub fn AnnotTextArea.settle(mut a: AnnotTextArea, view_h: f32) {
 /// The last place a caret can stand on line `i`: a wrapped line's end is the next one's start.
 pub fn AnnotTextArea.line_end(a: AnnotTextArea, i: u64) -> u64 {
     let l = a.lines[i]
-    if i + 1 < a.lines.len() && a.lines[i + 1].start == l.end && l.end > l.start { a.text.prev_grapheme(l.end) } else { l.end }
+    if i + 1 < a.lines.len() && a.lines[i + 1].start == l.end && l.end > l.start { a.shown().prev_grapheme(l.end) } else { l.end }
 }
 
 pub fn AnnotTextArea.on_line(a: AnnotTextArea, i: u64, x: f32) -> u64 {
@@ -265,6 +265,8 @@ pub fn AnnotTextArea.key(mut a: AnnotTextArea, ev: ui.engine.HostEvent) -> ui.Fi
     }
     if ev.kind != ui.engine.EV_KEY { return .Pass }
     let key = ui.engine.mac_key(ev.a)
+    // The input method owns the caret while it composes.
+    if a.marked.len() > 0 && (key is .Up || key is .Down || ui.edit_key(key, mods) is ui.EditKey.Move) { return .Handled }
     if (key is .Up || key is .Down) && !mods.ctrl && !mods.opt {
         let down = key is .Down
         if mods.cmd {
