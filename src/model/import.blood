@@ -46,7 +46,7 @@ priv fn import_model_file(src: str, dir: str) -> Result<str, str> needs { std.sy
         .Ok(dest)
     } catch {
         std.sys.IoError { .. } => {
-            let _ = try std.sys.Fs.remove(part)
+            dta_remove_quiet(part)
             .Err("Could not copy the model")
         }
     }
