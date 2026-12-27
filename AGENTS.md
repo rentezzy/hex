@@ -2,6 +2,12 @@
 
 Native voice dictation and transcription app written in **Blood** (`anomalyco/hex`, `blood` branch; Hex 3 in Rust lives on `dev`). Open pull requests for Blood Hex against `blood`.
 
+## This Fork
+
+- `dev` is a personal macOS fork that tracks `anomalyco/hex` `blood`. Commit on `dev`, push to `origin`, and merge `upstream/blood` regularly, so keep upstream files in place unless a change needs them. The earlier Rust fork is archived at the `rust-archive` tag.
+- `./ship` builds, signs, installs, and relaunches `/Applications/Blood Hex.app` in the background (`--no-launch` only installs). It never touches `/Applications/Hex.app`. `./release` tests, builds, and publishes `Hex-macos-arm64.tar.gz` to the fork's GitHub Releases (`--dry-run` only packages).
+- Both sign with the owner's Apple Development certificate (`scripts/fork.sh`). Upstream's auto-updater stays off (`UPDATER_FORK_DISABLED`), because it would replace the fork with upstream's build.
+
 ## Quick Start
 
 ```sh
