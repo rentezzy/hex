@@ -8,32 +8,54 @@ priv fn mit_write(path: str, arch: str) -> bool needs { std.sys.Fs } {
     } catch { std.sys.IoError { .. } => false }
 }
 
-test "import_model_file copies a speech model, reuses it in place, and never overwrites" {
+priv fn mit_copy(src: str, dest: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.make_dir_all(path_dirname(dest))).is_ok() && (try std.sys.Fs.copy_file_with(src, mimp_part(dest), std.sys.CopyOptions {})).is_ok()
+}
+
+test "adding a model gives it its name once whole, reuses it in place, and never overwrites" {
     provide { std.sys.MemFs } {
         assert (try std.sys.Fs.make_dir_all("/src")).is_ok()
         assert mit_write("/src/whisper-mix.gguf", "cohere_v2")
-        let got = import_model_file("/src/whisper-mix.gguf", "/home/models")
-        assert got == .Ok("/home/models/whisper-mix.gguf")
-        assert mimp_size("/home/models/whisper-mix.gguf") == mimp_size("/src/whisper-mix.gguf")
-        assert mimp_size("/home/models/whisper-mix.gguf.partial") is .None
+        let dest = "/home/models/whisper-mix.gguf"
+        assert plan_model_add("/src/whisper-mix.gguf", "/home/models") is .Ok(plan) && plan.copy && plan.dest == dest
+        assert mit_copy("/src/whisper-mix.gguf", dest)
+        assert discover_models_in("", "", "/home").len() == 0
+        assert finish_model_copy(dest, true)
+        assert mimp_size(dest) == mimp_size("/src/whisper-mix.gguf") && mimp_size(mimp_part(dest)) is .None
         let listed = discover_models_in("", "", "/home")
         assert listed.len() == 1 && listed[0].display_name == "Custom"
-        assert import_model_file("/home/models/whisper-mix.gguf", "/home/models") == .Ok("/home/models/whisper-mix.gguf")
-        assert import_model_file("/src/whisper-mix.gguf", "/home/models") is .Err
+        assert plan_model_add(dest, "/home/models") is .Ok(again) && !again.copy
+        assert plan_model_add("/src/whisper-mix.gguf", "/home/models") is .Err
+        // One that took the name meanwhile stays, and the copy goes.
+        assert mit_copy("/src/whisper-mix.gguf", dest)
+        assert !finish_model_copy(dest, true)
+        assert mimp_size(dest) is .Some && mimp_size(mimp_part(dest)) is .None
     }
 }
 
-test "import_model_file refuses other files, broken headers, and models Hex can't run" {
+test "a model copy that failed or is cut short is removed" {
+    provide { std.sys.MemFs } {
+        assert (try std.sys.Fs.make_dir_all("/src")).is_ok()
+        assert mit_write("/src/mix.gguf", "cohere_v2")
+        assert mit_copy("/src/mix.gguf", "/home/models/mix.gguf")
+        assert !finish_model_copy("/home/models/mix.gguf", false)
+        assert mimp_size(mimp_part("/home/models/mix.gguf")) is .None
+        assert (try std.sys.write_text(mimp_part("/home/models/cut.gguf"), "GGUF")).is_ok()
+        assert !finish_model_copy("/home/models/cut.gguf", true)
+        assert mimp_size("/home/models/cut.gguf") is .None
+    }
+}
+
+test "adding a model refuses other files, broken headers, and models Hex can't run" {
     provide { std.sys.MemFs } {
         assert (try std.sys.Fs.make_dir_all("/src")).is_ok()
         assert mit_write("/src/notes.txt", "parakeet")
-        assert import_model_file("/src/notes.txt", "/m") is .Err
+        assert plan_model_add("/src/notes.txt", "/m") is .Err
         assert (try std.sys.write_text("/src/broken.gguf", "not a model, just some text here")).is_ok()
-        assert import_model_file("/src/broken.gguf", "/m") is .Err
+        assert plan_model_add("/src/broken.gguf", "/m") is .Err
         assert mit_write("/src/llama.gguf", "llama")
-        assert import_model_file("/src/llama.gguf", "/m") is .Err
-        assert import_model_file("/src/missing.gguf", "/m") is .Err
-        assert mimp_size("/m/llama.gguf") is .None
+        assert plan_model_add("/src/llama.gguf", "/m") is .Err
+        assert plan_model_add("/src/missing.gguf", "/m") is .Err
     }
 }
 
@@ -47,4 +69,24 @@ test "the model picker ends with an Add model file row" {
     assert r.y + r.h <= lay.model_list.y + lay.model_list.h
     assert general_click(mut st, snap, r.x + 50.0, r.y + 8.0) == .AddModelFile
     assert st.picker is .Closed
+}
+
+test "a picked link is copied as the file it points at" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("hex-model-copy-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let real = path_join(tmp.path(), "real.gguf")
+        let link = path_join(tmp.path(), "link.gguf")
+        let out = path_join(tmp.path(), "out.partial")
+        std.sys.write_text(real, "weights")?
+        std.sys.Fs.symlink(real, link)?
+        let made = host_spawn_file_copy(link, out)
+        let .Some(ch) = move made else {
+            assert false
+            return
+        }
+        assert ch.close_exit()? == std.sys.Exit.Code(0u8)
+        assert std.sys.Fs.read_text(out)? == "weights"
+        assert std.sys.Fs.lstat(out)?.kind is .File
+    }
 }

@@ -561,6 +561,17 @@ priv fn host_reset_accessibility(bundle_id: str) needs { std.sys.Process } {
     let _ = host_command_output("/usr/bin/tccutil", ["reset", "Accessibility", bundle_id.clone()])
 }
 
+/// Copies a file beside the app, following a link to what it points at. On macOS `-c` clones when the
+/// disk can.
+priv fn host_spawn_file_copy(src: str, dest: str) -> Option<std.sys.IoChild> needs { std.sys.Process } {
+    let args: Vec<str> = if std.os.macos() { ["-c", src.clone(), dest.clone()] } else { [src.clone(), dest.clone()] }
+    let cmd = std.sys.command("/bin/cp")
+    cmd.args = move args
+    try {
+        .Some(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?)
+    } catch { std.sys.IoError { .. } => .None }
+}
+
 /// Spawns the updater helper subprocess with a minimal clean environment and piped stdio.
 priv fn host_spawn_updater_helper(exe_path: str, move args: Vec<str>) -> Option<std.sys.IoChild>
     needs { std.sys.Process }

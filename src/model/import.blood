@@ -1,5 +1,5 @@
 /// "Add model file…" in the speech model picker: checks a GGUF the user picked, copies it into Hex's
-/// own models folder (`<home>/models`, an instant clone on APFS), and switches to it.
+/// own models folder (`<home>/models`, an instant clone on the same APFS disk), and switches to it.
 namespace hex
 
 priv fn draw_model_add_row(
@@ -22,47 +22,113 @@ priv fn mimp_size(path: str) -> Option<u64> needs { std.sys.Fs } {
     try { .Some(std.sys.Fs.stat(path)?.len) } catch { std.sys.IoError { .. } => .None }
 }
 
-/// Copies `src` into `dir` and returns where the model now lives. A file already in `dir` is used
-/// as it is, and a different file is never overwritten. The copy only takes its `.gguf` name once
-/// it is complete, so a scan cannot offer half a model.
-priv fn import_model_file(src: str, dir: str) -> Result<str, str> needs { std.sys.Fs } {
+/// Where a picked model goes, and whether it is already there.
+priv struct ModelAddPlan {
+    src: str
+    dest: str
+    copy: bool
+}
+
+/// A copy under way. It runs beside the live loop, because a model on another disk can be gigabytes.
+priv struct ModelAdd {
+    dest: str = ""
+}
+
+priv fn mimp_part(dest: str) -> str { "${dest}.partial" }
+
+/// Checks a picked file and names its place in `dir`. A file already in `dir` is used as it is, and a
+/// different one is never overwritten.
+priv fn plan_model_add(src: str, dir: str) -> Result<ModelAddPlan, str> needs { std.sys.Fs } {
     if !ends_with_ci(src, ".gguf") { return .Err("Choose a .gguf speech model") }
     if validate_gguf_model_file(src) is .Err(reason) { return .Err("Can't use this file: ${reason}") }
-    if model_family_from_meta(read_gguf_model_meta(src), src) is .Unknown {
+    let name = path_basename(src)
+    if is_auxiliary_gguf(name) || model_family_from_meta(read_gguf_model_meta(src), src) is .Unknown {
         return .Err("This isn't a speech model Hex can run")
     }
-    let name = path_basename(src)
-    if is_auxiliary_gguf(name) { return .Err("This isn't a speech model Hex can run") }
     let dest = path_join(dir, name)
-    if path_eq(src, dest) { return .Ok(dest) }
+    if path_eq(src, dest) { return .Ok(ModelAddPlan { src: src.clone(), dest, copy: false }) }
     if mimp_size(dest) is .Some {
         return .Err("A model named ${format_single_line(name, 40)} is already added. Rename the new file first")
     }
-    let part = "${dest}.partial"
-    try {
-        std.sys.Fs.make_dir_all(dir)?
-        let _ = std.sys.Fs.copy_file_with(src, part, std.sys.CopyOptions {})?
-        std.sys.Fs.rename(part, dest)?
-        .Ok(dest)
-    } catch {
-        std.sys.IoError { .. } => {
-            dta_remove_quiet(part)
-            .Err("Could not copy the model")
+    .Ok(ModelAddPlan { src: src.clone(), dest, copy: true })
+}
+
+/// Gives a finished copy its `.gguf` name, so a scan never offers half a model. A copy that isn't
+/// whole, or whose name was taken meanwhile, is removed.
+priv fn finish_model_copy(dest: str, copied: bool) -> bool needs { std.sys.Fs } {
+    let part = mimp_part(dest)
+    if copied && mimp_size(dest) is .None && !(validate_gguf_model_file(part) is .Err) {
+        if (try std.sys.Fs.rename(part, dest)).is_ok() { return true }
+    }
+    dta_remove_quiet(part)
+    false
+}
+
+priv fn mimp_note(mut app: LiveRuntime, note: str) {
+    app.history.status_note = note.clone()
+    app.history.dirty = true
+}
+
+priv fn mimp_use(mut app: LiveRuntime, dest: str) needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+    app.history.models = discover_models_in(app.settings.model_path, live_hex_models_dir(app.settings), app.settings.blood_hex_home)
+    app.menu.last_refresh_ns = 0
+    let _ = stage_model_swap(dest, mut app.models, mut app.settings, mut app.history)
+}
+
+/// Asks for a file and either switches to it or leaves its copy for `step_model_add`.
+priv fn add_live_model_file(mut app: LiveRuntime) needs { hex_host.StatusHost, hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+    if app.model_add_src.len() > 0 || app.model_add.dest.len() > 0 {
+        mimp_note(mut app, "Still adding the last model…")
+        return
+    }
+    let .Some(src) = host_pick_open_file("Add Speech Model", "gguf") else { return }
+    match plan_model_add(src, path_join(app.settings.blood_hex_home, "models")) {
+        .Ok(plan) => if plan.copy {
+            app.model_add_src = plan.src.clone()
+            app.model_add.dest = plan.dest.clone()
+            mimp_note(mut app, "Adding ${format_single_line(path_basename(plan.dest), 40)}…")
+        } else {
+            mimp_use(mut app, plan.dest)
         }
+        .Err(e) => mimp_note(mut app, e)
     }
 }
 
-priv fn add_live_model_file(mut app: LiveRuntime) needs { hex_host.StatusHost, hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
-    let .Some(src) = host_pick_open_file("Add Speech Model", "gguf") else { return }
-    match import_model_file(src, path_join(app.settings.blood_hex_home, "models")) {
-        .Ok(dest) => {
-            app.history.models = discover_models_in(app.settings.model_path, live_hex_models_dir(app.settings), app.settings.blood_hex_home)
-            app.menu.last_refresh_ns = 0
-            let _ = stage_model_swap(dest, mut app.models, mut app.settings, mut app.history)
+/// Starts a picked model's copy, and switches to it once it is whole.
+priv fn step_model_add(mut app: LiveRuntime, move child_in: Option<std.sys.IoChild>) -> Option<std.sys.IoChild>
+    needs { hex_host.AsrHost, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+{
+    if app.model_add_src.len() > 0 {
+        if move child_in is .Some(stale) { stale.abort() }
+        let src = std.mem.take(mut app.model_add_src)
+        let dest = app.model_add.dest.clone()
+        let made = (try std.sys.Fs.make_dir_all(path_dirname(dest))).is_ok()
+        dta_remove_quiet(mimp_part(dest))
+        let child = if made { host_spawn_file_copy(src, mimp_part(dest)) } else { Option<std.sys.IoChild>.None }
+        if child is .None {
+            app.model_add.dest = ""
+            mimp_note(mut app, "Could not copy the model")
         }
-        .Err(e) => {
-            app.history.status_note = e
-            app.history.dirty = true
+        return child
+    }
+    if move child_in is .Some(ch) {
+        let exited = try { ch.try_wait()? } catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
+        let .Some(status) = exited else { return .Some(ch) }
+        let _ = (try ch.close_exit()).is_ok()
+        let dest = std.mem.take(mut app.model_add.dest)
+        if finish_model_copy(dest, status is std.sys.Exit.Code(0u8)) {
+            mimp_use(mut app, dest)
+        } else {
+            mimp_note(mut app, "Could not copy the model")
         }
+    }
+    .None
+}
+
+/// Quitting: an unfinished copy goes, and the picked file is untouched.
+priv fn finish_model_add_on_exit(mut app: LiveRuntime, move child: Option<std.sys.IoChild>) needs { std.sys.Fs, std.sys.Process } {
+    if move child is .Some(ch) {
+        ch.abort()
+        dta_remove_quiet(mimp_part(app.model_add.dest))
     }
 }

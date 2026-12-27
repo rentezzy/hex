@@ -104,6 +104,9 @@ priv struct LiveRuntime {
     pending_cleanup: Option<PendingCleanup> = Option<PendingCleanup>.None
     audio: AudioPipeline
     bt: BluetoothAudio = BluetoothAudio {}
+    model_add: ModelAdd = ModelAdd {}
+    /// Picked for "Add model file…", until its copy starts.
+    model_add_src: str = ""
     chunks: ChunkDecodeQueue
     retranscribe: Option<HistoryDecode> = Option<HistoryDecode>.None
     pauses: LivePauseCapture
@@ -290,6 +293,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     init_updater(mut app, mut db, db_path, host_now_ns())
     app.scripting = init_live_scripting(launch.home_dir, db_path, env_or("HEX_CONFIG_DIR", ""))
     let upd_child: Option<std.sys.IoChild> = .None
+    let model_child: Option<std.sys.IoChild> = .None
     defer {
         app.panel.close()
         host_jsc_unload()
@@ -577,6 +581,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         step_blood_shot_editor(mut app, cap_now_ms)
         step_live_paste_picker(mut app, mut db, now_ns, cap_now_ms.to_i64())
         step_model_downloads(mut app)
+        model_child = step_model_add(mut app, move model_child)
         step_live_drop_transcribe(mut app, now_ns)
         upd_child = step_updater(mut app, move upd_child, now_ns)
         // Pre-decode pause-sealed spans when offline, using a separate draft, or restarting a single draft stream.
@@ -645,5 +650,6 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     host_hotkey_stop(hk)
     if app.history_open { app.companion.close() }
     finish_updater_on_exit(mut app, move upd_child)
+    finish_model_add_on_exit(mut app, move model_child)
     0u8
 }
