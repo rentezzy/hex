@@ -7,6 +7,9 @@ priv const UPD_CHILD_NONE: u8 = 0
 priv const UPD_CHILD_CHECK: u8 = 1
 priv const UPD_CHILD_STAGE: u8 = 2
 
+/// This fork publishes its own builds, and upstream's updater would replace them with upstream's.
+priv const UPDATER_FORK_DISABLED: bool = true
+
 priv struct UpdaterRuntime {
     enabled: bool = false
     bundle_path: str = ""
@@ -40,6 +43,7 @@ priv fn updater_load_bucket(mut db: bsqlite.Database) -> u8 needs { std.sys.Fs, 
 priv fn init_updater(mut app: LiveRuntime, mut db: bsqlite.Database, db_path: str, now_ns: u64)
     needs { hex_host.PasteHost, std.sys.Fs, std.sys.Random }
 {
+    if UPDATER_FORK_DISABLED { return }
     let bid = host_bundle_id()
     let bpath = host_bundle_path()
     let exe = host_bundle_executable_path()
