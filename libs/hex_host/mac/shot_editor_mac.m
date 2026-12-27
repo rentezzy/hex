@@ -654,6 +654,8 @@ static HexShotEditorController *g_se_ctrl = nil;
 - (void)windowWillClose:(NSNotification *)n { (void)n; uint64_t g = self.activeGen; [self removeKeyMonitor]; [self.editorView setCGImage:NULL scale:1.0]; self.filePath = nil; se_set_open_if_gen(g, 0); }
 @end
 
+#include "shot_quick_draw.h"
+
 // ---- Exported C ABI (must match hex_host.h & parity_host_tests.m) ----
 uint64_t hex_mac_shot_editor_open(const uint8_t *path, uint64_t path_len) {
     if (!path || path_len == 0 || path_len >= SE_PATH_MAX || memchr(path, '\0', (size_t)path_len) != NULL) return 0;

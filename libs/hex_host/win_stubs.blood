@@ -1,5 +1,5 @@
 /// Honest capability-gated Windows stubs for macOS-only CoreML cleanup v3 (13),
-/// Slack AX speakers (3), and EventKit calendar (4) (20 exports).
+/// Slack AX speakers (3), EventKit calendar (4), and the capture bar pencil & quick draw (5) (25 exports).
 ///
 /// All 41 floating-overlay, annotation-renderer, and editor symbols are wired to native
 /// C11 implementations under `libs/hex_host/windows/`. Every remaining entry matches
@@ -104,3 +104,25 @@ pub fn win_calendar_change_count() -> u64 { 0 }
 @target(os: "windows")
 @export("hex_mac_calendar_events")
 pub fn win_calendar_events(_from_ms: i64, _to_ms: i64, mut _out: [u8]) -> u64 { 0 }
+
+// ---- Capture bar pencil & quick draw (macOS only) ----
+
+@target(os: "windows")
+@export("hex_mac_picker_prefs")
+pub fn win_picker_prefs(_edge: u64, _pencil: u64) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_picker_pencil")
+pub fn win_picker_pencil() -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_quick_draw_open")
+pub fn win_quick_draw_open(_path: [u8], _kept: u64) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_quick_draw_poll")
+pub fn win_quick_draw_poll(mut _out_action: [u64], mut _out_path: [u8]) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_quick_draw_close_all")
+pub fn win_quick_draw_close_all() -> u64 { 1 }

@@ -234,7 +234,8 @@ static uint64_t hk_map_key_event(HexHotkey *h, uint64_t kind, int64_t raw_kc, ui
 }
 
 static bool hk_check_picker_intercept(HexHotkey *h, uint64_t kind, int64_t raw_kc, uint64_t mods) {
-    if (!h->active_tap || (raw_kc != HK_KEY_ESCAPE && raw_kc != HK_KEY_SPACE)) return false;
+    uint64_t kc = hk_translate_keycode(raw_kc, mods); // D is wherever this layout has it
+    if (!h->active_tap || raw_kc < 0 || raw_kc >= 64 || (kind == 1u && kc != HK_KEY_ESCAPE && kc != HK_KEY_SPACE && kc != 2u)) return false;
     uint64_t bit = 1uLL << (uint64_t)raw_kc;
     if (kind == 2u) {
         if ((h->picker_swallowed & bit) != 0uLL) {
@@ -246,7 +247,7 @@ static bool hk_check_picker_intercept(HexHotkey *h, uint64_t kind, int64_t raw_k
     if (kind == 4u) return (h->picker_swallowed & bit) != 0uLL;
     if (kind == 1u) {
         hex_mac_key_intercept_fn fn = (hex_mac_key_intercept_fn)(uintptr_t)atomic_load_explicit(&g_hk_picker_intercept, memory_order_acquire);
-        if (fn && fn(kind, (uint64_t)raw_kc, mods, 1u) != 0u) {
+        if (fn && fn(kind, kc, mods, 1u) != 0u) {
             h->picker_swallowed |= bit;
             return true;
         }

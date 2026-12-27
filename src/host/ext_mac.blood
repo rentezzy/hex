@@ -461,6 +461,8 @@ priv struct HostScreenCaptureOptions {
     jpeg_quality: u64
     scale_1x: bool
     copy_clip: bool
+    /// Keeps the picture for `host_quick_draw_open`.
+    quick_draw: bool = false
 }
 
 priv fn host_screen_capture_png(
@@ -479,7 +481,7 @@ priv fn host_screen_capture_png(
         if opts.format_jpeg { 1u64 } else { 0u64 },
         opts.jpeg_quality,
         if opts.scale_1x { 1u64 } else { 0u64 },
-        if opts.copy_clip { 1u64 } else { 0u64 },
+        (if opts.copy_clip { 1u64 } else { 0u64 }) | (if opts.quick_draw { 2u64 } else { 0u64 }),
         pb.view_of(),
     ) != 0
 }

@@ -147,6 +147,7 @@ priv fn shortcuts_build_entries_for(snap: SettingsSnap, cap_cfg: CaptureSettings
         ("Vocabulary & Modes: clear / blur", "Esc"),
         ("Quick Find / Shortcuts: close", "Esc"),
     ]
+    if p is .Mac { other.push(("Capture bar: draw on the capture", "D")) }
     sc_add_section(mut out, q_low, "Other Panes", other)
     out
 }

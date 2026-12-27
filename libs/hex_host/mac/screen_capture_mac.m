@@ -1,5 +1,6 @@
 #import "hex_host.h"
 #import "screen_picker_geom.h"
+#import "shot_quick_draw_hold.h"
 #import <AppKit/AppKit.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <Vision/Vision.h>
@@ -431,7 +432,9 @@ uint64_t hex_mac_screen_capture_png(uint64_t mode, uint64_t display_or_wid,
                                           encoding:NSUTF8StringEncoding];
             if (!path || path.length == 0) return 0;
         }
-        if (!path && !copy_clip) return 0;
+        BOOL hold = (copy_clip & 2u) != 0; // for quick draw, which opens on it next
+        copy_clip &= 1u;
+        if (!path && !copy_clip && !hold) return 0;
         if (copy_clip && !NSApp) return 0;
         BOOL jpeg = (format_jpeg != 0);
         double quality = (double)jpeg_quality / 100.0;
@@ -439,6 +442,7 @@ uint64_t hex_mac_screen_capture_png(uint64_t mode, uint64_t display_or_wid,
         if (!image) return 0;
         NSMutableData *encoded = [NSMutableData data];
         BOOL encoded_ok = hex_screen_encode_image(image, jpeg, quality, encoded, scale_1x ? 72.0 : 144.0);
+        hex_mac_quick_draw_hold(hold && encoded_ok ? image : NULL, encoded, jpeg, quality, scale_1x ? 72.0 : 144.0);
         CGImageRelease(image);
         if (!encoded_ok || encoded.length == 0) return 0;
         NSURL *saved_url = nil;
