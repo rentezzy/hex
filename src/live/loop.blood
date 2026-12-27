@@ -402,7 +402,9 @@ priv fn live_step_hud_paint(mut app: LiveRuntime, mut st: LiveLoopState, hud_act
         st.preview_sample = ""
     }
     st.preview_was = preview_now
-    let eff_mode = effective_hud_mode(app.hud.mode, app.settings.hud_visible, preview_now, app.history.appearance.state, app.settings.live_preview)
+    // Don't look like listening while a headset is still switching and no microphone is open.
+    let live_mode = if app.hud.mode is .Listening && app.audio.hold_open && app.audio.handle == 0 { HudMode.Processing } else { app.hud.mode }
+    let eff_mode = effective_hud_mode(live_mode, app.settings.hud_visible, preview_now, app.history.appearance.state, app.settings.live_preview)
     let reveal_now = !(eff_mode is .Hidden) && !app.hud.visible
     let mv = if app.hud.visible { app.hud.pending_move } else { HudMove.None }
     app.hud.pending_move = .None
