@@ -56,7 +56,7 @@ priv fn ctl_format_state_or_settings_json(app: LiveRuntime, asr: u64, audio_sr: 
         signature_text: app.settings.labs_texts.signature_text.clone(),
         clipboard_phrase_text: app.settings.labs_texts.clipboard_phrase_text.clone(),
     }
-    if is_state { format_state_json(ji) } else { format_settings_json(ji) }
+    if is_state { format_state_json(ji) } else { annot_clip_extend_json(format_settings_json(ji), app.annot.clip_template) }
 }
 
 priv fn ctl_get_setting(app: LiveRuntime, key: str, mut db: bsqlite.Database) -> str needs { std.sys.Fs } {
@@ -70,6 +70,7 @@ priv fn ctl_get_setting(app: LiveRuntime, key: str, mut db: bsqlite.Database) ->
         else if get_live_bool_setting(app.settings, key) is .Some(b) { bool_setting_val(b) }
         else if key == "stop_phrase_text" { app.settings.stop_phrase_text.clone() }
         else if key == "dictation_transform" { app.settings.dictation_transform.clone() }
+        else if key == ANNOT_CLIP_KEY { annot_clip_encode(app.annot.clip_template) }
         else if key == "history_retention" { app.settings.retention.slug() }
         else if key == "scope_style" { app.hud.scope_style.slug() }
         else if key == "hud_motion" { app.hud.motion_preset.slug() }
@@ -148,6 +149,8 @@ priv fn ctl_set_setting(
         apply_live_show_dock_icon(mut app, canon == "1")
     } else if key == "dictation_transform" {
         app.settings.dictation_transform = canon.clone()
+    } else if key == ANNOT_CLIP_KEY {
+        annot_clip_apply(mut app, canon)
     } else if key == "stop_phrase_text" {
         app.settings.stop_phrase_text = canon.clone()
         app.history.stop_phrase_text = canon.clone()

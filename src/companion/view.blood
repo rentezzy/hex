@@ -361,6 +361,7 @@ priv fn build_companion_frame(
         WindowTab.Captures => {
             draw_pane_header(mut fb, mut tb, st.width, full, WindowTab.Captures, pal)
             draw_captures_pane(mut fb, mut tb, st.width, st.page_scroll, st.pointer, st.captures, page_clip(st.width, st.height), pal)
+            draw_annot_ui(mut fb, mut tb, st, page_clip(st.width, st.height), pal)
         }
         WindowTab.Modes => draw_modes_pane(mut fb, mut tb, st.width, st.height, st.page_scroll, st.window_active, st.blink, st.pointer, st.status_note, st.modes, full, pal)
         WindowTab.Labs => draw_labs_pane(mut fb, mut tb, st, snap, full, pal)

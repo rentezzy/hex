@@ -1,0 +1,402 @@
+/// A small multiline text editor for the settings window, where `ui.TextField` holds one line.
+/// It keeps the text, selection and undo; `ui.TextField` only measures its wrapped lines, and
+/// caret steps come from `ui.edit_step`, so both kinds of field move alike.
+namespace hex
+
+priv const ATA_LINE_H: f32 = 17.0
+priv const ATA_UNDO_STEPS: u64 = 64
+priv const ATA_TYPING_NS: u64 = 750_000_000
+priv const ATA_REPEAT_NS: u64 = 450_000_000
+
+/// One line as wrapped on screen: `text[start..end]`, and where its glyphs stop.
+pub struct AtaLine {
+    priv start: u64
+    priv end: u64
+    priv stops: ui.TextField
+}
+
+pub struct AtaUndo {
+    priv text: str
+    priv anchor: u64
+    priv caret: u64
+}
+
+pub struct AnnotTextArea {
+    priv text: str = ""
+    priv anchor: u64 = 0
+    priv caret: u64 = 0
+    /// Composing text an input method shows in place of the selection, and its caret.
+    priv marked: str = ""
+    priv marked_caret: u64 = 0
+    priv undo: Vec<AtaUndo> = []
+    priv redo: Vec<AtaUndo> = []
+    priv typing: bool = false
+    priv typed_ns: u64 = 0
+    priv lines: Vec<AtaLine> = []
+    priv laid_w: f32 = -1.0
+    priv laid_host: u64 = 0
+    priv stale: bool = true
+    priv follow: bool = false
+    priv scroll: f32 = 0.0
+    priv goal_x: Option<f32> = .None
+    priv dragging: bool = false
+    priv clicks: u64 = 0
+    priv clicked_ns: u64 = 0
+    priv clicked_at: u64 = 0
+}
+
+/// Line breaks become `\n`, tabs a space, and other control characters go.
+priv fn ata_clean(raw: str) -> str {
+    let out: str = std.text.with_capacity(raw.len())
+    let cr = false
+    for c in raw.chars() {
+        if c == '\n' && cr {
+            cr = false
+            continue
+        }
+        cr = c == '\r'
+        if c == '\n' || cr || c == 0x85 || c == 0x2028 || c == 0x2029 { out.push("\n") }
+        else if c == '\t' { out.push(" ") }
+        else if c >= 32 && (c < 127 || c >= 160) { out.push_char(c) }
+    }
+    out
+}
+
+pub fn AnnotTextArea.lo(a: AnnotTextArea) -> u64 { if a.anchor < a.caret { a.anchor } else { a.caret } }
+
+pub fn AnnotTextArea.hi(a: AnnotTextArea) -> u64 { if a.anchor > a.caret { a.anchor } else { a.caret } }
+
+pub fn AnnotTextArea.selected(a: AnnotTextArea) -> str { a.text[a.lo()..a.hi()].clone() }
+
+/// A new document: what was there before can't come back through Undo.
+pub fn AnnotTextArea.set(mut a: AnnotTextArea, text: str) {
+    a = AnnotTextArea { text: ata_clean(text) }
+    a.anchor = a.text.len()
+    a.caret = a.text.len()
+}
+
+pub fn AnnotTextArea.blur(mut a: AnnotTextArea) {
+    if a.marked.len() > 0 { a.stale = true }
+    a.marked = ""
+    a.typing = false
+    a.dragging = false
+    a.goal_x = .None
+}
+
+pub fn AnnotTextArea.place(mut a: AnnotTextArea, anchor: u64, caret: u64) {
+    a.blur()
+    a.anchor = ui.edit_snap(a.text, 0, a.text.len(), anchor)
+    a.caret = ui.edit_snap(a.text, 0, a.text.len(), caret)
+    a.follow = true
+}
+
+pub fn AnnotTextArea.replace(mut a: AnnotTextArea, lo: u64, hi: u64, raw: str, typing: bool, ns: u64) -> ui.FieldAction {
+    let put = ata_clean(raw)
+    a.marked = ""
+    a.stale = true
+    if lo == hi && put.len() == 0 { return .Handled }
+    let joins = typing && a.typing && ns >= a.typed_ns && ns - a.typed_ns <= ATA_TYPING_NS
+    if !joins {
+        if a.undo.len() >= ATA_UNDO_STEPS { a.undo = a.undo.slice(1, a.undo.len()) }
+        a.undo.push(AtaUndo { text: a.text.clone(), anchor: a.anchor, caret: a.caret })
+    }
+    a.redo = []
+    a.text = "${a.text[0..lo]}${put}${a.text[hi..a.text.len()]}"
+    let at = lo + put.len()
+    a.place(at, at)
+    a.typing = typing
+    a.typed_ns = ns
+    .Changed
+}
+
+pub fn AnnotTextArea.insert(mut a: AnnotTextArea, raw: str, typing: bool, ns: u64) -> ui.FieldAction {
+    let lo = a.lo()
+    let hi = a.hi()
+    a.replace(lo, hi, raw, typing && lo == hi, ns)
+}
+
+pub fn AnnotTextArea.travel(mut a: AnnotTextArea, forward: bool) -> ui.FieldAction {
+    let popped: Option<AtaUndo> = try { .Some(if forward { a.redo.pop()? } else { a.undo.pop()? }) } catch { NotFound => .None }
+    let .Some(step) = popped else { return .Handled }
+    let now = AtaUndo { text: a.text.clone(), anchor: a.anchor, caret: a.caret }
+    if forward { a.undo.push(now) } else { a.redo.push(now) }
+    a.text = step.text.clone()
+    a.stale = true
+    a.place(step.anchor, step.caret)
+    .Changed
+}
+
+// ---- Wrapped lines ----
+
+/// The text on screen, with any composing text in place of the selection.
+pub fn AnnotTextArea.shown(a: AnnotTextArea) -> str {
+    if a.marked.len() == 0 { return a.text.clone() }
+    "${a.text[0..a.lo()]}${a.marked}${a.text[a.hi()..a.text.len()]}"
+}
+
+pub fn AnnotTextArea.shown_caret(a: AnnotTextArea) -> u64 {
+    if a.marked.len() == 0 { a.caret } else { a.lo() + a.marked_caret }
+}
+
+priv fn ata_line(text: str, start: u64, end: u64, host: u64) -> AtaLine needs { ui.WindowHost } {
+    let stops = ui.TextField {}
+    stops.set(text[start..end])
+    stops.layout(host, ui.FieldFont { size: DS_FONT_CONTROL, face: ui.FACE_REGULAR }, 1_000_000.0)
+    AtaLine { start, end, stops: move stops }
+}
+
+pub fn AtaLine.x_of(l: AtaLine, at: u64) -> f32 {
+    let to = if at < l.start { 0u64 } else if at > l.end { l.end - l.start } else { at - l.start }
+    l.stops.byte_x(to) ?? 0.0
+}
+
+/// Wraps after spaces, and inside a word only when the word alone is wider than the field.
+pub fn AnnotTextArea.layout(mut a: AnnotTextArea, host: u64, width: f32) needs { ui.WindowHost } {
+    if !a.stale && a.laid_w == width && a.laid_host == host { return }
+    a.stale = false
+    a.laid_w = width
+    a.laid_host = host
+    let text = a.shown()
+    let lines: Vec<AtaLine> = []
+    let at: u64 = 0
+    loop {
+        let end = text.find_from("\n", at) ?? text.len()
+        let whole = ata_line(text, at, end, host)
+        let from = at
+        while from < end && whole.x_of(end) - whole.x_of(from) > width {
+            let origin = whole.x_of(from)
+            let fit = from
+            let space = from
+            let pos = from
+            while pos < end {
+                let next = text.next_grapheme(pos)
+                let blank = text.byte(pos) == ' '
+                if !blank && whole.x_of(next) - origin > width { break }
+                pos = next
+                fit = next
+                if blank { space = next }
+            }
+            let cut = if fit >= end { end } else if space > from { space } else if fit > from { fit } else { text.next_grapheme(from) }
+            if cut >= end { break }
+            lines.push(ata_line(text, from, cut, host))
+            from = cut
+        }
+        lines.push(if from == at { move whole } else { ata_line(text, from, end, host) })
+        if end >= text.len() { break }
+        at = end + 1
+    }
+    a.lines = move lines
+}
+
+pub fn AnnotTextArea.line_at(a: AnnotTextArea, at: u64) -> u64 {
+    let found: u64 = 0
+    for i in 0..a.lines.len() {
+        if a.lines[i].start <= at { found = i }
+    }
+    found
+}
+
+pub fn AnnotTextArea.height(a: AnnotTextArea) -> f32 {
+    (if a.lines.len() > 0 { a.lines.len() } else { 1u64 }).to_f32() * ATA_LINE_H
+}
+
+pub fn AnnotTextArea.scroll_to(mut a: AnnotTextArea, y: f32, view_h: f32) {
+    a.scroll = hex_dsp.f32_clamp(y, 0.0, hex_dsp.f32_max(a.height() - view_h, 0.0))
+}
+
+/// Shows the caret after an edit or a move. Scrolling by hand leaves it where it is.
+pub fn AnnotTextArea.settle(mut a: AnnotTextArea, view_h: f32) {
+    let y = a.scroll
+    if a.follow {
+        let top = a.line_at(a.shown_caret()).to_f32() * ATA_LINE_H
+        if top < y { y = top }
+        if top + ATA_LINE_H > y + view_h { y = top + ATA_LINE_H - view_h }
+        a.follow = false
+    }
+    a.scroll_to(y, view_h)
+}
+
+/// The last place a caret can stand on line `i`: a wrapped line's end is the next one's start.
+pub fn AnnotTextArea.line_end(a: AnnotTextArea, i: u64) -> u64 {
+    let l = a.lines[i]
+    if i + 1 < a.lines.len() && a.lines[i + 1].start == l.end && l.end > l.start { a.text.prev_grapheme(l.end) } else { l.end }
+}
+
+pub fn AnnotTextArea.on_line(a: AnnotTextArea, i: u64, x: f32) -> u64 {
+    let at = a.lines[i].start + a.lines[i].stops.hit(x)
+    let most = a.line_end(i)
+    if at > most { most } else { at }
+}
+
+pub fn AnnotTextArea.hit(a: AnnotTextArea, x: f32, y: f32) -> u64 {
+    if a.lines.len() == 0 || a.marked.len() > 0 { return a.caret }
+    let row = std.f32.floor(hex_dsp.f32_max(y + a.scroll, 0.0) / ATA_LINE_H).to_u64()
+    a.on_line(if row < a.lines.len() { row } else { a.lines.len() - 1 }, x)
+}
+
+// ---- Input ----
+
+pub fn AnnotTextArea.step(a: AnnotTextArea, right: bool, unit: ui.CaretUnit) -> u64 {
+    if unit is .Line && a.lines.len() > 0 {
+        let i = a.line_at(a.caret)
+        return if right { a.line_end(i) } else { a.lines[i].start }
+    }
+    ui.edit_step(a.text, 0, a.text.len(), a.caret, right, unit)
+}
+
+/// Moves the caret one line, `by` below zero for up, keeping the column it set out from.
+pub fn AnnotTextArea.climb(mut a: AnnotTextArea, by: i64, extend: bool) {
+    if a.lines.len() == 0 { return }
+    let i = a.line_at(a.caret)
+    let x = a.goal_x ?? a.lines[i].x_of(a.caret)
+    let to = if by > 0 {
+        if i + 1 < a.lines.len() { a.on_line(i + 1, x) } else { a.text.len() }
+    } else if i > 0 { a.on_line(i - 1, x) } else { 0u64 }
+    a.place(if extend { a.anchor } else { to }, to)
+    a.goal_x = .Some(x)
+}
+
+/// A key or typed character. `Copy`, `Cut` and `Paste` are left to `handle`, which has the clipboard.
+pub fn AnnotTextArea.key(mut a: AnnotTextArea, ev: ui.engine.HostEvent) -> ui.FieldAction {
+    let mods = ui.engine.mac_mods(ev.mods)
+    if ev.kind == ui.engine.EV_TEXT {
+        if mods.cmd || mods.ctrl || ev.b < 32 || ev.b == 127 || ev.b > 0x10ffff || (ev.b >= 0xd800 && ev.b <= 0xdfff) { return .Pass }
+        return a.insert(std.text.from_scalar(ev.b.to_u32()), true, ev.t_ns)
+    }
+    if ev.kind != ui.engine.EV_KEY { return .Pass }
+    let key = ui.engine.mac_key(ev.a)
+    if (key is .Up || key is .Down) && !mods.ctrl && !mods.opt {
+        let down = key is .Down
+        if mods.cmd {
+            let to = if down { a.text.len() } else { 0u64 }
+            a.place(if mods.shift { a.anchor } else { to }, to)
+        } else { a.climb(if down { 1 } else { -1 }, mods.shift) }
+        return .Handled
+    }
+    if key is .Enter && !mods.cmd && !mods.ctrl { return a.insert("\n", false, ev.t_ns) }
+    match ui.edit_key(key, mods) {
+        ui.EditKey.Pass => if key is .Space && !mods.cmd && !mods.ctrl { a.insert(" ", true, ev.t_ns) } else { .Pass }
+        ui.EditKey.SelectAll => {
+            let end = a.text.len()
+            a.place(0, end)
+            .Handled
+        }
+        ui.EditKey.Copy => if a.anchor == a.caret { .Pass } else { .Copy }
+        ui.EditKey.Cut => if a.anchor == a.caret { .Handled } else { .Cut }
+        ui.EditKey.Paste => .Paste
+        ui.EditKey.Undo => a.travel(false)
+        ui.EditKey.Redo => a.travel(true)
+        ui.EditKey.Move { unit, right, extend } => {
+            let to = if !extend && unit is .Grapheme && a.anchor != a.caret { if right { a.hi() } else { a.lo() } } else { a.step(right, unit) }
+            a.place(if extend { a.anchor } else { to }, to)
+            .Handled
+        }
+        ui.EditKey.Delete { unit, right } => {
+            let to = if a.anchor == a.caret { a.step(right, unit) } else { a.anchor }
+            // At a wrapped line's start, deleting to that start still takes the character before it.
+            if to == a.caret && a.anchor == a.caret { to = ui.edit_step(a.text, 0, a.text.len(), a.caret, right, .Grapheme) }
+            let lo = if to < a.caret { to } else { a.caret }
+            let hi = if to > a.caret { to } else { a.caret }
+            a.replace(lo, hi, "", unit is .Grapheme && hi - lo <= 4, ev.t_ns)
+        }
+    }
+}
+
+pub fn AnnotTextArea.handle(mut a: AnnotTextArea, host: u64, ev: ui.engine.HostEvent) -> ui.FieldAction needs { ui.WindowHost } {
+    if ev.kind == ui.engine.EV_PREEDIT {
+        a.marked = ui.field_single_line(ui.field_ime_text(host, ev))
+        let at = ev.b.to_u64()
+        a.marked_caret = if at > a.marked.len() { a.marked.len() } else { ui.edit_snap(a.marked, 0, a.marked.len(), at) }
+        a.stale = true
+        a.follow = true
+        return .Handled
+    }
+    if ev.kind == ui.engine.EV_COMMIT {
+        return a.insert(ui.field_ime_text(host, ev), (ev.mods & ui.engine.COMMIT_COMPOSED) == 0u32, ev.t_ns)
+    }
+    let action = a.key(ev)
+    if host == 0 { return action }
+    if action is .Paste {
+        return if ui.engine.host_clipboard_read(host) is .Some(t) && t.len() > 0 { a.insert(t, false, ev.t_ns) } else { .Handled }
+    }
+    if action is .Copy || action is .Cut {
+        let ok = ui.engine.host_clipboard_write(host, a.selected())
+        return if ok && action is .Cut { a.insert("", false, ev.t_ns) } else { .Handled }
+    }
+    action
+}
+
+/// A press at `(x, y)` in the text's own space: one click places the caret, two take a word, three all of it.
+pub fn AnnotTextArea.press(mut a: AnnotTextArea, x: f32, y: f32, extend: bool, ns: u64) {
+    let at = a.hit(x, y)
+    let again = !extend && a.clicks > 0 && at == a.clicked_at && ns > a.clicked_ns && ns - a.clicked_ns <= ATA_REPEAT_NS
+    let clicks = if again { a.clicks % 3 + 1 } else { 1u64 }
+    if clicks == 3 {
+        let end = a.text.len()
+        a.place(0, end)
+    } else if clicks == 2 {
+        let (lo, hi) = ui.edit_run(a.text, 0, a.text.len(), at)
+        a.place(lo, hi)
+    } else {
+        a.place(if extend { a.anchor } else { at }, at)
+    }
+    a.clicks = clicks
+    a.clicked_ns = ns
+    a.clicked_at = at
+    a.dragging = clicks == 1
+}
+
+pub fn AnnotTextArea.drag(mut a: AnnotTextArea, x: f32, y: f32) {
+    if !a.dragging { return }
+    let at = a.hit(x, y)
+    a.place(a.anchor, at)
+    a.dragging = true
+}
+
+// ---- Output ----
+
+pub fn AnnotTextArea.ime_cursor(a: AnnotTextArea, view: ui.Rect) -> ui.ImeCursor {
+    if a.lines.len() == 0 { return ui.ImeCursor.inactive() }
+    let at = a.shown_caret()
+    let i = a.line_at(at)
+    ui.ImeCursor {
+        x: view.x + a.lines[i].x_of(at), y: view.y + i.to_f32() * ATA_LINE_H - a.scroll, w: 1.5, h: ATA_LINE_H,
+        sel_start: ui.edit_utf16(a.text, 0, a.text.len(), a.lo()), sel_end: ui.edit_utf16(a.text, 0, a.text.len(), a.hi()),
+        active: 1, pad: 0,
+    }
+}
+
+pub fn AnnotTextArea.paint(a: AnnotTextArea, mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, view: ui.Rect, page: ui.Rect,
+    placeholder: str, focus: ui.FieldFocus, pal: Palette) {
+    let clip = rect_intersect(ui.Rect.new(view.x - 1.0, view.y, view.w + 3.0, view.h), page)
+    if clip.h <= 0.0 || clip.w <= 0.0 { return }
+    let ink = field_ink(pal)
+    let text = a.shown()
+    if text.len() == 0 {
+        push_text(mut fb, mut tb, ui.Rect.new(view.x, view.y, view.w, ATA_LINE_H), clip, placeholder, DS_FONT_CONTROL, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, ink.placeholder)
+    }
+    let live = !(focus is .Inactive)
+    // Composing text is underlined where it stands; otherwise the selection is filled.
+    let lo = a.lo()
+    let hi = if a.marked.len() > 0 { lo + a.marked.len() } else { a.hi() }
+    let caret = a.shown_caret()
+    let on = a.line_at(caret)
+    for i in 0..a.lines.len() {
+        let l = a.lines[i]
+        let y = view.y + i.to_f32() * ATA_LINE_H - a.scroll
+        if y + ATA_LINE_H < clip.y || y > clip.y + clip.h { continue }
+        if live && hi > lo && lo <= l.end && hi > l.start {
+            let x0 = l.x_of(lo)
+            // A selected line break shows as a sliver past the line's last letter.
+            let x1 = l.x_of(hi) + (if hi > l.end && a.marked.len() == 0 { 4.0f32 } else { 0.0f32 })
+            if a.marked.len() > 0 { fill_rect(mut fb, ui.Rect.new(view.x + x0, y + ATA_LINE_H - 1.5, x1 - x0, 1.0), clip, 0.0, ink.caret) }
+            else { fill_rect(mut fb, ui.Rect.new(view.x + x0, y, min_f32(x1, view.w) - x0, ATA_LINE_H), clip, 0.0, ink.selection) }
+        }
+        if l.end > l.start {
+            push_text(mut fb, mut tb, ui.Rect.new(view.x, y, l.x_of(l.end) + 8.0, ATA_LINE_H), clip, text[l.start..l.end], DS_FONT_CONTROL, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, ink.text)
+        }
+        if focus is .Visible && i == on && (hi == lo || a.marked.len() > 0) {
+            fill_rect(mut fb, ui.Rect.new(view.x + min_f32(l.x_of(caret), view.w), y + 0.5, 1.5, ATA_LINE_H - 1.0), clip, 0.0, ink.caret)
+        }
+    }
+}

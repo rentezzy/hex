@@ -246,6 +246,7 @@ priv fn sample_captures_rows() -> Vec<CapturesUiRow> {
 priv fn apply_captures_demo(mut st: HistoryUiState, demo: CompanionDemo) {
     if demo.banner && st.tab is .Captures { st.captures.screen_rec_missing = true }
     if demo.custom && st.tab is .Captures { st.captures.settings_open = true }
+    if demo.custom && st.tab is .Captures { stage_annot_ui(mut st, demo.field, demo.edit) }
     if demo.empty || st.captures.rows.len() > 0 { return }
     st.captures.rows = sample_captures_rows()
     st.captures.rows_rev += 1

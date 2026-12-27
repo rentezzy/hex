@@ -1,0 +1,85 @@
+/// What the capsule does once an annotation is saved and copied. With nothing left to choose it folds
+/// away at once, pointer or not, as the dictation HUD does the moment its text lands. Looking for
+/// sessions, offering them, a send and its Undo, and a copy that failed all keep it on screen.
+namespace hex
+
+/// `None` follows the dictation HUD's own default, which depends on the screen.
+priv fn annot_edge_code(anchor: Option<HudAnchor>) -> u64 {
+    match anchor {
+        .Some(a) => if a is .BottomCenter { 1u64 } else { 0u64 }
+        .None => 2u64
+    }
+}
+
+/// What lights the capsule's wave: below zero once a microphone has had a second to open and has not,
+/// so a red dot shows in its place.
+@budget(max_heap_allocs: 0)
+priv fn annot_wave_level(open: bool, elapsed_ms: u64, level: f32) -> f32 {
+    if open { hex_dsp.f32_max(level, 0.0) } else if elapsed_ms < 1_000 { 0.0 } else { -1.0 }
+}
+
+/// The capsule's 44 pt pill and 8 pt of air.
+priv const ANNOT_HUD_ROOM: f32 = 52.0
+
+/// Moves the dictation HUD past Annotate's capsule, which rests in the same place on the same edge.
+@budget(max_heap_allocs: 0)
+priv fn hud_past_annotate(p: HudPlacement, room: f32) -> HudPlacement {
+    let q = p
+    q.origin.y = if p.anchor is .BottomCenter { p.origin.y - room } else { p.origin.y + room }
+    q
+}
+
+/// The capsule is on screen from the start of a recording until its result is settled.
+priv fn aact_make_room(mut app: LiveRuntime) {
+    let shown = !(app.annot.phase is .Idle) || app.annot.result_open
+    let room: f32 = if shown && std.os.macos() { ANNOT_HUD_ROOM } else { 0.0 }
+    if room == app.hud.annot_room { return }
+    app.hud.annot_room = room
+    app.hud.screen_follow.request_poll()
+}
+
+/// Whether a saved annotation has nothing left to offer: it was copied, no session can take it, and it
+/// is not one the user just took back to send elsewhere.
+priv fn annot_only_copied(rt: LiveAnnotRuntime) -> bool {
+    rt.result_copied && !rt.result_skip_auto && rt.result_sessions.len() == 0 && rt.result_probe_tok == 0 && rt.result_fetch_tok == 0
+        && !rt.sent.active && rt.sent.undo_tok == 0
+}
+
+/// Settles an annotation no session will take: it folds away, or stays to offer Copy if the copy failed.
+priv fn aact_settle_unsent(mut app: LiveRuntime, detail: str) needs { hex_host.StatusHost } {
+    if annot_only_copied(app.annot) {
+        host_annot_capsule_set_result(HostAnnotResult { kind: 0u64 })
+        aact_clear_result(mut app.annot)
+        app.history.status_note = "Copied annotation"
+        app.history.dirty = true
+        return
+    }
+    aact_show_saved(app.annot, if app.annot.result_copied { detail } else { "Couldn't copy" }, "")
+}
+
+/// Looks for a session to send the new annotation to, unless the user has turned delivery off.
+priv fn aact_begin_routing(mut app: LiveRuntime)
+    needs { hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+{
+    let cfg = router_load_config(router_dir_for_root(capture_root_dir(app.capture)))
+    if cfg.send_captures {
+        let ep = router_discover_endpoint()
+        app.annot.result_probe_tok = host_loopback_http_submit("GET", std.text.lower(ep.host.trim()), ep.port, "/api/info", ep.auth, "", 1500)
+    }
+    if app.annot.result_probe_tok == 0 {
+        aact_settle_unsent(mut app, "OpenCode offline")
+    } else if app.annot.result_copied {
+        host_annot_capsule_set_result(HostAnnotResult { kind: 1u64, title: "Looking for sessions…" })
+    } else {
+        aact_show_saved(app.annot, "Couldn't copy", "")
+    }
+}
+
+/// The capsule's Copy button. When it was there because the first copy failed, copying settles it.
+priv fn aact_copy_again(mut app: LiveRuntime) needs { hex_host.PasteHost, hex_host.StatusHost } {
+    let ok = host_paste_copy_user(app.annot.result_clip)
+    app.annot.result_copied = app.annot.result_copied || ok
+    app.history.status_note = if ok { "Copied annotation" } else { "Could not copy the annotation" }
+    app.history.dirty = true
+    if ok && annot_only_copied(app.annot) { aact_settle_unsent(mut app, "") }
+}

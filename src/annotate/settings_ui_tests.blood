@@ -1,0 +1,282 @@
+/// Tests for the clipboard template, its multiline editor and the skill preview, and for when the
+/// capsule folds away. Pure state and in-memory settings: nothing here copies, draws on screen or records.
+namespace hex
+
+priv fn auit_annotation() -> Annotation {
+    Annotation {
+        id: "cap-1", duration_ms: 63_000, contact_sheet: "contact-sheet.png",
+        target: AnnotationTarget { app: "Notes", title: "Draft {1}" },
+        transcript: .Some(AnnotationTranscript { text: "  Move this up \n" }),
+    }
+}
+
+priv fn auit_key(code: i32, mods: u32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_KEY, a: code, b: 0, mods, t_ns: 0 }
+}
+
+priv fn auit_at(kind: u32, x: f32, y: f32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), mods: 0, t_ns: 1 }
+}
+
+priv fn auit_open() -> HistoryUiState needs { ui.WindowHost } {
+    let st = HistoryUiState.new()
+    st.tab = .Captures
+    st.captures.settings_open = true
+    st.captures.annot_ui.sync_saved(ANNOT_CLIP_DEFAULT)
+    st.page_scroll = 10_000.0
+    annot_ui_layout(mut st, 0)
+    clamp_scroll_bottom(mut st, captures_page_content_bottom(st.captures))
+    annot_ui_layout(mut st, 0)
+    st
+}
+
+priv fn auit_mid(r: ui.Rect) -> (f32, f32) { (r.x + r.w * 0.5, r.y + r.h * 0.5) }
+
+test "clipboard template: the default is one short line naming the package" {
+    let a = auit_annotation()
+    let want = "Use the hex-annotate skill to check this annotation: /tmp/a b.hexannotation"
+    assert annot_clip_render(ANNOT_CLIP_DEFAULT, a, "/tmp/a b.hexannotation") == want
+    assert annot_clip_render("", a, "/tmp/a b.hexannotation") == want
+    assert annot_clip_render(" \n ", a, "/tmp/a b.hexannotation") == want
+}
+
+test "clipboard template: placeholders fill and unknown ones stay" {
+    let a = auit_annotation()
+    let dir = "/tmp/a b.hexannotation"
+    assert annot_clip_render("{url} {duration} {id} {nope} {", a, dir) == "file:///tmp/a%20b.hexannotation 1:03 cap-1 {nope} {"
+    assert annot_clip_render("{summary_path}\n{contact_sheet}", a, dir) == "${dir}/summary.md\n${dir}/contact-sheet.png"
+    // A value's own braces are never filled again.
+    assert annot_clip_render("{app}: {window} “{transcript}”", a, dir) == "Notes: Draft {1} “Move this up”"
+    assert annot_clip_render("{{app}}", a, dir) == "{Notes}"
+    assert annot_clip_render("{summary}", a, dir).starts_with("[hex-annotate 1:03 · Notes ")
+    assert aclip_file_url("/é") == "file:///%C3%A9"
+    let names = annot_clip_placeholders()
+    assert names.len() == 10
+    for name in names { assert aclip_value(name, a, dir) is .Some }
+}
+
+test "clipboard template: one settings line holds any text" {
+    let texts = ["a\nb", "C:\\new\\{path}", "\\n", "tail\\", "{path}\n\n\\\n", ""]
+    for t in texts {
+        let line = annot_clip_encode(t)
+        assert !line.contains("\n")
+        assert annot_clip_decode(line) == t
+        assert annot_clip_validate(line) == .Ok(line)
+    }
+    // Typed by hand, a lone backslash is kept.
+    assert annot_clip_decode("C:\\dir\\nfirst") == "C:\\dir\nfirst"
+    assert annot_clip_extend_json("{\"a\":1}\n", "x\n\"y\"") == "{\"a\":1,\"capture_clipboard_template\":\"x\\n\\\"y\\\"\"}\n"
+}
+
+test "clipboard template: ctl get and set persist, live-apply and leave a draft alone" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-annot-clip-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        let reload = false
+        assert app.annot.clip_template == ANNOT_CLIP_DEFAULT
+        assert ctl_get_setting(app, ANNOT_CLIP_KEY, mut db) == "${ANNOT_CLIP_DEFAULT}\n"
+        assert ctl_set_setting(mut app, ANNOT_CLIP_KEY, "See {path}\\n{transcript}", false, 0, mut db, mut reload) == "ok capture_clipboard_template=See {path}\\n{transcript}\n"
+        assert app.annot.clip_template == "See {path}\n{transcript}"
+        assert app.history.captures.annot_ui.area.text == app.annot.clip_template
+        assert load_annot_clip_template(mut db) == app.annot.clip_template
+        assert ctl_get_setting(app, ANNOT_CLIP_KEY, mut db) == "See {path}\\n{transcript}\n"
+        assert ctl_format_state_or_settings_json(app, 0, 48_000, false).contains("\"capture_clipboard_template\":\"See {path}\\n{transcript}\"}")
+
+        // Typing is saved on the next turn of the loop.
+        app.history.captures.annot_ui.area.set("typed {id}")
+        annot_ui_save_draft(mut app, 1, mut db)
+        assert !app.history.captures.annot_ui.unsaved() && app.annot.clip_template == "typed {id}"
+        assert load_annot_clip_template(mut db) == "typed {id}"
+
+        // A save that fails keeps the typing, says so, and tries again later.
+        assert history_try_exec(mut db, "DROP TABLE settings")
+        app.history.captures.annot_ui.area.set("more typing")
+        annot_ui_save_draft(mut app, 10, mut db)
+        assert app.history.captures.annot_ui.unsaved() && app.annot.clip_template == "typed {id}"
+        assert app.history.status_note.contains("typing is kept")
+        assert history_try_exec(mut db, "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        annot_ui_save_draft(mut app, 11, mut db)
+        assert app.history.captures.annot_ui.unsaved()
+        annot_ui_save_draft(mut app, 10 + AUI_RETRY_NS, mut db)
+        assert !app.history.captures.annot_ui.unsaved() && load_annot_clip_template(mut db) == "more typing"
+        assert app.history.status_note == ""
+    }
+}
+
+test "clipboard field: a draft follows saves until typed into" {
+    let u = AnnotUiState {}
+    assert !u.unsaved()
+    u.sync_saved("a {path}")
+    u.sync_saved("b {url}")
+    assert u.area.text == "b {url}" && !u.unsaved()
+    // Its own save leaves the caret where it is.
+    u.area.place(2, 2)
+    u.sync_saved("b {url}")
+    assert u.area.caret == 2
+    assert u.area.insert("!", true, 1) is .Changed
+    u.sync_saved("c")
+    assert u.area.text == "b !{url}" && u.unsaved()
+    u.blur()
+    assert u.area.text == "b !{url}" && u.unsaved()
+}
+
+test "text area: edits, line breaks, undo and selection" {
+    let a = AnnotTextArea {}
+    a.set("one\r\ntwo\tx\u{7}")
+    assert a.text == "one\ntwo x" && a.caret == a.text.len()
+    assert a.key(auit_key(13, 0)) is .Changed
+    assert a.insert("é", true, 1) is .Changed
+    assert a.text == "one\ntwo x\né"
+    assert a.key(auit_key(127, 0)) is .Changed
+    assert a.text == "one\ntwo x\n"
+    assert a.travel(false) is .Changed && a.travel(false) is .Changed && a.travel(false) is .Changed
+    assert a.text == "one\ntwo x"
+    assert a.travel(false) is .Handled
+    assert a.travel(true) is .Changed && a.text == "one\ntwo x\n"
+    a.place(0, a.text.len())
+    assert a.insert("p\nq", false, 9) is .Changed
+    assert a.text == "p\nq" && a.caret == 3
+    // An empty paste or delete changes nothing, and is no step to undo.
+    let steps = a.undo.len()
+    assert a.insert("", false, 10) is .Handled && a.undo.len() == steps
+}
+
+test "text area: lines wrap after spaces and the caret moves by what is on screen" {
+    provide { ui.WindowHost } {
+        let a = AnnotTextArea {}
+        a.set("alpha beta gamma\nsupercalifragilistic\n")
+        let cell = DS_FONT_CONTROL * 0.55
+        a.layout(0, cell * 11.5)
+        let shown: Vec<str> = []
+        for l in a.lines { shown.push(a.text[l.start..l.end].clone()) }
+        assert shown == ["alpha beta ", "gamma", "supercalifr", "agilistic", ""]
+        assert a.line_at(a.caret) == 4
+        a.climb(-1, false)
+        assert a.caret == a.lines[3].start
+        a.climb(-1, false)
+        a.climb(-1, false)
+        a.climb(-1, false)
+        a.climb(-1, false)
+        assert a.caret == 0
+        assert a.key(auit_key(63233, 0)) is .Handled && a.caret == 11
+        // End stays on its own line, though the next one starts right after it.
+        a.place(0, 0)
+        assert a.step(true, .Line) == 10
+        assert a.hit(10_000.0, 1.0) == 10 && a.hit(0.0, ATA_LINE_H + 1.0) == 11 && a.hit(0.0, 10_000.0) == a.text.len()
+        // A short view follows the caret, and scrolling by hand is left alone.
+        a.place(a.text.len(), a.text.len())
+        a.settle(ATA_LINE_H * 3.0)
+        assert a.scroll == ATA_LINE_H * 2.0
+        a.scroll_to(0.0, ATA_LINE_H * 3.0)
+        a.settle(ATA_LINE_H * 3.0)
+        assert a.scroll == 0.0
+        a.press(cell * 1.0, 1.0, false, 1)
+        a.press(cell * 1.0, 1.0, false, 2)
+        assert a.selected() == "alpha"
+        a.press(cell * 1.0, 1.0, false, 3)
+        assert a.selected() == a.text
+    }
+}
+
+test "clipboard settings: typing, scrolling and buttons reach the right place" {
+    provide { ui.WindowHost } {
+        let st = auit_open()
+        let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.default())
+        let lay = aui_layout_of(st)
+        let page = page_clip(st.width, st.height)
+        assert rect_contains(page, lay.copy.x, lay.copy.y) && lay.bottom <= page.y + page.h
+        let (fx, fy) = auit_mid(lay.field)
+        assert companion_dispatch(mut st, 0, snap, auit_at(ui.engine.EV_DOWN, fx, fy)) is .None
+        assert st.captures.annot_ui.focused && st.editing()
+        assert companion_dispatch(mut st, 0, snap, auit_at(ui.engine.EV_UP, fx, fy)) is .None
+        assert companion_dispatch(mut st, 0, snap, auit_key('a', 1)) is .None
+        assert companion_dispatch(mut st, 0, snap, ui.engine.HostEvent { kind: ui.engine.EV_TEXT, a: 0, b: 'Z', mods: 0, t_ns: 5 }) is .None
+        for _ in 0..12 { assert companion_dispatch(mut st, 0, snap, auit_key(13, 0)) is .None }
+        assert st.captures.annot_ui.area.text.starts_with("Z\n\n") && st.captures.annot_ui.unsaved()
+        // It grows to eight lines, then scrolls inside, under the pointer.
+        assert aui_layout_of(st).field.h == 8.0 * ATA_LINE_H + AUI_PAD * 2.0
+        let was = st.page_scroll
+        let inner = st.captures.annot_ui.area.scroll
+        assert inner > 0.0
+        let (gx, gy) = auit_mid(aui_layout_of(st).field)
+        track_pointer(mut st, (gx * 16.0).to_i32(), (gy * 16.0).to_i32(), false)
+        assert companion_dispatch(mut st, 0, snap, auit_at(ui.engine.EV_SCROLL, 0.0, 20.0)) is .None
+        assert st.captures.annot_ui.area.scroll < inner && st.page_scroll == was
+        // Leaving the field, the pane or the window keeps what was typed.
+        assert companion_dispatch(mut st, 0, snap, auit_key(27, 0)) is .None
+        assert !st.captures.annot_ui.focused
+        let _ = set_tab(mut st, .General)
+        let _ = set_tab(mut st, .Captures)
+        assert st.captures.annot_ui.unsaved() && st.captures.annot_ui.area.text.starts_with("Z")
+    }
+}
+
+test "annotation skill: shows, scrolls and copies, and matches the published file" {
+    provide { std.sys.SystemFs, ui.WindowHost } {
+        assert std.sys.Fs.read_text("skills/hex-annotate/SKILL.md")? == ANNOT_SKILL_MD
+        let st = auit_open()
+        let lay = aui_layout_of(st)
+        assert lay.preview.h == 0.0
+        let (tx, ty) = auit_mid(lay.toggle)
+        assert captures_pane_click(st.width, st.height, st.page_scroll, st.captures, tx, ty) == .Some(.AnnotUi { act: .ToggleSkill })
+        let (cx, cy) = auit_mid(lay.copy)
+        assert captures_pane_click(st.width, st.height, st.page_scroll, st.captures, cx, cy) == .Some(.AnnotUi { act: .CopySkill })
+        let short = captures_page_content_bottom(st.captures)
+        st.captures.annot_ui.skill_open = true
+        assert captures_page_content_bottom(st.captures) == short + AUI_SKILL_H + AUI_SKILL_PAD
+        annot_ui_layout(mut st, 0)
+        let u = st.captures.annot_ui
+        assert u.skill_lines.len() > ANNOT_SKILL_MD.lines().len() && std.text.join(u.skill_lines, "").contains("name: hex-annotate")
+        // It scrolls inside to its end, and then the page takes over.
+        st.page_scroll = captures_page_content_bottom(st.captures) + DS_BOTTOM_MARGIN - st.height
+        let (px, py) = auit_mid(aui_layout_of(st).preview)
+        track_pointer(mut st, (px * 16.0).to_i32(), (py * 16.0).to_i32(), false)
+        assert aui_scroll(mut st, -100_000.0) && st.captures.annot_ui.skill_scroll == aui_skill_max(st.captures.annot_ui)
+        assert !aui_scroll(mut st, -10.0) && aui_scroll(mut st, 10.0)
+        let fb = ui.engine.FrameBuffers.new()
+        let tb: Vec<u8> = []
+        draw_annot_ui(mut fb, mut tb, st, page_clip(st.width, st.height), Palette.dark())
+        let drawn = std.text.from_utf8(tb) ?? ""
+        assert drawn.contains("Hide") && drawn.contains("Annotation skill") && drawn.contains("extract somewhere else.") && !drawn.contains("name: hex-annotate")
+    }
+}
+
+test "a copied annotation folds away only when nothing is left to choose" {
+    let rt = LiveAnnotRuntime { result_open: true, result_copied: true }
+    assert annot_only_copied(rt)
+    rt.result_probe_tok = 3
+    assert !annot_only_copied(rt)
+    rt.result_probe_tok = 0
+    rt.result_fetch_tok = 4
+    assert !annot_only_copied(rt)
+    rt.result_fetch_tok = 0
+    rt.result_sessions = [OpenCodeSession { id: "ses_1", title: "Docs" }]
+    assert !annot_only_copied(rt)
+    rt.result_sessions = []
+    // Taken back to send elsewhere, sent, or not copied at all: it stays.
+    rt.result_skip_auto = true
+    assert !annot_only_copied(rt)
+    rt.result_skip_auto = false
+    rt.sent = AnnotSentState { active: true, session: "ses_1" }
+    assert !annot_only_copied(rt)
+    rt.sent = AnnotSentState {}
+    rt.result_copied = false
+    assert !annot_only_copied(rt)
+}
+
+test "the wave follows the microphone, and says when there is none" {
+    assert annot_wave_level(true, 0, 0.05) == 0.05 && annot_wave_level(true, 5_000, -0.5) == 0.0
+    assert annot_wave_level(false, 400, 0.0) == 0.0 && annot_wave_level(false, 1_000, 0.0) < 0.0
+}
+
+test "the capsule follows the HUD's edge, and the HUD steps past it" {
+    assert annot_edge_code(.None) == 2 && annot_edge_code(.Some(.BottomCenter)) == 1
+    assert annot_edge_code(.Some(.TopCenter)) == 0 && annot_edge_code(.Some(.Notch)) == 0
+    let p = HudPlacement { anchor: .BottomCenter, caption_above: true, origin: HudOrigin { x: 10.0, y: 700.0, display_id: 1, has_notch: 0 }, scale: 2.0 }
+    assert hud_past_annotate(p, 0.0).origin.y == 700.0 && hud_past_annotate(p, ANNOT_HUD_ROOM).origin.y == 648.0
+    p.anchor = .TopCenter
+    assert hud_past_annotate(p, ANNOT_HUD_ROOM).origin.y == 752.0 && hud_past_annotate(p, ANNOT_HUD_ROOM).origin.x == 10.0
+}

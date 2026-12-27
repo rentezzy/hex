@@ -1,0 +1,122 @@
+/// What a finished annotation puts on the clipboard: the user's template with its `{placeholder}`s
+/// filled from the written package. `summary.md` keeps the full handoff; the clipboard carries a
+/// short line pointing an agent at it by default.
+namespace hex
+
+priv const ANNOT_CLIP_KEY: str = "capture_clipboard_template"
+/// The clipboard text a new install copies.
+priv const ANNOT_CLIP_DEFAULT: str = "Use the hex-annotate skill to check this annotation: {path}"
+
+/// Every placeholder a template may name, in the order the settings list them.
+priv fn annot_clip_placeholders() -> Vec<str> {
+    ["path", "url", "summary_path", "contact_sheet", "duration", "app", "window", "transcript", "summary", "id"]
+}
+
+/// A `file://` URL for `path`, percent-encoding what a URL can't carry.
+priv fn aclip_file_url(path: str) -> str {
+    let hex: str = "0123456789ABCDEF"
+    let out: str = "file://"
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        let plain = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+            || b == '/' || b == '-' || b == '_' || b == '.' || b == '~'
+        if plain {
+            out.push(path[i..(i + 1)])
+        } else {
+            let hi = (b >> 4).to_u64()
+            let lo = (b & 0x0Fu8).to_u64()
+            out.push("%")
+            out.push(hex[hi..(hi + 1)])
+            out.push(hex[lo..(lo + 1)])
+        }
+    }
+    out
+}
+
+priv fn aclip_value(name: str, a: Annotation, dir: str) -> Option<str> {
+    if name == "path" { return .Some(dir.clone()) }
+    if name == "url" { return .Some(aclip_file_url(dir)) }
+    if name == "summary_path" { return .Some("${dir}/summary.md") }
+    if name == "contact_sheet" { return .Some(if a.contact_sheet.len() > 0 { "${dir}/${a.contact_sheet}" } else { "" }) }
+    if name == "duration" { return .Some(annot_format_clock(a.duration_ms)) }
+    if name == "app" { return .Some(a.target.app.clone()) }
+    if name == "window" { return .Some(a.target.title.clone()) }
+    if name == "transcript" {
+        return .Some(if a.transcript is .Some(t) { t.text.trim().clone() } else { "" })
+    }
+    if name == "summary" { return .Some(annot_render_summary_md(a, dir).trim_end().clone()) }
+    if name == "id" { return .Some(a.id.clone()) }
+    .None
+}
+
+/// Fills `template` from the package at `dir`. A blank template copies the default, and an unknown
+/// `{name}` stays as typed, so a template can carry literal braces.
+priv fn annot_clip_render(template: str, a: Annotation, dir: str) -> str {
+    let src: str = if template.trim().len() == 0 { ANNOT_CLIP_DEFAULT.clone() } else { template.clone() }
+    let out: str = std.text.with_capacity(src.len() + 128)
+    let at: u64 = 0
+    while at < src.len() {
+        let open = src.find_from("{", at) ?? src.len()
+        out.push(src[at..open])
+        if open == src.len() { break }
+        let close = src.find_from("}", open + 1) ?? src.len()
+        let filled: Option<str> = if close < src.len() { aclip_value(src[(open + 1)..close], a, dir) } else { .None }
+        if filled is .Some(v) {
+            out.push(v)
+            at = close + 1
+        } else {
+            out.push("{")
+            at = open + 1
+        }
+    }
+    out
+}
+
+/// The clipboard text for a package already on disk, or `.None` if it can't be read.
+priv fn annot_clip_text_for_dir(template: str, dir: str) -> Option<str> needs { std.sys.Fs } {
+    if annot_read_dir(dir) is .Ok((pkg, _)) { .Some(annot_clip_render(template, pkg.annotation, ast_strip_trailing(dir))) } else { .None }
+}
+
+/// One line for the settings table, the control socket and the local API, none of which carry a
+/// line break: `\n` stands for one, and `\\` for a backslash.
+priv fn annot_clip_encode(text: str) -> str {
+    text.replace("\r\n", "\n").replace("\r", "\n").replace("\\", "\\\\").replace("\n", "\\n")
+}
+
+/// Reads `annot_clip_encode`'s line back. Any other backslash stays as typed.
+priv fn annot_clip_decode(line: str) -> str {
+    let out: str = std.text.with_capacity(line.len())
+    let at: u64 = 0
+    while at < line.len() {
+        let hit = line.find_from("\\", at) ?? line.len()
+        out.push(line[at..hit])
+        if hit == line.len() { break }
+        let next: u8 = if hit + 1 < line.len() { line.byte(hit + 1) } else { 0u8 }
+        if next == 'n' {
+            out.push("\n")
+        } else {
+            out.push("\\")
+        }
+        at = if next == 'n' || next == '\\' { hit + 2 } else { hit + 1 }
+    }
+    out
+}
+
+/// Any text is a valid template. Returns its one canonical line.
+priv fn annot_clip_validate(line: str) -> Result<str, str> {
+    .Ok(annot_clip_encode(annot_clip_decode(line)))
+}
+
+priv fn load_annot_clip_template(mut db: bsqlite.Database) -> str needs { std.sys.Fs } {
+    match load_text_setting(mut db, ANNOT_CLIP_KEY) {
+        .Some(line) => annot_clip_decode(line)
+        .None => ANNOT_CLIP_DEFAULT.clone()
+    }
+}
+
+/// Appends the template to the settings snapshot, in full, line breaks and all.
+priv fn annot_clip_extend_json(settings: str, template: str) -> str {
+    let body = settings.trim_end()
+    if !body.ends_with("}") { return settings.clone() }
+    "${body[0..(body.len() - 1)]},\"${ANNOT_CLIP_KEY}\":\"${json_escape_str(template)}\"}\n"
+}
