@@ -12,6 +12,7 @@ priv struct HexImportPreview {
     compute_device: Option<ComputeDevice> = Option<ComputeDevice>.None
     typing_wpm: Option<u32> = Option<u32>.None
     avoid_bt_hfp: Option<bool> = Option<bool>.None
+    bluetooth: Vec<BtImportedSetting> = []
     keep_mic_open: Option<bool> = Option<bool>.None
     show_dock_icon: Option<bool> = Option<bool>.None
     hide_menu_bar_icon: Option<bool> = Option<bool>.None
@@ -134,6 +135,8 @@ priv fn himp_walk_object(val: std.json.Cursor, mut p: HexImportPreview, mut st: 
                     himp_handle_modes_hotkey_field(f.key_str()?, f.value, mut p, mut st)?
                     continue
                 }
+                // `labs` holds retired copies of the same names, so only the top level counts.
+                if is_root && bt_import_field(f.key_str()?, f.value, mut p.bluetooth) { continue }
                 if f.key_eq("clean_up_what_i_say") {
                     if himp_take_bit(mut st, 1u32) { p.cleanup_enabled = himp_as_bool(f.value) }
                 } else if f.key_eq("commands_enabled") {
@@ -603,6 +606,10 @@ priv fn himp_apply_tx(preview: HexImportPreview, mut db: bsqlite.Database) -> He
         history_set_setting(mut db, "avoid_bt_hfp", bool_setting_val(v))?
         res.settings_applied += 1
     }
+    for b in preview.bluetooth {
+        history_set_setting(mut db, b.key, b.val)?
+        res.settings_applied += 1
+    }
     if preview.keep_mic_open is .Some(v) {
         history_set_setting(mut db, "keep_mic_open", bool_setting_val(v))?
         res.settings_applied += 1
@@ -685,6 +692,9 @@ priv fn sync_live_hex_import_preview(
     }
     if preview.screen_vocabulary is .Some(v) {
         let _ = apply_live_bool_setting(mut app.settings, "screen_vocab_enabled", v)
+    }
+    for b in preview.bluetooth {
+        let _ = bt_set_setting(mut app.settings.bluetooth, b.key, b.val)
     }
     // Apply keep_mic_open before avoid_bt_hfp so importing both never briefly reopens an idle mic.
     if preview.keep_mic_open is .Some(v) {

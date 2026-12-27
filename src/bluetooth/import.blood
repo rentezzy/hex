@@ -1,0 +1,32 @@
+/// Carries the Bluetooth audio settings over from Rust Hex's `settings.json`, which uses the same
+/// keys with JSON booleans and minutes (0 is Never).
+namespace hex
+
+priv struct BtImportedSetting {
+    key: str
+    val: str
+}
+
+/// Records `key` when it is a Bluetooth audio setting with a value this version accepts. The first
+/// of a repeated key wins, as elsewhere in the importer.
+priv fn bt_import_field(key: str, val: std.json.Cursor, mut out: Vec<BtImportedSetting>) -> bool {
+    if key != BT_KEY_HIGH_QUALITY && key != BT_KEY_WARM && key != BT_KEY_TIMEOUT { return false }
+    for prev in out {
+        if prev.key == key { return true }
+    }
+    let raw = if key == BT_KEY_TIMEOUT {
+        match himp_as_u32(val) {
+            .Some(minutes) => if minutes == 0 { "never" } else { "${minutes}" }
+            .None => return true
+        }
+    } else {
+        match himp_as_bool(val) {
+            .Some(on) => bool_setting_val(on)
+            .None => return true
+        }
+    }
+    if bt_validate_kv(key, raw) is .Some(.Ok(canon)) {
+        out.push(BtImportedSetting { key: key.clone(), val: canon })
+    }
+    true
+}

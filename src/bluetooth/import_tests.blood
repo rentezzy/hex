@@ -1,0 +1,22 @@
+namespace hex
+
+test "hex settings import carries Bluetooth audio over from the top level only" {
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let json = r#"{"labs":{"airpods_high_quality":false,"keep_bluetooth_mic_warm":false},"airpods_high_quality":true,"keep_bluetooth_mic_warm":true,"bluetooth_warm_timeout_minutes":5}"#
+        let applied = apply_hex_import_preview(parse_hex_settings_json(json), mut db)?
+        assert applied.settings_applied == 3
+        let s = load_bluetooth_settings(mut db)
+        assert s.airpods_high_quality && s.keep_mic_warm && s.warm_timeout_min == 5
+    }
+}
+
+test "hex settings import keeps defaults for missing or unusable Bluetooth values" {
+    let odd = parse_hex_settings_json(r#"{"airpods_high_quality":"yes","bluetooth_warm_timeout_minutes":7}"#)
+    assert odd.bluetooth.len() == 0
+    let never = parse_hex_settings_json(r#"{"bluetooth_warm_timeout_minutes":0}"#)
+    assert never.bluetooth.len() == 1 && never.bluetooth[0].val == "0"
+    let none = parse_hex_settings_json("{}")
+    assert none.bluetooth.len() == 0
+}
