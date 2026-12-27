@@ -1,0 +1,68 @@
+/// "Add model file…" in the speech model picker: checks a GGUF the user picked, copies it into Hex's
+/// own models folder (`<home>/models`, an instant clone on APFS), and switches to it.
+namespace hex
+
+priv fn draw_model_add_row(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    r: ui.Rect,
+    clip: ui.Rect,
+    ptr: Pointer,
+    pal: Palette,
+) {
+    let fx = if rect_contains(clip, ptr.hover_x, ptr.hover_y) { ptr.on(r) } else { Interact.Idle }
+    draw_hover_pill(mut fb, r, clip, DS_R_BADGE, fx, pal)
+    let cy = r.y + r.h * 0.5
+    let x = r.x + DS_ROW_PX
+    push_symbol(mut fb, mut tb, ui.Rect.new(x + 1.0, cy - 6.5, 13.0, 13.0), clip, "plus", DS_FONT_SUB, ICON_WEIGHT_MEDIUM, pal.label_secondary)
+    push_text(mut fb, mut tb, text_line(x + DS_ROW_ICON_W, cy, r.w - DS_ROW_PX * 2.0 - DS_ROW_ICON_W, DS_FONT_BODY), clip, "Add model file…", DS_FONT_BODY, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_primary)
+}
+
+priv fn mimp_size(path: str) -> Option<u64> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.stat(path)?.len) } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Copies `src` into `dir` and returns where the model now lives. A file already in `dir` is used
+/// as it is, and a different file is never overwritten. The copy only takes its `.gguf` name once
+/// it is complete, so a scan cannot offer half a model.
+priv fn import_model_file(src: str, dir: str) -> Result<str, str> needs { std.sys.Fs } {
+    if !ends_with_ci(src, ".gguf") { return .Err("Choose a .gguf speech model") }
+    if validate_gguf_model_file(src) is .Err(reason) { return .Err("Can't use this file: ${reason}") }
+    if model_family_from_meta(read_gguf_model_meta(src), src) is .Unknown {
+        return .Err("This isn't a speech model Hex can run")
+    }
+    let name = path_basename(src)
+    if is_auxiliary_gguf(name) { return .Err("This isn't a speech model Hex can run") }
+    let dest = path_join(dir, name)
+    if path_eq(src, dest) { return .Ok(dest) }
+    if mimp_size(dest) is .Some {
+        return .Err("A model named ${format_single_line(name, 40)} is already added. Rename the new file first")
+    }
+    let part = "${dest}.partial"
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        let _ = std.sys.Fs.copy_file_with(src, part, std.sys.CopyOptions {})?
+        std.sys.Fs.rename(part, dest)?
+        .Ok(dest)
+    } catch {
+        std.sys.IoError { .. } => {
+            let _ = try std.sys.Fs.remove(part)
+            .Err("Could not copy the model")
+        }
+    }
+}
+
+priv fn add_live_model_file(mut app: LiveRuntime) needs { hex_host.StatusHost, hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+    let .Some(src) = host_pick_open_file("Add Speech Model", "gguf") else { return }
+    match import_model_file(src, path_join(app.settings.blood_hex_home, "models")) {
+        .Ok(dest) => {
+            app.history.models = discover_models_in(app.settings.model_path, live_hex_models_dir(app.settings), app.settings.blood_hex_home)
+            app.menu.last_refresh_ns = 0
+            let _ = stage_model_swap(dest, mut app.models, mut app.settings, mut app.history)
+        }
+        .Err(e) => {
+            app.history.status_note = e
+            app.history.dirty = true
+        }
+    }
+}

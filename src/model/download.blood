@@ -7,8 +7,11 @@ namespace hex
 
 priv const MODEL_SLOT_PARAKEET: u64 = 0
 priv const MODEL_SLOT_COHERE: u64 = 1
-priv const MODEL_SLOT_CLEANUP: u64 = 2
-priv const MODEL_SPEECH_CATALOG_COUNT: u64 = 2
+priv const MODEL_SLOT_COHERE_NANO: u64 = 2
+priv const MODEL_SLOT_CLEANUP: u64 = 3
+priv const MODEL_SPEECH_CATALOG_COUNT: u64 = 3
+/// Setup offers only the first two; the model picker lists all of them.
+priv const MODEL_ONBOARDING_COUNT: u64 = 2
 
 priv const DL_STATE_IDLE: u64 = 0
 priv const DL_STATE_WAITING_LOCK: u64 = 1
@@ -62,6 +65,19 @@ priv fn core_download_model(slot: u64) -> Option<DownloadableModel> {
             sha256: "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
             hf_repo: "handy-computer/cohere-transcribe-2.0-gguf",
             hf_rev: "c5ee570b152bafdede71a08da15a10526d889209",
+            direct_url: "",
+        })
+    } else if slot == MODEL_SLOT_COHERE_NANO {
+        .Some(DownloadableModel {
+            slot: MODEL_SLOT_COHERE_NANO,
+            kind: DL_KIND_GGUF,
+            display_name: "Cohere Transcribe 2.0 Nano",
+            size_label: "503 MB",
+            filename: "cohere-transcribe-2.0-nano-Q8_0.gguf",
+            bytes: 527_797_280u64,
+            sha256: "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
+            hf_repo: "handy-computer/cohere-transcribe-2.0-nano-gguf",
+            hf_rev: "e964315c3683c5c767418452ccce0819f455ac11",
             direct_url: "",
         })
     } else if slot == MODEL_SLOT_CLEANUP {
@@ -285,8 +301,9 @@ priv fn missing_core_speech_slot_at(models: [InstalledModel], idx: u64) -> Optio
     .None
 }
 
+/// Installed models, missing downloads, and the closing "Add model file…" row.
 priv fn model_picker_row_count(models: [InstalledModel]) -> u64 {
-    models.len() + missing_core_speech_count(models)
+    models.len() + missing_core_speech_count(models) + 1
 }
 
 /// Display label for the Speech model header row, reflecting active speech downloads.
@@ -352,6 +369,11 @@ priv fn model_picker_click(mut st: HistoryUiState, snap: SettingsSnap, list: ui.
             }
         }
     }
+    if rect_contains(picker_row_rect(list, st.models.len() + miss_n), x, y) {
+        st.picker = .Closed
+        st.dirty = true
+        return .Some(.AddModelFile)
+    }
     .None
 }
 
@@ -416,6 +438,7 @@ priv fn draw_model_picker_list(
             }
         }
     }
+    draw_model_add_row(mut fb, mut tb, picker_row_rect(list, st.models.len() + miss_n), clip, ptr, pal)
 }
 
 /// The downloadable Cleanup v3 tagger archive is a macOS-only CoreML bundle.

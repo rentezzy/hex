@@ -193,6 +193,7 @@ priv enum HistoryUiAction {
     /// A picker opened: rescan models and input devices.
     RefreshDevices
     SelectModel { path: str }
+    AddModelFile
     ModelDownload { act: ModelDownloadAction }
     UpdaterAction
     SelectMic { uid: str }

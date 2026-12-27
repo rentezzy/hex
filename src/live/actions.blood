@@ -407,6 +407,7 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
         HistoryUiAction.SelectModel { path } => {
             let _ = stage_model_swap(path, mut app.models, mut app.settings, mut app.history)
         }
+        HistoryUiAction.AddModelFile => add_live_model_file(mut app)
         HistoryUiAction.ModelDownload { act: da } => apply_model_download_action(mut app, da)
         HistoryUiAction.UpdaterAction => request_updater_action(mut app)
         HistoryUiAction.SelectMic { uid } => select_live_mic(mut app, uid, mut db)

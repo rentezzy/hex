@@ -1,0 +1,50 @@
+namespace hex
+
+priv fn mit_write(path: str, arch: str) -> bool needs { std.sys.Fs } {
+    let bytes = cmt_build_gguf(3u32, .Some(arch.clone()), .Some("Custom"), .Some(false))
+    try {
+        cmt_write_gguf_file(path, bytes.view_of(), 2_000_000)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+test "import_model_file copies a speech model, reuses it in place, and never overwrites" {
+    provide { std.sys.MemFs } {
+        assert (try std.sys.Fs.make_dir_all("/src")).is_ok()
+        assert mit_write("/src/whisper-mix.gguf", "cohere_v2")
+        let got = import_model_file("/src/whisper-mix.gguf", "/home/models")
+        assert got == .Ok("/home/models/whisper-mix.gguf")
+        assert mimp_size("/home/models/whisper-mix.gguf") == mimp_size("/src/whisper-mix.gguf")
+        assert mimp_size("/home/models/whisper-mix.gguf.partial") is .None
+        let listed = discover_models_in("", "", "/home")
+        assert listed.len() == 1 && listed[0].display_name == "Custom"
+        assert import_model_file("/home/models/whisper-mix.gguf", "/home/models") == .Ok("/home/models/whisper-mix.gguf")
+        assert import_model_file("/src/whisper-mix.gguf", "/home/models") is .Err
+    }
+}
+
+test "import_model_file refuses other files, broken headers, and models Hex can't run" {
+    provide { std.sys.MemFs } {
+        assert (try std.sys.Fs.make_dir_all("/src")).is_ok()
+        assert mit_write("/src/notes.txt", "parakeet")
+        assert import_model_file("/src/notes.txt", "/m") is .Err
+        assert (try std.sys.write_text("/src/broken.gguf", "not a model, just some text here")).is_ok()
+        assert import_model_file("/src/broken.gguf", "/m") is .Err
+        assert mit_write("/src/llama.gguf", "llama")
+        assert import_model_file("/src/llama.gguf", "/m") is .Err
+        assert import_model_file("/src/missing.gguf", "/m") is .Err
+        assert mimp_size("/m/llama.gguf") is .None
+    }
+}
+
+test "the model picker ends with an Add model file row" {
+    let st = HistoryUiState.new()
+    st.picker = .Model
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    let lay = general_layout(st.width, snap, general_open_target(st))
+    let last = model_picker_row_count(st.models.view_of()) - 1
+    let r = picker_row_rect(lay.model_list, last)
+    assert r.y + r.h <= lay.model_list.y + lay.model_list.h
+    assert general_click(mut st, snap, r.x + 50.0, r.y + 8.0) == .AddModelFile
+    assert st.picker is .Closed
+}
