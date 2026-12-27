@@ -1,0 +1,62 @@
+/// The live `HfpHw` layer: CoreAudio and BTAudioHALPlugin through `libs/hex_host/mac/hfp_mac.m`.
+/// Provided only by `run_live_app`; tests use a mock and may never name this layer.
+namespace hex
+
+priv layer LiveHfpHw: HfpHw needs { hex_host.HfpHost, hex_host.AudioHost } {
+    fn arm() -> bool { hex_host.HfpHost.arm() == 1 }
+    fn generation() -> u64 { hex_host.HfpHost.generation() }
+    fn away() -> bool { hex_host.HfpHost.away() != 0 }
+    fn user_idle_ns() -> u64 { hex_host.HfpHost.user_idle_ms() * NS_PER_MS }
+    fn resolve(uid: str) -> HfpTarget {
+        let w: [u64; 5] = [0; 5]
+        let ub = std.bytes.of_str(uid)
+        if hex_host.HfpHost.resolve(ub.view_of(), mut w) == 0 { return HfpTarget {} }
+        HfpTarget { input: w[0], output: w[1], bluetooth: w[2] != 0, supported: w[3] != 0, allowed: w[4] != 0 }
+    }
+    fn any_blocked() -> bool { hex_host.HfpHost.any_blocked() != 0 }
+    fn probe(input: u64, output: u64) -> HfpProbe {
+        let w: [u64; 7] = [0; 7]
+        let _ = hex_host.HfpHost.probe(input, output, mut w)
+        HfpProbe {
+            input_alive: w[0] != 0,
+            output_alive: w[1] != 0,
+            profile: w[2].to_u32(),
+            rate: w[3].to_u32(),
+            output_running: w[4] != 0,
+            input_running: w[5] != 0,
+            allowed: w[6] != 0,
+        }
+    }
+    fn recorders(input: u64) -> HfpRecorders {
+        let w: [u64; 2] = [0; 2]
+        let known = hex_host.HfpHost.recorders(input, mut w) != 0
+        HfpRecorders { known, own: w[0] != 0, others: w[1] != 0 }
+    }
+    fn quiet_own_cues() -> bool {
+        // The cue player idles on the output for a few seconds after a sound; never cut one short.
+        if hex_host.HfpHost.own_output_running() == 0 || hex_host.AudioHost.play_is_active() != 0 { return false }
+        let _ = hex_host.AudioHost.play_stop()
+        true
+    }
+    fn busy() -> bool { hex_host.HfpHost.busy() != 0 }
+    fn set_format(output: u64, stereo: bool) {
+        let _ = hex_host.HfpHost.set_format(output, if stereo { 1 } else { 0 })
+    }
+    fn format_ok() -> bool { hex_host.HfpHost.format_ok() != 0 }
+    fn keeper_start(input: u64) { let _ = hex_host.HfpHost.keeper_start(input) }
+    fn keeper_stop(input: u64) { let _ = hex_host.HfpHost.keeper_stop(input) }
+    fn keeper_running(input: u64) -> bool { hex_host.HfpHost.keeper_running(input) != 0 }
+    fn levels(output: u64) -> Vec<HfpLevel> {
+        let elements: [u64; 2] = [0; 2]
+        let raw: [f32; 2] = [0.0; 2]
+        let n = hex_host.HfpHost.volume_read(output, mut elements, mut raw)
+        let out: Vec<HfpLevel> = []
+        for i in 0..2u64 {
+            if i < n { out.push(HfpLevel { element: elements[i], level: raw[i] }) }
+        }
+        out
+    }
+    fn set_level(output: u64, level: HfpLevel) {
+        let _ = hex_host.HfpHost.volume_write(output, level.element, level.level)
+    }
+}

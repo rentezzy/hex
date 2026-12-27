@@ -152,6 +152,7 @@ Package {
                 "mac/blood_parakeet_neon.c",
                 "mac/blood_parakeet_weights.c",
                 "mac/audio_mac.m",
+                "mac/hfp_mac.m",
                 "mac/hotkey_mac.m",
                 "mac/paste_mac.m",
                 "mac/status_mac.m",

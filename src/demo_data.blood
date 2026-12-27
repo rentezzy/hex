@@ -35,6 +35,9 @@ priv struct CompanionDemo {
     no_stream: bool = false
     hex_import: bool = false
     scroll_end: bool = false
+    /// Bluetooth audio scrolled into view: 0 none, 1 off, then on and active, idle, waiting, at
+    /// 24 kHz, or blocked.
+    bluetooth: u8 = 0
     preview_state: u64 = 0
     pointer: Pointer = Pointer {}
 }
@@ -71,9 +74,15 @@ pub fn CompanionDemo.parse(spec: str) -> Result<CompanionDemo, str> {
             else if tok == "hud-off" { d.hud_off = true }
             else if tok == "no-stream" { d.no_stream = true }
             else if tok == "hex-import" { d.hex_import = true }
+            else if tok == "bluetooth" { d.bluetooth = 2 }
+            else if tok == "bluetooth-off" { d.bluetooth = 1 }
+            else if tok == "bluetooth-idle" { d.bluetooth = 3 }
+            else if tok == "bluetooth-waiting" { d.bluetooth = 4 }
+            else if tok == "bluetooth-low" { d.bluetooth = 5 }
+            else if tok == "bluetooth-blocked" { d.bluetooth = 6 }
             else if tok == "bottom" { d.scroll_end = true }
             else if tok == "processing" { d.preview_state = 1 }
-            else if tok.len() > 0 { return .Err("unknown --demo state '${tok}' (model|mic|banner|recording|blood|light|release|still|custom|confirm|field|edit|empty|loading|shortcuts|find|find-hotkey|diff|onboarding[-PAGE[-TWIST]][@SECONDS]|meeting-capsule-STATE|waveform|hud-off|no-stream|hex-import|bottom|processing)") }
+            else if tok.len() > 0 { return .Err("unknown --demo state '${tok}' (model|mic|banner|recording|blood|light|release|still|custom|confirm|field|edit|empty|loading|shortcuts|find|find-hotkey|diff|onboarding[-PAGE[-TWIST]][@SECONDS]|meeting-capsule-STATE|waveform|hud-off|no-stream|hex-import|bluetooth[-off|-idle|-waiting|-low|-blocked]|bottom|processing)") }
             start = i + 1
         }
     }
@@ -179,6 +188,22 @@ priv fn apply_companion_demo(mut st: HistoryUiState, mut snap: SettingsSnap, dem
     snap.hex_import_available = demo.hex_import
     st.hex_import_available = demo.hex_import
     snap.mic_level = 0.16
+    snap.bluetooth_available = std.os.macos()
+    if demo.bluetooth > 0 {
+        let on = demo.bluetooth > 1
+        snap.bluetooth = BluetoothSettings { airpods_high_quality: on, keep_mic_warm: on }
+        snap.bluetooth_status = match demo.bluetooth {
+            1 => BluetoothStatus.Off
+            2 => BluetoothStatus.Active { khz: 48 }
+            3 => BluetoothStatus.Idle
+            4 => BluetoothStatus.WaitingForPlayback
+            5 => BluetoothStatus.LowStereo
+            _ => BluetoothStatus.BlockedByMacos
+        }
+        let lay = general_layout(st.width, snap, general_open_target(st))
+        st.page_scroll = bt_card(lay.prefs, snap).y - DS_HEADER_H - DS_SECTION_GAP
+        clamp_page_scroll(mut st, snap)
+    }
     if demo.banner { snap.perms = PermissionsSnap { mic_ok: true, ax_ok: false, input_ok: true } }
     if demo.loading { snap.model_state = .Loading }
     if demo.custom || demo.recording {

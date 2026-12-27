@@ -25,6 +25,7 @@ pub fn main() -> u8 {
         hex.CompanionResizeSym,
         hex_host.AsrHost,
         hex_host.AudioHost,
+        hex_host.HfpHost,
         hex_host.HotkeyHost,
         hex_host.PasteHost,
         hex_host.StatusHost,

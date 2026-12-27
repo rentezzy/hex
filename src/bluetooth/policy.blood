@@ -1,0 +1,276 @@
+/// Bluetooth audio's policy: which headset the chosen microphone resolves to, when a warm one is
+/// held or let go, and when Hex may open its stream. Pure: the clock is a parameter and hardware is
+/// `HfpHw`.
+namespace hex
+
+priv const BT_WARM_TIMEOUT_DEFAULT_MIN: u32 = 10
+/// The warm timeouts on offer, in minutes; 0 is Never.
+priv const BT_WARM_TIMEOUTS_MIN: [u32; 4] = [5, 10, 30, 0]
+/// How long the warm headset must stay silent once the person is away: a gap between tracks keeps it.
+priv const BT_SILENCE_GRACE_NS: u64 = 10_000_000_000
+priv const BT_CHECK_NS: u64 = 1_000_000_000
+priv const BT_RESOLVE_NS: u64 = 3_000_000_000
+
+/// The persisted Bluetooth audio settings. Everything defaults off, so nothing switches a headset
+/// until the person asks.
+@derive(Copy, Eq, Show)
+priv struct BluetoothSettings {
+    airpods_high_quality: bool = false
+    keep_mic_warm: bool = false
+    warm_timeout_min: u32 = BT_WARM_TIMEOUT_DEFAULT_MIN
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bt_timeout_index(minutes: u32) -> Option<u64> {
+    for i in 0..4u64 {
+        if BT_WARM_TIMEOUTS_MIN[i] == minutes { return .Some(i) }
+    }
+    .None
+}
+
+/// `never` or one of the offered minutes, as the persisted number.
+priv fn bt_parse_timeout(raw: str) -> Option<u32> {
+    let v = std.text.lower(raw.trim())
+    if v == "never" { return .Some(0) }
+    let minutes = parse_u64_opt(v)?
+    if minutes > 60 || bt_timeout_index(minutes.to_u32()) is .None { return .None }
+    .Some(minutes.to_u32())
+}
+
+/// `.None` is Never.
+@budget(max_heap_allocs: 0)
+priv fn bt_timeout_ns(minutes: u32) -> Option<u64> {
+    if minutes == 0 { .None } else { .Some(minutes.to_u64() * 60_000_000_000) }
+}
+
+priv struct BluetoothAudio {
+    settings: BluetoothSettings = BluetoothSettings {}
+    armed: bool = false
+    hfp: HfpMachine = HfpMachine {}
+    target: HfpTarget = HfpTarget {}
+    /// System default is a headset High-quality AirPods audio keeps in stereo, so Avoid Bluetooth
+    /// mic need not pass it over.
+    default_capable: bool = false
+    route_gen: u64 = 0
+    /// The microphone choice `target` was resolved from.
+    pinned_uid: str = ""
+    avoid: bool = true
+    resolve_due_ns: u64 = 0
+    away: bool = false
+    /// Let go because the person has been away past the warm timeout with nothing playing.
+    parked: bool = false
+    silent_since_ns: u64 = 0
+    idle_check_ns: u64 = 0
+    any_blocked: bool = false
+    blocked_check_ns: u64 = 0
+    /// High-quality AirPods audio just went off: the first idle tick closes a stream it left open.
+    off_pending: bool = false
+    /// How long the next stream then waits for the switch back.
+    off_until_ns: u64 = 0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bt_enabled(bt: BluetoothAudio) -> bool {
+    bt.settings.airpods_high_quality || bt.settings.keep_mic_warm
+}
+
+/// Whether anything here needs a tick: a setting is on, or a headset is still being let go.
+priv fn bt_active(bt: BluetoothAudio) -> bool {
+    if bt_enabled(bt) { return true }
+    for h in bt.hfp.headsets {
+        if !hfp_dormant(h) { return true }
+    }
+    false
+}
+
+/// Whether Hex's stream on the chosen microphone closes between recordings: the keeper holds a warm
+/// headset instead, and a switched one goes back to music audio.
+@budget(max_heap_allocs: 0)
+priv fn bt_manages_mic(bt: BluetoothAudio) -> bool {
+    bt.armed && bt.target.bluetooth
+        && (bt.settings.keep_mic_warm || (bt.settings.airpods_high_quality && bt.target.supported))
+}
+
+priv fn bt_status(bt: BluetoothAudio) -> BluetoothStatus {
+    if !bt.settings.airpods_high_quality { return .Off }
+    let live = hfp_status(bt.hfp)
+    if bt.any_blocked && (live is .Idle || live is .Active) { .BlockedByMacos } else { live }
+}
+
+/// Applies a settings change; the next tick acts on it.
+priv fn bt_apply(mut bt: BluetoothAudio, next: BluetoothSettings) {
+    if bt.settings.airpods_high_quality && !next.airpods_high_quality { bt.off_pending = true }
+    bt.settings = next
+    bt.route_gen = 0
+    bt.idle_check_ns = 0
+    bt.blocked_check_ns = 0
+}
+
+/// Whether System default may be a headset the avoid setting would pass over. While it could be,
+/// macOS can allow or block it without any device change, so it is read again now and then.
+priv fn bt_read_default(mut bt: BluetoothAudio, now_ns: u64) needs { HfpHw } {
+    let d = HfpHw.resolve("")
+    let could = bt.settings.airpods_high_quality && d.bluetooth && d.supported
+    bt.default_capable = could && d.allowed
+    bt.resolve_due_ns = if could { now_ns + BT_RESOLVE_NS } else { std.u64.MAX }
+}
+
+/// Whether a headset is between profiles, when its devices can blink out for a moment.
+priv fn bt_mid_switch(bt: BluetoothAudio) -> bool {
+    for h in bt.hfp.headsets {
+        if !(h.phase is .Rest) { return true }
+    }
+    false
+}
+
+/// Follows the microphone choice, the devices, and what macOS allows. Never while capturing or
+/// mid-switch: a switch fires device changes of its own.
+priv fn bt_follow_mic(mut bt: BluetoothAudio, mut ap: AudioPipeline, capturing: bool, now_ns: u64) needs { HfpHw, AudioDevIo } {
+    let gen = HfpHw.generation()
+    let changed = gen != bt.route_gen || bt.pinned_uid != ap.device_uid || bt.avoid != ap.avoid_bt_hfp
+    if !changed && now_ns < bt.resolve_due_ns { return }
+    if (capturing && bt.route_gen != 0) || bt_mid_switch(bt) {
+        if !changed { bt.resolve_due_ns = now_ns + BT_CHECK_NS }
+        return
+    }
+    bt.route_gen = gen
+    bt.pinned_uid = ap.device_uid.clone()
+    bt.avoid = ap.avoid_bt_hfp
+    bt_read_default(mut bt, now_ns)
+    if ap.bt_default_ok != bt.default_capable {
+        ap.bt_default_ok = bt.default_capable
+        ap.pending_bt_rebind = ap.handle != 0
+    } else if !changed {
+        return
+    }
+    bt.target = match audio_target_uid_io(ap) {
+        .Some(uid) => HfpHw.resolve(uid)
+        .None => HfpTarget {}
+    }
+    bt.idle_check_ns = 0
+}
+
+/// Lets a warm headset go once the person has been away past the timeout and its own output has been
+/// silent for a while, and takes it back when they return.
+priv fn bt_step_idle(mut bt: BluetoothAudio, now_ns: u64) needs { HfpHw } {
+    let timeout = bt_timeout_ns(bt.settings.warm_timeout_min)
+    if !bt.settings.keep_mic_warm || !bt.target.bluetooth || timeout is .None {
+        bt.parked = false
+        bt.silent_since_ns = 0
+        bt.idle_check_ns = std.u64.MAX
+        return
+    }
+    if now_ns < bt.idle_check_ns { return }
+    let limit = timeout ?? 0
+    let idle = HfpHw.user_idle_ns()
+    if idle < limit {
+        bt.parked = false
+        bt.silent_since_ns = 0
+        bt.idle_check_ns = now_ns + hex_max_u64(limit - idle, BT_CHECK_NS)
+        return
+    }
+    bt.idle_check_ns = now_ns + BT_CHECK_NS
+    if bt.parked { return }
+    let .Some(i) = hfp_index(bt.hfp, bt.target.input) else { return }
+    let h = bt.hfp.headsets[i]
+    // Only the headset's own output counts, and never an output that is the input device: the
+    // keeper's IO would always read as playing.
+    if !h.warm || h.target.output == 0 || h.target.output == h.target.input { return }
+    if HfpHw.probe(h.target.input, h.target.output).output_running {
+        bt.silent_since_ns = 0
+    } else if bt.silent_since_ns == 0 {
+        bt.silent_since_ns = now_ns
+    } else if now_ns >= bt.silent_since_ns + BT_SILENCE_GRACE_NS {
+        bt.parked = true
+        bt.silent_since_ns = 0
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hex_max_u64(a: u64, b: u64) -> u64 {
+    if a > b { a } else { b }
+}
+
+/// One pass: what Hex wants from the headset, then one step of the switch itself.
+priv fn bt_step(mut bt: BluetoothAudio, capturing: bool, level_held: bool, now_ns: u64) needs { HfpHw } {
+    bt.away = HfpHw.away()
+    bt_step_idle(mut bt, now_ns)
+    let manages = bt_manages_mic(bt)
+    let warm = manages && bt.settings.keep_mic_warm && !bt.parked && !bt.away
+    // A recording keeps its headset switched to the end, even when the setting goes off midway.
+    let stream = capturing && (manages || (bt.off_pending && bt_target_engaged(bt)))
+    hfp_want(mut bt.hfp, bt.target, stream, warm, now_ns)
+    let env = HfpEnv { now_ns, high_quality: bt.settings.airpods_high_quality, capturing, level_held }
+    hfp_tick(mut bt.hfp, env)
+}
+
+priv fn bt_target_engaged(bt: BluetoothAudio) -> bool {
+    let .Some(i) = hfp_index(bt.hfp, bt.target.input) else { return false }
+    bt.hfp.headsets[i].engaged
+}
+
+/// Whether Hex must not open its microphone stream yet. An idle managed headset is never opened: a
+/// recording asks first, so the switch always comes before the stream.
+priv fn bt_holds_open(bt: BluetoothAudio, capturing: bool, now_ns: u64) -> bool {
+    if bt_manages_mic(bt) { return !capturing || !hfp_may_open(bt.hfp, bt.target.input) }
+    !capturing && now_ns < bt.off_until_ns && bt_target_engaged(bt)
+}
+
+/// Whether the headset is mid-switch for a stream, so a start sound would play into the switch.
+priv fn bt_switching(bt: BluetoothAudio) -> bool {
+    for h in bt.hfp.headsets {
+        if h.stream is .Switching { return true }
+    }
+    false
+}
+
+/// Keeps the Status row current while it is on screen. Returns true when it changed.
+priv fn bt_refresh_blocked(mut bt: BluetoothAudio, now_ns: u64) -> bool needs { HfpHw } {
+    if !bt.armed || !bt.settings.airpods_high_quality || now_ns < bt.blocked_check_ns { return false }
+    bt.blocked_check_ns = now_ns + BT_RESOLVE_NS
+    let was = bt.any_blocked
+    bt.any_blocked = HfpHw.any_blocked()
+    was != bt.any_blocked
+}
+
+priv fn bt_next_deadline_ns(bt: BluetoothAudio) -> Option<u64> {
+    if !bt.armed || !bt_active(bt) { return .None }
+    let best = hfp_next_deadline_ns(bt.hfp) ?? std.u64.MAX
+    if bt.settings.keep_mic_warm && bt.idle_check_ns < best { best = bt.idle_check_ns }
+    if bt_enabled(bt) && bt.resolve_due_ns < best { best = bt.resolve_due_ns }
+    if best == std.u64.MAX { .None } else { .Some(best) }
+}
+
+/// One tick over the microphone pipeline. The switch always comes before the stream: while a managed
+/// headset is idle, or its switch is under way, `hold_open` keeps every caller from opening it.
+priv fn bt_tick_io(mut bt: BluetoothAudio, mut ap: AudioPipeline, settings: BluetoothSettings, capturing: bool, level_held: bool, now_ns: u64) needs { HfpHw, AudioDevIo } {
+    if settings != bt.settings { bt_apply(mut bt, settings) }
+    if bt_active(bt) && !bt.armed { bt.armed = HfpHw.arm() }
+    ap.bt_decides = bt.armed && bt_enabled(bt)
+    if !bt.armed || !bt_active(bt) {
+        ap.hold_open = false
+        if ap.bt_default_ok {
+            ap.bt_default_ok = false
+            ap.pending_bt_rebind = ap.handle != 0
+        }
+        return
+    }
+    bt_follow_mic(mut bt, mut ap, capturing, now_ns)
+    // The stream closes before the headset is let go, which waits for its input to stop.
+    let turned_off = !capturing && bt.off_pending
+    if turned_off {
+        bt.off_pending = false
+        bt.off_until_ns = now_ns + HFP_OFF_SETTLE_NS
+    }
+    let left_open = turned_off && bt_target_engaged(bt)
+    if !capturing && ap.handle != 0 && (left_open || bt_manages_mic(bt)) { audio_close_idle_io(mut ap) }
+    bt_step(mut bt, capturing, level_held, now_ns)
+    ap.hold_open = bt_holds_open(bt, capturing, now_ns)
+}
+
+/// One step of quitting: lets every headset go. Returns true once nothing is left to wait for.
+priv fn bt_step_quit(mut bt: BluetoothAudio, now_ns: u64) -> bool needs { HfpHw } {
+    hfp_want(mut bt.hfp, HfpTarget {}, false, false, now_ns)
+    hfp_tick(mut bt.hfp, HfpEnv { now_ns, high_quality: bt.settings.airpods_high_quality })
+    !HfpHw.busy() && !hfp_letting_go(bt.hfp)
+}

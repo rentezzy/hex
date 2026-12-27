@@ -378,6 +378,25 @@ uint64_t hex_mac_jsc_match_command(const uint8_t *phrase, uint64_t phrase_len,
                                    uint64_t *out_len, uint64_t out_len_cap);
 uint64_t hex_mac_jsc_dir_fingerprint(const uint8_t *dir_path, uint64_t dir_len);
 
+// ---- High-quality AirPods audio (hfp_mac.m), inert until armed from an app bundle ----
+uint64_t hex_mac_hfp_arm(void);
+uint64_t hex_mac_hfp_generation(void);
+uint64_t hex_mac_hfp_away(void);
+uint64_t hex_mac_hfp_user_idle_ms(void);
+uint64_t hex_mac_hfp_resolve(const uint8_t *uid, uint64_t uid_len, uint64_t *out, uint64_t cap);
+uint64_t hex_mac_hfp_probe(uint64_t input, uint64_t output, uint64_t *out, uint64_t cap);
+uint64_t hex_mac_hfp_recorders(uint64_t input, uint64_t *out, uint64_t cap);
+uint64_t hex_mac_hfp_own_output_running(void);
+uint64_t hex_mac_hfp_any_blocked(void);
+uint64_t hex_mac_hfp_busy(void);
+uint64_t hex_mac_hfp_format_ok(void);
+uint64_t hex_mac_hfp_set_format(uint64_t output, uint64_t stereo);
+uint64_t hex_mac_hfp_keeper_start(uint64_t input);
+uint64_t hex_mac_hfp_keeper_stop(uint64_t input);
+uint64_t hex_mac_hfp_keeper_running(uint64_t input);
+uint64_t hex_mac_hfp_volume_read(uint64_t output, uint64_t *elements, uint64_t e_cap, float *levels, uint64_t l_cap);
+uint64_t hex_mac_hfp_volume_write(uint64_t output, uint64_t element, float level);
+
 // ---- Clock, sleep & coalesced UI wakeup ----
 uint64_t hex_mac_now_ns(void);
 uint64_t hex_mac_epoch_ms(void);

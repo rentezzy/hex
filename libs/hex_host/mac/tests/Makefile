@@ -11,7 +11,7 @@ glass := $(mac)/hex_glass_kit.h $(mac)/hex_glass_panes.h $(mac)/hex_glass_tokens
 archives := $(addprefix $(vendor)/lib/lib,transcribe.a ggml.a ggml-cpu.a ggml-metal.a ggml-base.a)
 
 .PHONY: test
-test: $(cache)/host_mac_tests $(cache)/parity_host_tests $(cache)/ax_url_tests $(cache)/glass_kit_tests $(cache)/annot_overlay_tests $(cache)/slack_speakers_tests $(cache)/paste_picker_tests $(cache)/download_host_tests $(cache)/updater_host_tests $(cache)/perf_host_tests $(cache)/jsc_host_tests $(cache)/playback_media_tests $(cache)/capture_bar_tests
+test: $(cache)/host_mac_tests $(cache)/parity_host_tests $(cache)/ax_url_tests $(cache)/glass_kit_tests $(cache)/annot_overlay_tests $(cache)/slack_speakers_tests $(cache)/paste_picker_tests $(cache)/download_host_tests $(cache)/updater_host_tests $(cache)/perf_host_tests $(cache)/jsc_host_tests $(cache)/playback_media_tests $(cache)/capture_bar_tests $(cache)/hfp_host_tests
 	BLOOD_HEX_DECODER=blood-i8 $(cache)/host_mac_tests
 	BLOOD_HEX_DECODER=blood-i8 BLOOD_HEX_NO_SME2=1 $(cache)/host_mac_tests
 	$(cache)/parity_host_tests
@@ -26,6 +26,7 @@ test: $(cache)/host_mac_tests $(cache)/parity_host_tests $(cache)/ax_url_tests $
 	$(cache)/jsc_host_tests
 	$(cache)/playback_media_tests
 	$(cache)/capture_bar_tests
+	$(cache)/hfp_host_tests
 
 $(cache)/host_mac_tests: $(objects) $(archives)
 	clang $(san) $^ -lc++ -framework Accelerate -framework Foundation -framework Metal -framework CoreML -o $@
@@ -47,6 +48,9 @@ $(cache)/ax_url_tests: $(mac)/tests/ax_url_tests.m $(mac)/ax_mac.m $(mac)/hex_ho
 
 $(cache)/playback_media_tests: $(mac)/tests/playback_media_tests.m $(mac)/playback_mac.m $(mac)/audio_processes.h $(mac)/hex_host.h | $(cache)
 	clang $(flags) -mmacosx-version-min=15.0 $(mac)/tests/playback_media_tests.m -framework AppKit -framework AudioToolbox -framework CoreAudio -framework Foundation -o $@
+
+$(cache)/hfp_host_tests: $(mac)/tests/hfp_host_tests.m $(mac)/hfp_mac.m $(mac)/audio_processes.h $(mac)/hex_host.h | $(cache)
+	clang $(flags) -mmacosx-version-min=15.0 $(mac)/tests/hfp_host_tests.m -framework AppKit -framework ApplicationServices -framework CoreAudio -framework Foundation -o $@
 
 $(cache)/slack_speakers_tests: $(mac)/tests/slack_speakers_tests.m $(mac)/slack_speakers_mac.m $(mac)/hex_host.h | $(cache)
 	clang $(flags) $(mac)/tests/slack_speakers_tests.m -framework AppKit -framework ApplicationServices -framework Foundation -o $@

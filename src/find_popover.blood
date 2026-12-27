@@ -160,6 +160,9 @@ priv fn find_build_entries_for(st: HistoryUiState, p: KeycapPlatform) -> Vec<Fin
     fp_push_kw(mut out, q_low, 3u64, "waveform", "Speech Model", "General", .SwitchTab { tab: .General }, "parakeet whisper asr transcription language download")
     fp_push_kw(mut out, q_low, 3u64, "mic", "Microphone", "General", .SwitchTab { tab: .General }, "mic input device audio bluetooth")
     fp_push_kw(mut out, q_low, 3u64, "mic", "Keep mic ready", "General", .SwitchTab { tab: .General }, "microphone idle indicator orange dot pre-roll release")
+    if std.os.macos() {
+        fp_push_kw(mut out, q_low, 3u64, "mic", "Bluetooth audio", "General", .SwitchTab { tab: .General }, "airpods headset high-quality 48 khz stereo hfp warm timeout avoid")
+    }
     if p is .Mac {
         fp_push_kw(mut out, q_low, 3u64, "dock.rectangle", "Show Dock icon", "General", .SwitchTab { tab: .General }, "dock menu bar hide icon")
         fp_push_kw(mut out, q_low, 3u64, "menubar.rectangle", "Hide menu bar icon", "Labs", .SwitchTab { tab: .Labs }, "menu bar status item hide icon background")

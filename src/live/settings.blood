@@ -82,6 +82,8 @@ priv struct LiveSettings {
     save_audio_enabled: bool = false
     avoid_bt_hfp: bool = true
     keep_mic_open: bool = true
+    bluetooth: BluetoothSettings = BluetoothSettings {}
+    bluetooth_status: BluetoothStatus = BluetoothStatus.Off
     hex_import_available: bool = false
     screen_vocab_enabled: bool = true
     app_modes_enabled: bool = true
@@ -333,6 +335,7 @@ priv fn load_live_startup_settings(
         save_audio_enabled: load_bool_setting(mut db, "save_audio", false),
         avoid_bt_hfp: load_bool_setting(mut db, "avoid_bt_hfp", true),
         keep_mic_open: load_bool_setting(mut db, "keep_mic_open", true),
+        bluetooth: load_bluetooth_settings(mut db),
         show_dock_icon: load_bool_setting(mut db, "show_dock_icon", true),
         screen_vocab_enabled: load_bool_setting(mut db, "screen_vocab_enabled", true),
         app_modes_enabled: load_bool_setting(mut db, "app_modes_enabled", true),

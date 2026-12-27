@@ -47,6 +47,8 @@ priv fn ctl_format_state_or_settings_json(app: LiveRuntime, asr: u64, audio_sr: 
         save_audio: app.settings.save_audio_enabled,
         avoid_bt_hfp: app.settings.avoid_bt_hfp,
         keep_mic_open: app.settings.keep_mic_open,
+        bluetooth: app.settings.bluetooth,
+        bluetooth_status: app.settings.bluetooth_status,
         show_dock_icon: app.settings.show_dock_icon,
         hud_visible: app.settings.hud_visible,
         screen_vocab_enabled: app.settings.screen_vocab_enabled,
@@ -68,6 +70,7 @@ priv fn ctl_get_setting(app: LiveRuntime, key: str, mut db: bsqlite.Database) ->
         else if key == "compute_device" { app.settings.compute_device.slug() }
         else if key == "model_lang" { app.settings.model_lang.clone() }
         else if get_live_bool_setting(app.settings, key) is .Some(b) { bool_setting_val(b) }
+        else if bt_get_setting(app.settings.bluetooth, key) is .Some(bv) { bv }
         else if key == "stop_phrase_text" { app.settings.stop_phrase_text.clone() }
         else if key == "dictation_transform" { app.settings.dictation_transform.clone() }
         else if key == ANNOT_CLIP_KEY { annot_clip_encode(app.annot.clip_template) }
@@ -143,6 +146,8 @@ priv fn ctl_set_setting(
         if key == "cleanup_enabled" { app.menu.last_refresh_ns = 0 }
     } else if key == "avoid_bt_hfp" {
         apply_live_avoid_bt_hfp(mut app, canon == "1")
+    } else if bt_set_setting(mut app.settings.bluetooth, key, canon) {
+        ()
     } else if key == "keep_mic_open" {
         apply_live_keep_mic_open(mut app, canon == "1")
     } else if key == "show_dock_icon" {

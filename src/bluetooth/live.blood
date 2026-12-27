@@ -1,0 +1,49 @@
+/// Bluetooth audio in the live loop. The only place that provides the hardware layer.
+namespace hex
+
+/// How long quitting waits for a headset to switch back to music audio.
+priv const BT_QUIT_NS: u64 = 2_500_000_000
+
+/// Brings the headset in step with the settings and what is recording, before the microphone opens.
+priv fn step_live_bluetooth(mut app: LiveRuntime, capturing: bool, now_ns: u64) needs { hex_host.HfpHost, hex_host.AudioHost } {
+    let held = app.media.applied_volume >= 0.0 || app.media.did_mute
+    let on_screen = app.history_open && app.history.tab is .General
+    provide { LiveHfpHw, LiveAudioDevIo } {
+        bt_tick_io(mut app.bt, mut app.audio, app.settings.bluetooth, capturing, held, now_ns)
+        if on_screen { let _ = bt_refresh_blocked(mut app.bt, now_ns) }
+    }
+    let status = bt_status(app.bt)
+    if status != app.settings.bluetooth_status {
+        app.settings.bluetooth_status = status
+        app.history.dirty = true
+    }
+}
+
+/// A queued start gets its headset ready before the start itself opens the microphone.
+priv fn prepare_live_bluetooth_start(mut app: LiveRuntime, events: [Event], now_ns: u64) needs { hex_host.HfpHost, hex_host.AudioHost } {
+    if !bt_manages_mic(app.bt) { return }
+    for ev in events {
+        if ev is Event.StartRequested {
+            step_live_bluetooth(mut app, true, now_ns)
+            return
+        }
+    }
+}
+
+/// Shortens the loop's wait to the next Bluetooth step. A write still running wakes the loop itself.
+priv fn clamp_bluetooth_wait_ms(app: LiveRuntime, wait_ms: u64, now_ns: u64) -> u64 {
+    let .Some(due) = bt_next_deadline_ns(app.bt) else { return wait_ms }
+    let on_screen = app.history_open && app.history.tab is .General && app.settings.bluetooth.airpods_high_quality
+    if on_screen && app.bt.blocked_check_ns < due { due = app.bt.blocked_check_ns }
+    clamp_wait_deadline_ms(wait_ms, now_ns, .Some(hex_max_u64(due, now_ns + 10 * NS_PER_MS)))
+}
+
+/// Quitting: closes the stream and lets every headset go, for at most `BT_QUIT_NS`.
+priv fn close_live_bluetooth(mut app: LiveRuntime) needs { hex_host.HfpHost, hex_host.AudioHost, hex_host.AsrHost } {
+    if !app.bt.armed { return }
+    audio_close_idle(mut app.audio)
+    let deadline = host_now_ns() + BT_QUIT_NS
+    provide { LiveHfpHw } {
+        while !bt_step_quit(mut app.bt, host_now_ns()) && host_now_ns() < deadline { host_sleep_ms(20) }
+    }
+}

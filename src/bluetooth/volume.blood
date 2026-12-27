@@ -1,0 +1,200 @@
+/// Keeps one headset's volume and balance through a Stereo HFP switch.
+///
+/// bluetoothd brings each profile up at the level it cached for it, so entering call audio can blast
+/// or mute the headset and leaving it can skew left and right. The A2DP level is saved before an
+/// entry, written back once the headset reports the new profile, and re-asserted for a moment while
+/// only bluetoothd moved it. A level the user sets in call audio carries over to A2DP, even silence.
+/// While Hex's own Mute or Duck holds the output, the guard neither writes nor reads that level.
+namespace hex
+
+priv const HFP_A2DP: u32 = 0x7461636c
+priv const HFP_SCO: u32 = 0x7473636f
+
+priv const HFP_ENTRY_TICKS: [u64; 4] = [0, 250_000_000, 600_000_000, 950_000_000]
+priv const HFP_RELEASE_TICKS: [u64; 4] = [0, 150_000_000, 450_000_000, 900_000_000]
+/// Any change this soon after the first look at the new profile is bluetoothd.
+priv const HFP_SPIKE_WINDOW_NS: u64 = 400_000_000
+/// Levels at or below this while entering call audio are bluetoothd's stale cache.
+priv const HFP_STALE_CEILING: f32 = 0.06
+/// A level quieter than this is left over from a switch and never saved.
+priv const HFP_MIN_RESTORABLE: f32 = 0.02
+priv const HFP_MATCH_TOLERANCE: f32 = 0.01
+/// How far the call-audio level must move before it counts as the user's.
+priv const HFP_USER_CHANGE: f32 = 0.025
+
+/// One output volume: left, right, or a main element.
+@derive(Copy, Eq, Show)
+priv struct HfpLevel {
+    element: u64
+    level: f32
+}
+
+priv fn hfp_loudest(levels: [HfpLevel]) -> f32 {
+    let top: f32 = 0.0
+    for l in levels { top = hex_dsp.f32_max(top, l.level) }
+    top
+}
+
+priv fn hfp_level_of(levels: [HfpLevel], element: u64) -> Option<f32> {
+    for l in levels {
+        if l.element == element { return .Some(l.level) }
+    }
+    .None
+}
+
+priv fn hfp_moved(current: [HfpLevel], settled: [HfpLevel]) -> bool {
+    for l in current {
+        if hfp_level_of(settled, l.element) is .Some(was) && std.f32.abs(l.level - was) > HFP_USER_CHANGE { return true }
+    }
+    false
+}
+
+/// What the guard needs to know at one moment.
+@derive(Copy)
+priv struct HfpVolumeNow {
+    output: u64
+    profile: u32
+    /// Hex's own Mute or Duck holds the level.
+    held_by_hex: bool
+    now_ns: u64
+}
+
+priv struct HfpVolumeGuard {
+    /// The last audible A2DP level.
+    saved: Vec<HfpLevel> = []
+    /// The Stereo HFP level once an entry settled.
+    settled: Vec<HfpLevel> = []
+    target: Vec<HfpLevel> = []
+    stale: Vec<f32> = []
+    restoring: bool = false
+    entry: bool = false
+    profile: u32 = 0
+    started_ns: u64 = 0
+    first_seen_ns: u64 = 0
+    next_tick: u64 = 0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hfp_volume_due_ns(g: HfpVolumeGuard) -> Option<u64> {
+    if !g.restoring || g.next_tick >= 4 { return .None }
+    let at = if g.entry { HFP_ENTRY_TICKS[g.next_tick] } else { HFP_RELEASE_TICKS[g.next_tick] }
+    .Some(g.started_ns + at)
+}
+
+priv fn hfp_volume_begin(mut g: HfpVolumeGuard, move target: Vec<HfpLevel>, entry: bool, now_ns: u64) {
+    g.target = move target
+    g.stale = []
+    g.restoring = true
+    g.entry = entry
+    g.profile = if entry { HFP_SCO } else { HFP_A2DP }
+    g.started_ns = now_ns
+    g.first_seen_ns = 0
+    g.next_tick = 0
+}
+
+/// Before the switch: saves the A2DP level, unless it is a near-silent leftover.
+priv fn hfp_volume_before_entry(mut g: HfpVolumeGuard, at: HfpVolumeNow) needs { HfpHw } {
+    g.restoring = false
+    g.settled = []
+    if at.held_by_hex || at.profile != HFP_A2DP { return }
+    let levels = HfpHw.levels(at.output)
+    if levels.len() > 0 && hfp_loudest(levels) >= HFP_MIN_RESTORABLE { g.saved = move levels }
+}
+
+/// Once the headset reports Stereo HFP: puts the saved level back.
+priv fn hfp_volume_after_entry(mut g: HfpVolumeGuard, at: HfpVolumeNow) needs { HfpHw } {
+    if g.saved.len() == 0 { return }
+    let target = g.saved.clone()
+    hfp_volume_begin(mut g, move target, true, at.now_ns)
+    hfp_volume_tick(mut g, at)
+}
+
+/// Before the switch back: the level A2DP should come back at. The settled level stays until the
+/// release lands, so a retried release still sees a change the user made in between.
+priv fn hfp_volume_before_release(mut g: HfpVolumeGuard, at: HfpVolumeNow) -> Vec<HfpLevel> needs { HfpHw } {
+    let entering = g.restoring && g.entry
+    g.restoring = false
+    if entering || at.held_by_hex || at.profile != HFP_SCO || g.settled.len() == 0 { return g.saved.clone() }
+    let current = HfpHw.levels(at.output)
+    if current.len() == 0 || !hfp_moved(current, g.settled) { return g.saved.clone() }
+    if hfp_loudest(current) >= HFP_MIN_RESTORABLE { g.saved = current.clone() }
+    current
+}
+
+/// Once the headset reports A2DP again: puts `target` back.
+priv fn hfp_volume_after_release(mut g: HfpVolumeGuard, move target: Vec<HfpLevel>, at: HfpVolumeNow) needs { HfpHw } {
+    g.settled = []
+    if target.len() == 0 { return }
+    hfp_volume_begin(mut g, move target, false, at.now_ns)
+    hfp_volume_tick(mut g, at)
+}
+
+priv fn hfp_volume_forget(mut g: HfpVolumeGuard) {
+    g.restoring = false
+    g.settled = []
+}
+
+/// Runs every re-assert that is due.
+priv fn hfp_volume_tick(mut g: HfpVolumeGuard, at: HfpVolumeNow) needs { HfpHw } {
+    while hfp_volume_due_ns(g) is .Some(due) {
+        if due > at.now_ns { return }
+        g.next_tick += 1
+        let user_took_over = !hfp_volume_reassert(mut g, at)
+        if !user_took_over && g.next_tick < 4 { continue }
+        g.restoring = false
+        if !g.entry { return }
+        // A level the user set during the switch differs from the one Hex restored, so it carries
+        // over to A2DP on release.
+        g.settled = if user_took_over {
+            g.target.clone()
+        } else if !at.held_by_hex && at.profile == HFP_SCO {
+            HfpHw.levels(at.output)
+        } else {
+            []
+        }
+        return
+    }
+}
+
+priv fn hfp_volume_write(g: HfpVolumeGuard, output: u64) needs { HfpHw } {
+    for l in g.target { HfpHw.set_level(output, l) }
+}
+
+/// One re-assert. Returns false once the user has taken over the volume.
+priv fn hfp_volume_reassert(mut g: HfpVolumeGuard, at: HfpVolumeNow) -> bool needs { HfpHw } {
+    if at.held_by_hex || at.profile != g.profile { return true }
+    let current = HfpHw.levels(at.output)
+    if current.len() == 0 { return true }
+    let off: Vec<f32> = []
+    for l in current {
+        let hit = match hfp_level_of(g.target, l.element) {
+            .Some(want) => std.f32.abs(l.level - want) <= HFP_MATCH_TOLERANCE
+            .None => false
+        }
+        if !hit { off.push(l.level) }
+    }
+    if g.first_seen_ns == 0 {
+        g.first_seen_ns = at.now_ns
+        if off.len() > 0 { hfp_volume_write(g, at.output) }
+        g.stale = move off
+        return true
+    }
+    if off.len() == 0 { return true }
+    let in_window = at.now_ns <= g.first_seen_ns + HFP_SPIKE_WINDOW_NS
+    // Only entering call audio brings up bluetoothd's near-silent cache, so silence after leaving
+    // it is the user muting.
+    let bluetoothd = true
+    for level in off {
+        let known = g.entry && level <= HFP_STALE_CEILING
+        for s in g.stale {
+            if std.f32.abs(s - level) <= HFP_MATCH_TOLERANCE { known = true }
+        }
+        if !known { bluetoothd = false }
+    }
+    if !in_window && !bluetoothd { return false }
+    if in_window {
+        for level in off { g.stale.push(level) }
+    }
+    hfp_volume_write(g, at.output)
+    true
+}

@@ -1,0 +1,733 @@
+/// High-quality AirPods audio: while Hex records from a headset that supports Stereo HFP (AirPods
+/// Pro 2 and later, AirPods 4) it runs 48 kHz stereo instead of call audio, then goes back to A2DP.
+///
+/// The switch is BTAudioHALPlugin's private `btfo` property, and the plugin has rules. Switching
+/// while the headset's output runs lands in 24 kHz, so a switch waits for a settled pause and a
+/// dictation that cannot wait records without it. Switching on is ignored while another app holds
+/// the headset in call audio. Switching back is ignored while any input runs, so a release waits for
+/// the microphone and retries.
+///
+/// This is a pure state machine. It never blocks: `hfp_tick` moves each headset one step from a
+/// clock passed in and the facts `HfpHw` reports. Only `src/host/hfp_mac.blood` implements `HfpHw`
+/// against real hardware.
+namespace hex
+
+/// How long a warm hold, or a dictation that just silenced Hex's own cues, waits for the output.
+priv const HFP_IDLE_WAIT_NS: u64 = 1_500_000_000
+priv const HFP_OWN_CUE_WAIT_NS: u64 = 300_000_000
+/// How long output must stay idle before the switch.
+priv const HFP_IDLE_SETTLE_NS: u64 = 120_000_000
+priv const HFP_SCO_WAIT_NS: u64 = 1_500_000_000
+priv const HFP_SETTLE_NS: u64 = 60_000_000
+/// The link reports its final rate a moment after the profile reads call audio.
+priv const HFP_RATE_CHECK_1_NS: u64 = 350_000_000
+priv const HFP_RATE_CHECK_2_NS: u64 = 1_050_000_000
+priv const HFP_INPUT_IDLE_WAIT_NS: u64 = 300_000_000
+priv const HFP_A2DP_WAIT_NS: u64 = 1_000_000_000
+/// How long a bounced headset rests in A2DP, so macOS has put its media level back.
+priv const HFP_A2DP_SETTLE_NS: u64 = 500_000_000
+priv const HFP_RETRY_NS: u64 = 2_000_000_000
+priv const HFP_AUDIT_NS: u64 = 3_000_000_000
+priv const HFP_WATCH_NS: u64 = 100_000_000
+priv const HFP_POLL_NS: u64 = 20_000_000
+/// How long a headset must read as gone before Hex forgets it: a switch can blink its devices.
+priv const HFP_GONE_NS: u64 = 1_000_000_000
+/// A stream never waits longer than this for its headset, whatever the switch is doing.
+priv const HFP_OPEN_TIMEOUT_NS: u64 = 7_420_000_000
+/// How long a stream waits for a headset Hex is switching back after the setting went off.
+priv const HFP_OFF_SETTLE_NS: u64 = 1_500_000_000
+priv const HFP_RELEASE_ATTEMPTS: u32 = 5
+/// How many times a headset that settles in 24 kHz is switched again.
+priv const HFP_LOW_RECOVERIES: u32 = 1
+priv const HFP_HIGH_STEREO_HZ: u32 = 44_100
+
+/// What the hardware reports about one headset right now.
+@derive(Copy)
+priv struct HfpProbe {
+    input_alive: bool = false
+    output_alive: bool = false
+    /// `HFP_A2DP`, `HFP_SCO`, another profile, or 0 when it can't be read.
+    profile: u32 = 0
+    rate: u32 = 0
+    output_running: bool = false
+    input_running: bool = false
+    allowed: bool = true
+}
+
+/// Who records from a headset's input. Unknown counts as another app, so Hex never fights a call.
+@derive(Copy)
+priv struct HfpRecorders {
+    known: bool = false
+    own: bool = false
+    others: bool = false
+}
+
+/// The headset a microphone choice resolves to.
+@derive(Copy, Eq, Show)
+priv struct HfpTarget {
+    input: u64 = 0
+    output: u64 = 0
+    bluetooth: bool = false
+    supported: bool = false
+    allowed: bool = false
+}
+
+/// The hardware behind the policy. Writes are queued: `busy` holds until they have run.
+priv service HfpHw {
+    fn arm() -> bool
+    fn generation() -> u64
+    fn away() -> bool
+    fn user_idle_ns() -> u64
+    fn resolve(uid: str) -> HfpTarget
+    fn any_blocked() -> bool
+    fn probe(input: u64, output: u64) -> HfpProbe
+    fn recorders(input: u64) -> HfpRecorders
+    /// Stops Hex's own silent cue player if only it keeps the output running.
+    fn quiet_own_cues() -> bool
+    fn busy() -> bool
+    fn set_format(output: u64, stereo: bool)
+    fn format_ok() -> bool
+    fn keeper_start(input: u64)
+    fn keeper_stop(input: u64)
+    fn keeper_running(input: u64) -> bool
+    fn levels(output: u64) -> Vec<HfpLevel>
+    fn set_level(output: u64, level: HfpLevel)
+}
+
+@derive(Copy, Eq, Show)
+priv enum HfpPhase {
+    /// No transition under way; `engaged` says which side it rests on.
+    Rest
+    /// In call audio nobody records from: waiting for it to leave by itself.
+    StaleWait
+    Bouncing
+    BounceRest
+    IdleWait
+    Entering
+    Settling
+    ReleaseWait
+    ReleaseSettle
+    Leaving
+}
+
+/// Where a Hex stream on the headset stands.
+@derive(Copy, Eq, Show)
+priv enum HfpStream {
+    None
+    /// The stream must not open yet.
+    Switching
+    /// Open, or free to open, on a headset held in Stereo HFP.
+    Held
+    /// Free to open without the switch.
+    Plain
+}
+
+/// How an engage ended.
+@derive(Copy, Eq, Show)
+priv enum HfpOutcome {
+    Held
+    /// Playback, or Hex's own older stream, keeps the headset busy.
+    Busy
+    /// macOS has Stereo HFP turned off for it.
+    Blocked
+    Refused
+}
+
+/// What is true for every headset on one tick.
+@derive(Copy)
+priv struct HfpEnv {
+    now_ns: u64
+    high_quality: bool
+    /// A dictation, meeting or recording uses the microphone: nothing may be interrupted.
+    capturing: bool = false
+    level_held: bool = false
+}
+
+priv struct HfpHeadset {
+    target: HfpTarget
+    stream: HfpStream = HfpStream.None
+    stream_since_ns: u64 = 0
+    warm: bool = false
+    phase: HfpPhase = HfpPhase.Rest
+    /// When the phase gives up or moves on; 0 until the queued write behind it has run.
+    due_ns: u64 = 0
+    /// Hex switched it to Stereo HFP and has not switched it back.
+    engaged: bool = false
+    was_engaged: bool = false
+    rate: u32 = 0
+    /// Settled in 24 kHz and due another switch at the next pause.
+    low: bool = false
+    /// The release under way must finish even though the headset is still wanted.
+    recycling: bool = false
+    recoveries: u32 = 0
+    blocked: bool = false
+    /// The stream that opened without the switch did so because playback was running.
+    stream_busy: bool = false
+    /// A bounce failed to free it from call audio.
+    stuck: bool = false
+    quieted: bool = false
+    idle_since_ns: u64 = 0
+    engage_after_ns: u64 = 0
+    failed_releases: u32 = 0
+    release_after_ns: u64 = 0
+    rate_check_ns: u64 = 0
+    rate_checks_left: u32 = 0
+    entered_ns: u64 = 0
+    audit_ns: u64 = 0
+    keeper: bool = false
+    keeper_after_ns: u64 = 0
+    gone_since_ns: u64 = 0
+    next_ns: u64 = 0
+    volume: HfpVolumeGuard = HfpVolumeGuard {}
+    release_level: Vec<HfpLevel> = []
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hfp_is_low_stereo(rate: u32) -> bool {
+    // 16 kHz is mono, which macOS picks while Stereo HFP is off; a new switch won't help.
+    rate > 16_000 && rate < HFP_HIGH_STEREO_HZ
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hfp_switches(h: HfpHeadset, env: HfpEnv) -> bool {
+    env.high_quality && h.target.supported
+}
+
+/// Whether the warm hold keeps the headset in Stereo HFP. macOS turning it off lets it go.
+@budget(max_heap_allocs: 0)
+priv fn hfp_warm_holds(h: HfpHeadset, env: HfpEnv) -> bool {
+    h.warm && hfp_switches(h, env) && !h.blocked
+}
+
+/// Whether anything still holds the headset in Stereo HFP. A stream keeps its hold until it closes,
+/// even when the setting goes off mid-recording.
+@budget(max_heap_allocs: 0)
+priv fn hfp_wanted(h: HfpHeadset, env: HfpEnv) -> bool {
+    h.stream is .Held || (h.stream is .Switching && hfp_switches(h, env)) || hfp_warm_holds(h, env)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hfp_dormant(h: HfpHeadset) -> bool {
+    h.stream is .None && !h.warm && !h.engaged && h.phase is .Rest && !h.keeper && !h.volume.restoring
+}
+
+priv fn hfp_volume_now(h: HfpHeadset, p: HfpProbe, env: HfpEnv) -> HfpVolumeNow {
+    HfpVolumeNow { output: h.target.output, profile: p.profile, held_by_hex: env.level_held, now_ns: env.now_ns }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hfp_enter_phase(mut h: HfpHeadset, phase: HfpPhase, due_ns: u64) {
+    h.phase = phase
+    h.due_ns = due_ns
+}
+
+/// Ends an engage: a stream waiting for it may open now.
+@budget(max_heap_allocs: 0)
+priv fn hfp_settle(mut h: HfpHeadset, outcome: HfpOutcome, env: HfpEnv) {
+    hfp_enter_phase(mut h, .Rest, 0)
+    h.idle_since_ns = 0
+    h.blocked = outcome is .Blocked
+    if h.stream is .Switching {
+        h.stream = if outcome is .Held { .Held } else { .Plain }
+        h.stream_busy = outcome is .Busy
+    }
+    if outcome is .Refused { h.engage_after_ns = env.now_ns + HFP_RETRY_NS }
+}
+
+priv fn hfp_stop_keeper(mut h: HfpHeadset) needs { HfpHw } {
+    if !h.keeper { return }
+    HfpHw.keeper_stop(h.target.input)
+    h.keeper = false
+}
+
+/// Starts switching the headset to Stereo HFP, or says why it can't.
+priv fn hfp_engage(mut h: HfpHeadset, p: HfpProbe, env: HfpEnv) needs { HfpHw } {
+    if h.engaged && p.profile == HFP_SCO {
+        h.rate = p.rate
+        h.release_after_ns = 0
+        hfp_settle(mut h, .Held, env)
+        return
+    }
+    if !p.allowed {
+        hfp_settle(mut h, .Blocked, env)
+        return
+    }
+    if p.profile != HFP_SCO { h.stuck = false }
+    if h.engaged || p.profile != HFP_SCO {
+        hfp_await_idle(mut h, p, env)
+        return
+    }
+    // Call audio Hex didn't switch on. Hex's own stream that still runs, or just closed, lets it go
+    // a moment later; anyone else's call is left alone.
+    let who = HfpHw.recorders(h.target.input)
+    if !who.known || who.others || (h.stuck && !who.own) {
+        hfp_settle(mut h, .Refused, env)
+    } else if who.own {
+        hfp_settle(mut h, .Busy, env)
+    } else {
+        hfp_enter_phase(mut h, .StaleWait, env.now_ns + HFP_A2DP_WAIT_NS)
+    }
+}
+
+/// Switches at once on idle output. Playing output makes a dictation go ahead without the switch.
+priv fn hfp_await_idle(mut h: HfpHeadset, p: HfpProbe, env: HfpEnv) needs { HfpHw } {
+    if !p.output_running {
+        hfp_switch_on(mut h, p, env)
+        return
+    }
+    h.quieted = h.stream is .Switching && HfpHw.quiet_own_cues()
+    if env.capturing && !h.quieted {
+        hfp_settle(mut h, .Busy, env)
+        return
+    }
+    h.idle_since_ns = 0
+    hfp_enter_phase(mut h, .IdleWait, env.now_ns + (if h.quieted { HFP_OWN_CUE_WAIT_NS } else { HFP_IDLE_WAIT_NS }))
+}
+
+priv fn hfp_switch_on(mut h: HfpHeadset, p: HfpProbe, env: HfpEnv) needs { HfpHw } {
+    let at = hfp_volume_now(h, p, env)
+    hfp_volume_before_entry(mut h.volume, at)
+    HfpHw.set_format(h.target.output, true)
+    h.was_engaged = h.engaged
+    h.engaged = true
+    h.low = false
+    h.rate = 0
+    h.failed_releases = 0
+    h.release_after_ns = 0
+    hfp_enter_phase(mut h, .Entering, 0)
+}
+
+/// Starts switching back to A2DP. The keeper stops first: `btfo = 0` is ignored while input runs.
+priv fn hfp_release(mut h: HfpHeadset, env: HfpEnv) needs { HfpHw } {
+    hfp_stop_keeper(mut h)
+    h.rate_checks_left = 0
+    hfp_enter_phase(mut h, .ReleaseWait, env.now_ns + HFP_INPUT_IDLE_WAIT_NS)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hfp_clear_engaged(mut h: HfpHeadset) {
+    h.engaged = false
+    h.low = false
+    h.recycling = false
+    h.rate = 0
+    h.failed_releases = 0
+    h.release_after_ns = 0
+    h.rate_checks_left = 0
+}
+
+priv fn hfp_release_failed(mut h: HfpHeadset, env: HfpEnv) {
+    hfp_enter_phase(mut h, .Rest, 0)
+    h.recycling = false
+    h.failed_releases += 1
+    if h.failed_releases < HFP_RELEASE_ATTEMPTS {
+        h.release_after_ns = env.now_ns + HFP_RETRY_NS
+        return
+    }
+    // It would not leave Stereo HFP; leave it as it is.
+    hfp_clear_engaged(mut h)
+    h.recoveries = 0
+    hfp_volume_forget(mut h.volume)
+}
+
+priv fn hfp_step_transition(mut h: HfpHeadset, p: HfpProbe, env: HfpEnv) needs { HfpHw } {
+    let now = env.now_ns
+    let wanted = hfp_wanted(h, env)
+    match h.phase {
+        .Rest => ()
+        .StaleWait => {
+            if !wanted {
+                hfp_enter_phase(mut h, .Rest, 0)
+            } else if p.profile != HFP_SCO {
+                hfp_await_idle(mut h, p, env)
+            } else if now >= h.due_ns {
+                // Still nobody's, and nothing runs its input: a stale link, switched back once.
+                h.stuck = true
+                let who = HfpHw.recorders(h.target.input)
+                if p.input_running || !who.known || who.own || who.others {
+                    hfp_settle(mut h, .Refused, env)
+                } else {
+                    HfpHw.set_format(h.target.output, false)
+                    hfp_enter_phase(mut h, .Bouncing, 0)
+                }
+            }
+        }
+        .Bouncing => {
+            if h.due_ns == 0 { h.due_ns = now + HFP_A2DP_WAIT_NS }
+            if HfpHw.format_ok() && p.profile == HFP_A2DP {
+                hfp_enter_phase(mut h, .BounceRest, now + HFP_A2DP_SETTLE_NS)
+            } else if !HfpHw.format_ok() || now >= h.due_ns {
+                hfp_settle(mut h, .Refused, env)
+            }
+        }
+        .BounceRest => {
+            if !wanted {
+                h.stuck = false
+                hfp_enter_phase(mut h, .Rest, 0)
+            } else if now >= h.due_ns {
+                h.stuck = false
+                hfp_await_idle(mut h, p, env)
+            }
+        }
+        .IdleWait => {
+            if !wanted {
+                hfp_enter_phase(mut h, .Rest, 0)
+            } else if p.output_running {
+                h.idle_since_ns = 0
+                if now >= h.due_ns || (env.capturing && !h.quieted) { hfp_settle(mut h, .Busy, env) }
+            } else if h.idle_since_ns == 0 {
+                h.idle_since_ns = now
+            } else if now >= h.idle_since_ns + HFP_IDLE_SETTLE_NS {
+                hfp_switch_on(mut h, p, env)
+            }
+        }
+        .Entering => {
+            if h.due_ns == 0 { h.due_ns = now + HFP_SCO_WAIT_NS }
+            if !HfpHw.format_ok() {
+                h.engaged = h.was_engaged
+                hfp_settle(mut h, .Refused, env)
+            } else if p.profile == HFP_SCO {
+                let at = hfp_volume_now(h, p, env)
+                hfp_volume_after_entry(mut h.volume, at)
+                h.entered_ns = now
+                h.rate_checks_left = 2
+                h.rate_check_ns = now + HFP_RATE_CHECK_1_NS
+                hfp_enter_phase(mut h, .Settling, now + HFP_SETTLE_NS)
+            } else if now >= h.due_ns {
+                hfp_settle(mut h, .Held, env)
+            }
+        }
+        .Settling => {
+            if now >= h.due_ns {
+                h.rate = p.rate
+                h.audit_ns = now + HFP_AUDIT_NS
+                hfp_settle(mut h, .Held, env)
+            }
+        }
+        .ReleaseWait => {
+            if wanted && !h.recycling {
+                hfp_enter_phase(mut h, .Rest, 0)
+            } else if !p.input_running {
+                hfp_enter_phase(mut h, .ReleaseSettle, now + HFP_SETTLE_NS)
+            } else if now >= h.due_ns {
+                // Another app can hold the microphone as long as it likes, so this isn't counted.
+                h.recycling = false
+                h.release_after_ns = now + HFP_RETRY_NS
+                hfp_enter_phase(mut h, .Rest, 0)
+            }
+        }
+        .ReleaseSettle => {
+            if wanted && !h.recycling {
+                hfp_enter_phase(mut h, .Rest, 0)
+            } else if now >= h.due_ns {
+                let at = hfp_volume_now(h, p, env)
+                h.release_level = hfp_volume_before_release(mut h.volume, at)
+                HfpHw.set_format(h.target.output, false)
+                hfp_enter_phase(mut h, .Leaving, 0)
+            }
+        }
+        .Leaving => {
+            if h.due_ns == 0 { h.due_ns = now + HFP_A2DP_WAIT_NS }
+            if !HfpHw.format_ok() {
+                hfp_release_failed(mut h, env)
+            } else if p.profile != 0 && p.profile != HFP_SCO {
+                hfp_clear_engaged(mut h)
+                hfp_enter_phase(mut h, .Rest, 0)
+                let level = std.mem.take(mut h.release_level)
+                if p.profile == HFP_A2DP {
+                    let at = hfp_volume_now(h, p, env)
+                    hfp_volume_after_release(mut h.volume, move level, at)
+                } else {
+                    hfp_volume_forget(mut h.volume)
+                }
+            } else if now >= h.due_ns {
+                hfp_release_failed(mut h, env)
+            }
+        }
+    }
+}
+
+/// Reads the settled rate after a switch. One that settles in 24 kHz is switched again once.
+@budget(max_heap_allocs: 0)
+priv fn hfp_check_rate(mut h: HfpHeadset, p: HfpProbe, now: u64) {
+    if h.rate_checks_left == 0 || now < h.rate_check_ns { return }
+    h.rate_checks_left -= 1
+    h.rate_check_ns = h.entered_ns + HFP_RATE_CHECK_2_NS
+    if p.profile != HFP_SCO {
+        h.rate = 0
+        return
+    }
+    h.rate = p.rate
+    let low = hfp_is_low_stereo(p.rate)
+    if !low { h.recoveries = 0 }
+    h.low = low && h.recoveries < HFP_LOW_RECOVERIES
+}
+
+/// Re-reads an engaged headset every few seconds, so one macOS takes out of Stereo HFP never stays
+/// shown as active, and a warm one it blocks is let go.
+@budget(max_heap_allocs: 0)
+priv fn hfp_audit(mut h: HfpHeadset, p: HfpProbe, now: u64) {
+    if now < h.audit_ns { return }
+    h.audit_ns = now + HFP_AUDIT_NS
+    h.rate = if p.profile == HFP_SCO { p.rate } else { 0 }
+    h.blocked = !p.allowed
+}
+
+priv fn hfp_keep(mut h: HfpHeadset, now: u64) needs { HfpHw } {
+    if h.keeper {
+        if !HfpHw.keeper_running(h.target.input) {
+            h.keeper = false
+            h.keeper_after_ns = now + HFP_RETRY_NS
+        }
+    } else if now >= h.keeper_after_ns {
+        HfpHw.keeper_start(h.target.input)
+        h.keeper = true
+    }
+}
+
+priv fn hfp_rest_engaged(mut h: HfpHeadset, p: HfpProbe, env: HfpEnv) needs { HfpHw } {
+    hfp_check_rate(mut h, p, env.now_ns)
+    hfp_audit(mut h, p, env.now_ns)
+    if h.stream is .Switching && hfp_switches(h, env) {
+        if h.low && !hfp_warm_holds(h, env) {
+            // Its reopen: back to A2DP first, so the next switch lands on idle output.
+            h.recycling = true
+            hfp_release(mut h, env)
+        } else {
+            hfp_engage(mut h, p, env)
+        }
+        return
+    }
+    if !hfp_wanted(h, env) {
+        hfp_stop_keeper(mut h)
+        if env.now_ns >= h.release_after_ns { hfp_release(mut h, env) }
+        return
+    }
+    if !hfp_warm_holds(h, env) {
+        hfp_stop_keeper(mut h)
+        return
+    }
+    if p.profile == HFP_SCO { hfp_keep(mut h, env.now_ns) }
+    if !h.low { return }
+    if env.capturing || !(h.stream is .None) || p.output_running {
+        h.idle_since_ns = 0
+    } else if h.idle_since_ns == 0 {
+        h.idle_since_ns = env.now_ns
+    } else if env.now_ns >= h.idle_since_ns + HFP_IDLE_SETTLE_NS {
+        h.idle_since_ns = 0
+        h.recoveries += 1
+        h.recycling = true
+        hfp_release(mut h, env)
+    }
+}
+
+priv fn hfp_rest_plain(mut h: HfpHeadset, p: HfpProbe, env: HfpEnv) needs { HfpHw } {
+    let switches = hfp_switches(h, env)
+    if h.keeper && (!h.warm || switches) {
+        // A keeper from before the switch would hold plain call audio.
+        hfp_stop_keeper(mut h)
+        return
+    }
+    if h.stream is .Switching {
+        if switches { hfp_engage(mut h, p, env) } else { h.stream = .Plain }
+        return
+    }
+    if !h.warm { return }
+    if !switches {
+        h.blocked = false
+        hfp_keep(mut h, env.now_ns)
+        return
+    }
+    h.blocked = !p.allowed
+    if env.capturing || !(h.stream is .None) || h.blocked || p.output_running || env.now_ns < h.engage_after_ns {
+        h.idle_since_ns = 0
+        return
+    }
+    if p.profile == HFP_SCO {
+        // Another app's call keeps the hold waiting; a link nobody uses is bounced by the engage.
+        let who = HfpHw.recorders(h.target.input)
+        if h.stuck || p.input_running || !who.known || who.own || who.others {
+            h.idle_since_ns = 0
+            h.engage_after_ns = env.now_ns + 1_000_000_000
+            return
+        }
+    }
+    if h.idle_since_ns == 0 {
+        h.idle_since_ns = env.now_ns
+    } else if env.now_ns >= h.idle_since_ns + HFP_IDLE_SETTLE_NS {
+        hfp_engage(mut h, p, env)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hfp_schedule(mut h: HfpHeadset, env: HfpEnv) {
+    let now = env.now_ns
+    let waits = h.stream is .Switching
+        || (h.warm && !h.keeper)
+        || (h.warm && h.low)
+        || h.gone_since_ns != 0
+    let keeper_due = h.engaged && h.warm && !h.keeper && now >= h.keeper_after_ns
+    let next = if !(h.phase is .Rest) || h.stream is .Switching || keeper_due { now + HFP_POLL_NS }
+        else if waits { now + HFP_WATCH_NS }
+        else { now + HFP_AUDIT_NS }
+    if h.engaged && !hfp_wanted(h, env) && h.release_after_ns < next { next = h.release_after_ns }
+    if h.engaged && h.rate_checks_left > 0 && h.rate_check_ns < next { next = h.rate_check_ns }
+    if hfp_volume_due_ns(h.volume) is .Some(due) && due < next { next = due }
+    h.next_ns = if next > now { next } else { now + 1_000_000 }
+}
+
+/// Moves one headset one step. Returns false once it is gone for good.
+priv fn hfp_step(mut h: HfpHeadset, env: HfpEnv) -> bool needs { HfpHw } {
+    let p = HfpHw.probe(h.target.input, h.target.output)
+    let alive = if h.target.output != 0 { p.output_alive } else { p.input_alive }
+    if !alive {
+        if h.gone_since_ns == 0 { h.gone_since_ns = env.now_ns }
+        if env.now_ns >= h.gone_since_ns + HFP_GONE_NS {
+            hfp_stop_keeper(mut h)
+            return false
+        }
+        h.next_ns = env.now_ns + HFP_WATCH_NS
+        return true
+    }
+    h.gone_since_ns = 0
+    let at = hfp_volume_now(h, p, env)
+    hfp_volume_tick(mut h.volume, at)
+    if !(h.phase is .Rest) {
+        hfp_step_transition(mut h, p, env)
+    } else if h.engaged {
+        hfp_rest_engaged(mut h, p, env)
+    } else {
+        hfp_rest_plain(mut h, p, env)
+    }
+    hfp_schedule(mut h, env)
+    true
+}
+
+priv struct HfpMachine {
+    headsets: Vec<HfpHeadset> = []
+    high_quality: bool = false
+}
+
+priv fn hfp_index(m: HfpMachine, input: u64) -> Option<u64> {
+    for i in 0..m.headsets.len() {
+        if m.headsets[i].target.input == input { return .Some(i) }
+    }
+    .None
+}
+
+/// Says what Hex wants from `target`: a stream on it, a warm hold on it, or neither. Every other
+/// headset is let go.
+priv fn hfp_want(mut m: HfpMachine, target: HfpTarget, stream: bool, warm: bool, now_ns: u64) {
+    if (stream || warm) && target.input != 0 && hfp_index(m, target.input) is .None {
+        m.headsets.push(HfpHeadset { target })
+    }
+    for h in mut m.headsets {
+        let mine = h.target.input == target.input
+        let want_stream = mine && stream
+        let want_warm = mine && warm
+        if want_stream && h.stream is .None {
+            h.stream = .Switching
+            h.stream_since_ns = now_ns
+            h.next_ns = 0
+        } else if !want_stream && !(h.stream is .None) {
+            h.stream = .None
+            h.stream_busy = false
+            h.quieted = false
+            h.next_ns = 0
+        }
+        if h.warm != want_warm {
+            h.warm = want_warm
+            h.idle_since_ns = 0
+            h.next_ns = 0
+        }
+    }
+}
+
+/// Whether a stream on `input` may open now.
+priv fn hfp_may_open(m: HfpMachine, input: u64) -> bool {
+    let .Some(i) = hfp_index(m, input) else { return true }
+    !(m.headsets[i].stream is .Switching)
+}
+
+/// Steps every headset that is due. Waits while a queued hardware write still runs.
+priv fn hfp_tick(mut m: HfpMachine, env: HfpEnv) needs { HfpHw } {
+    if m.headsets.len() == 0 {
+        m.high_quality = env.high_quality
+        return
+    }
+    if m.high_quality != env.high_quality {
+        m.high_quality = env.high_quality
+        for h in mut m.headsets { h.next_ns = 0 }
+    }
+    // Checked even while a write is stuck: a recording never waits for good.
+    for h in mut m.headsets {
+        if !(h.stream is .Switching) { continue }
+        let limit = if hfp_switches(h, env) { HFP_OPEN_TIMEOUT_NS } else { HFP_OFF_SETTLE_NS }
+        if env.now_ns >= h.stream_since_ns + limit { h.stream = .Plain }
+    }
+    let i: u64 = 0
+    while i < m.headsets.len() {
+        if HfpHw.busy() { return }
+        let keep = if hfp_dormant(m.headsets[i]) || env.now_ns < m.headsets[i].next_ns {
+            true
+        } else {
+            hfp_step(mut m.headsets[i], env)
+        }
+        if keep {
+            i += 1
+        } else {
+            let _ = m.headsets.swap_remove(i) ?? return
+        }
+    }
+}
+
+/// When `hfp_tick` next has something to do.
+priv fn hfp_next_deadline_ns(m: HfpMachine) -> Option<u64> {
+    let best: Option<u64> = .None
+    for h in m.headsets {
+        if hfp_dormant(h) { continue }
+        let sooner = match best {
+            .Some(at) => h.next_ns < at
+            .None => true
+        }
+        if sooner { best = .Some(h.next_ns) }
+    }
+    best
+}
+
+/// Whether anything is still being switched back, for quitting.
+priv fn hfp_letting_go(m: HfpMachine) -> bool {
+    for h in m.headsets {
+        if h.keeper || !(h.phase is .Rest) || (h.engaged && h.release_after_ns == 0) { return true }
+    }
+    false
+}
+
+/// What the headsets are doing, for the Status row.
+@derive(Copy, Eq, Show)
+priv enum BluetoothStatus {
+    Off
+    Idle
+    Active { khz: u32 }
+    WaitingForPlayback
+    LowStereo
+    BlockedByMacos
+}
+
+priv fn hfp_status(m: HfpMachine) -> BluetoothStatus {
+    let best: u32 = 0
+    let low = false
+    let blocked = false
+    let waiting = false
+    for h in m.headsets {
+        if h.engaged && h.rate >= HFP_HIGH_STEREO_HZ && h.rate > best { best = h.rate }
+        if h.engaged && hfp_is_low_stereo(h.rate) { low = true }
+        if h.engaged && h.rate > 0 && h.rate <= 16_000 { blocked = true }
+        if h.blocked && (h.warm || !(h.stream is .None)) { blocked = true }
+        if h.stream_busy || h.stream is .Switching || (h.warm && !h.keeper) { waiting = true }
+    }
+    if best > 0 { .Active { khz: (best + 500) / 1000 } }
+        else if low { .LowStereo }
+        else if blocked { .BlockedByMacos }
+        else if waiting { .WaitingForPlayback }
+        else { .Idle }
+}
