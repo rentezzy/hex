@@ -15,6 +15,19 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <crt_externs.h>
+#include <mach-o/dyld.h>
+
+// A CLI symlink such as ~/bin/hex starts the app's binary with the link's folder as its main bundle, so the version and
+// the bundled shaders go missing. Start again from the real path, which is inside the bundle and so never repeats.
+__attribute__((constructor)) static void hex_run_from_bundle(void) {
+    char raw[PATH_MAX], real[PATH_MAX];
+    uint32_t cap = sizeof(raw);
+    static const char inside[] = ".app/Contents/MacOS/";
+    if (_NSGetExecutablePath(raw, &cap) != 0 || strstr(raw, inside)) return;
+    if (!realpath(raw, real) || !strstr(real, inside)) return;
+    execv(real, *_NSGetArgv()); // only returns when it fails, and then the link still runs
+}
 
 // Zero-initialized process-lifetime [dispatch_once_t, void *] anchors for the pure-Blood
 // `pkg/objc` bridges (Blood has no mutable module-level statics).
