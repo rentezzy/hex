@@ -37,6 +37,7 @@ pub fn HistoryUiState.blur_fields(mut st: HistoryUiState) {
     st.labs_ui.focus_slot = 0u8
     st.labs_ui.sig_field.blur()
     st.labs_ui.clip_field.blur()
+    st.captures.annot_ui.blur()
     st.find.field.blur()
     st.shortcuts.field.blur()
     st.blink.wake()
@@ -110,6 +111,7 @@ pub fn HistoryUiState.editing(st: HistoryUiState) -> bool {
         || (meetings_search_available(st) && st.meetings.search_focus)
         || meetings_rename_active(st)
         || (st.tab is .Labs && st.labs_ui.focus_slot != 0u8)
+        || annot_ui_editing(st)
     )
 }
 
@@ -284,6 +286,7 @@ pub fn HistoryUiState.layout_fields(mut st: HistoryUiState, host: u64) needs { u
         st.labs_ui.sig_field.layout(host, font, fw)
         st.labs_ui.clip_field.layout(host, font, fw)
     }
+    annot_ui_layout(mut st, host)
     let modal_font = ui.FieldFont { size: MODAL_FIELD_FONT_PT, face: ui.FACE_REGULAR }
     if st.find.open {
         st.find.field.layout(host, modal_font, modal_header_field_rect(find_popover_card(st.width, st.height)).w)
@@ -300,7 +303,7 @@ pub fn HistoryUiState.sync_fields(mut st: HistoryUiState, mut sh: ui.Window) nee
     st.fields_dirty = false
     let ime = ui.ImeCursor.inactive()
     let ax = sh.caps.has(ui.CAP_A11Y)
-    if ax && (st.ax_vocab || st.ax_search || st.meetings.ax_active || st.ax_modes || st.labs_ui.ax_active) {
+    if ax && (st.ax_vocab || st.ax_search || st.meetings.ax_active || st.ax_modes || st.labs_ui.ax_active || st.captures.annot_ui.ax_active) {
         sh.a11y_focus = 0
         sh.a11y_focus_changed = true
     }
@@ -347,6 +350,8 @@ pub fn HistoryUiState.sync_fields(mut st: HistoryUiState, mut sh: ui.Window) nee
             if st.labs_ui.clip_rect.w > 0.0 { st.labs_ui.clip_field.describe(mut sh, AX_LABS_CLIP, "Clipboard trigger phrase", st.labs_ui.clip_rect, fc) }
         }
     }
+    let clip_ime = annot_ui_publish(mut st, mut sh, ax)
+    if annot_ui_editing(st) { ime = clip_ime }
     if ax {
         if st.ax_vocab && !(st.tab is .Vocabulary) {
             sh.a11y_removed.push(AX_SPOKEN)
@@ -378,6 +383,7 @@ pub fn HistoryUiState.sync_fields(mut st: HistoryUiState, mut sh: ui.Window) nee
         else if meetings_search_available(st) { AX_MEETING_SEARCH }
         else if st.tab is .Modes { if st.modes.focus_right { AX_MODE_RIGHT } else { AX_MODE_LEFT } }
         else if st.tab is .Labs { if st.labs_ui.focus_slot == 1u8 { AX_LABS_SIG } else { AX_LABS_CLIP } }
+        else if annot_ui_editing(st) { AX_ANNOT_CLIP }
         else if st.vocab_focus is .Spoken { AX_SPOKEN }
         else { AX_REPLACE }
     if st.ime_target != 0 && next != 0 && next != st.ime_target {

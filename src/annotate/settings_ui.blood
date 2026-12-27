@@ -1,0 +1,361 @@
+/// Captures › Settings, under everything else there: what a finished annotation copies, and the
+/// hex-annotate skill to read and copy by hand. Hex never writes the skill anywhere from here.
+namespace hex
+
+priv const AX_ANNOT_CLIP: u64 = 110
+priv const AUI_HEAD_H: f32 = DS_DESC_ROW_H
+priv const AUI_MIN_LINES: f32 = 3.0
+priv const AUI_MAX_LINES: f32 = 8.0
+priv const AUI_PAD: f32 = 7.0
+priv const AUI_NOTE_LINE: f32 = 16.0
+priv const AUI_SKILL_H: f32 = 260.0
+priv const AUI_SKILL_LINE: f32 = 15.0
+priv const AUI_SKILL_PAD: f32 = 12.0
+priv const AUI_RETRY_NS: u64 = 2_000_000_000
+
+@derive(Copy, Eq, Show)
+priv enum AnnotUiAction {
+    ToggleSkill
+    CopySkill
+}
+
+pub struct AnnotUiState {
+    priv area: AnnotTextArea = AnnotTextArea {}
+    priv focused: bool = false
+    /// The template as last saved, once there is one to compare the typing with.
+    priv saved: Option<str> = .None
+    priv retry_ns: u64 = 0
+    priv width: f32 = DS_WINDOW_W
+    priv notes: Vec<str> = []
+    priv skill_open: bool = false
+    priv skill_copied: bool = false
+    priv skill_scroll: f32 = 0.0
+    priv skill_lines: Vec<str> = []
+    priv skill_w: f32 = 0.0
+    priv ax_active: bool = false
+}
+
+/// Typing not yet saved. It outlives the pane, the window and a failed save.
+pub fn AnnotUiState.unsaved(u: AnnotUiState) -> bool { u.saved is .Some(s) && s != u.area.text }
+
+/// Adopts a template saved elsewhere, unless the field holds typing of its own.
+pub fn AnnotUiState.sync_saved(mut u: AnnotUiState, template: str) {
+    if !u.unsaved() && u.area.text != template { u.area.set(template) }
+    u.saved = .Some(ata_clean(template))
+}
+
+pub fn AnnotUiState.blur(mut u: AnnotUiState) {
+    u.area.blur()
+    u.focused = false
+    u.skill_copied = false
+}
+
+priv struct AuiLayout {
+    card: ui.Rect
+    head: ui.Rect
+    field: ui.Rect
+    notes_y: f32
+    skill: ui.Rect
+    toggle: ui.Rect
+    copy: ui.Rect
+    preview: ui.Rect
+    bottom: f32
+}
+
+priv fn aui_text_rect(field: ui.Rect) -> ui.Rect {
+    ui.Rect.new(field.x + DS_SPACE_2, field.y + AUI_PAD, field.w - DS_SPACE_2 * 2.0, field.h - AUI_PAD * 2.0)
+}
+
+priv fn aui_skill_rect(preview: ui.Rect) -> ui.Rect {
+    ui.Rect.new(preview.x + AUI_SKILL_PAD, preview.y + 1.0, preview.w - AUI_SKILL_PAD * 2.0, preview.h - 2.0)
+}
+
+/// `top` is where the settings above end (`capture_settings_panel_bottom`).
+priv fn aui_layout(u: AnnotUiState, width: f32, top: f32) -> AuiLayout {
+    let x = pane_content_x(width)
+    let w = pane_content_w(width)
+    let y = top - DS_SPACE_2 + DS_SECTION_GAP
+    let rows = hex_dsp.f32_clamp(u.area.height() / ATA_LINE_H, AUI_MIN_LINES, AUI_MAX_LINES)
+    let head = ui.Rect.new(x, y, w, AUI_HEAD_H)
+    let field = ui.Rect.new(x + DS_ROW_PX, y + AUI_HEAD_H, w - DS_ROW_PX * 2.0, rows * ATA_LINE_H + AUI_PAD * 2.0)
+    let notes_y = field.y + field.h + DS_SPACE_2
+    let notes_n = if u.notes.len() > 0 { u.notes.len() } else { 1u64 }
+    let skill = ui.Rect.new(x, notes_y + notes_n.to_f32() * AUI_NOTE_LINE + DS_SPACE_3, w, DS_DESC_ROW_H)
+    let copy_w = push_button_w("", if u.skill_copied { "Copied" } else { "Copy" })
+    let copy = ui.Rect.new(skill.x + skill.w - DS_ROW_PX - copy_w, skill.y + (skill.h - DS_SEG_H) * 0.5, copy_w, DS_SEG_H)
+    let toggle_w = push_button_w("", if u.skill_open { "Hide" } else { "Show" })
+    let toggle = ui.Rect.new(copy.x - DS_SPACE_2 - toggle_w, copy.y, toggle_w, DS_SEG_H)
+    let preview_h: f32 = if u.skill_open { AUI_SKILL_H } else { 0.0 }
+    let preview = ui.Rect.new(x + DS_ROW_PX, skill.y + skill.h, w - DS_ROW_PX * 2.0, preview_h)
+    let end = preview.y + preview.h + (if u.skill_open { AUI_SKILL_PAD } else { 0.0 })
+    AuiLayout { card: ui.Rect.new(x, y, w, end - y), head, field, notes_y, skill, toggle, copy, preview, bottom: end + DS_SPACE_2 }
+}
+
+priv fn annot_ui_bottom(u: AnnotUiState, top: f32) -> f32 { aui_layout(u, u.width, top).bottom }
+
+priv fn aui_here(st: HistoryUiState) -> bool { st.tab is .Captures && st.captures.settings_open }
+
+priv fn aui_layout_of(st: HistoryUiState) -> AuiLayout {
+    let top = capture_settings_panel_bottom(capv_settings_top(st.page_scroll), st.captures.settings_data.cfg)
+    aui_layout(st.captures.annot_ui, st.width, top)
+}
+
+priv fn annot_ui_editing(st: HistoryUiState) -> bool { aui_here(st) && st.captures.annot_ui.focused }
+
+priv fn aui_placeholder_note() -> str {
+    let names: Vec<str> = []
+    for name in annot_clip_placeholders() { names.push("{${name}}") }
+    "Placeholders: ${std.text.join(names, " ")}"
+}
+
+/// Splits one line of the skill at `cols` characters, after a space where it can.
+priv fn aui_wrap_mono(line: str, cols: u64, mut out: Vec<str>) {
+    let from: u64 = 0
+    while from < line.len() {
+        let at = from
+        let space = from
+        let n: u64 = 0
+        while at < line.len() && n < cols {
+            if line.byte(at) == ' ' { space = at + 1 }
+            at = line.next_grapheme(at)
+            n += 1
+        }
+        let cut = if at >= line.len() { line.len() } else if space > from { space } else { at }
+        out.push(line[from..cut].clone())
+        from = cut
+    }
+    if line.len() == 0 { out.push("") }
+}
+
+priv fn aui_skill_max(u: AnnotUiState) -> f32 {
+    hex_dsp.f32_max(u.skill_lines.len().to_f32() * AUI_SKILL_LINE + AUI_SKILL_PAD * 2.0 - AUI_SKILL_H, 0.0)
+}
+
+priv fn annot_ui_layout(mut st: HistoryUiState, host: u64) needs { ui.WindowHost } {
+    if !aui_here(st) { return }
+    st.captures.annot_ui.width = st.width
+    let w = pane_content_w(st.width) - DS_ROW_PX * 2.0
+    st.captures.annot_ui.notes = hist_wrap_lines(aui_placeholder_note(), w, DS_FONT_CAPTION)
+    st.captures.annot_ui.area.layout(host, w - DS_SPACE_2 * 2.0)
+    let lay = aui_layout_of(st)
+    st.captures.annot_ui.area.settle(aui_text_rect(lay.field).h)
+    if st.captures.annot_ui.skill_open && st.captures.annot_ui.skill_w != w {
+        st.captures.annot_ui.skill_w = w
+        // The monospaced face advances about 0.62 em a character.
+        let cols = std.f32.floor(aui_skill_rect(lay.preview).w / (DS_FONT_MICRO * 0.62)).to_u64()
+        let lines: Vec<str> = []
+        for line in ANNOT_SKILL_MD.lines() { aui_wrap_mono(line, if cols > 20 { cols } else { 20u64 }, mut lines) }
+        st.captures.annot_ui.skill_lines = move lines
+    }
+    st.captures.annot_ui.skill_scroll = hex_dsp.f32_clamp(st.captures.annot_ui.skill_scroll, 0.0, aui_skill_max(st.captures.annot_ui))
+}
+
+priv fn draw_annot_ui(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, clip: ui.Rect, pal: Palette) {
+    if !aui_here(st) { return }
+    let u = st.captures.annot_ui
+    let lay = aui_layout_of(st)
+    let focus = st.blink.focus(st.window_active && u.focused)
+    let p = if st.pointer.pointer_inside && rect_contains(clip, st.pointer.hover_x, st.pointer.hover_y) { st.pointer } else { Pointer {} }
+    draw_section_label(mut fb, mut tb, lay.card, clip, "After an Annotation", pal)
+    draw_group(mut fb, lay.card, clip, pal)
+
+    draw_row_icon_text(mut fb, mut tb, lay.head, lay.head.w - DS_ROW_PX * 2.0, clip, "doc.on.clipboard", "Clipboard text", "What a finished annotation copies", pal)
+    let active = !(focus is .Inactive)
+    let rim = if active { pal.accent_ink } else if p.on(lay.field) is .Idle { pal.group_border } else { pal.label_tertiary }
+    fb.quads.push(ui.engine.quad(lay.field, clip, ui.engine.QUAD_RECT, 0u32, DS_R_CONTROL, if active { 1.0 } else { 0.5 }, pal.field_bg, rim, 0.0, 0.0, 0.0, 1.0))
+    u.area.paint(mut fb, mut tb, aui_text_rect(lay.field), clip, ANNOT_CLIP_DEFAULT, focus, pal)
+    for i in 0..u.notes.len() {
+        push_text(mut fb, mut tb, ui.Rect.new(lay.field.x, lay.notes_y + i.to_f32() * AUI_NOTE_LINE, lay.field.w, AUI_NOTE_LINE), clip, u.notes[i], DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_tertiary)
+    }
+
+    draw_hairline(mut fb, lay.card.x + 1.0, lay.skill.y, lay.card.w - 2.0, clip, pal.row_sep)
+    draw_row_icon_text(mut fb, mut tb, lay.skill, lay.toggle.x - lay.skill.x - DS_ROW_PX * 2.0, clip, "book", "Annotation skill", "Give it to any agent that reads your annotations", pal)
+    draw_push_button(mut fb, mut tb, lay.toggle, clip, "", if u.skill_open { "Hide" } else { "Show" }, ButtonTone.Plain, p.on(lay.toggle), pal)
+    draw_push_button(mut fb, mut tb, lay.copy, clip, "", if u.skill_copied { "Copied" } else { "Copy" }, ButtonTone.Plain, p.on(lay.copy), pal)
+    if !u.skill_open { return }
+    fb.quads.push(ui.engine.quad(lay.preview, clip, ui.engine.QUAD_RECT, 0u32, DS_R_CONTROL, 0.5, pal.field_bg, pal.group_border, 0.0, 0.0, 0.0, 1.0))
+    let text = aui_skill_rect(lay.preview)
+    let inner = rect_intersect(ui.Rect.new(text.x, text.y, text.w + AUI_SKILL_PAD, text.h), clip)
+    if inner.h <= 0.0 { return }
+    for i in 0..u.skill_lines.len() {
+        let y = lay.preview.y + AUI_SKILL_PAD + i.to_f32() * AUI_SKILL_LINE - u.skill_scroll
+        if y + AUI_SKILL_LINE < inner.y || u.skill_lines[i].len() == 0 { continue }
+        if y > inner.y + inner.h { break }
+        push_text(mut fb, mut tb, ui.Rect.new(text.x, y, text.w + AUI_SKILL_PAD, AUI_SKILL_LINE), inner, u.skill_lines[i], DS_FONT_MICRO, ui.FACE_MONO, TEXT_ALIGN_LEFT, pal.label_secondary)
+    }
+    let most = aui_skill_max(u)
+    if most > 0.0 {
+        let track = lay.preview.h - 8.0
+        let thumb = hex_dsp.f32_max(track * lay.preview.h / (lay.preview.h + most), 24.0)
+        let ty = lay.preview.y + 4.0 + (track - thumb) * (u.skill_scroll / most)
+        fill_rect(mut fb, ui.Rect.new(lay.preview.x + lay.preview.w - 6.0, ty, 3.0, thumb), clip, 1.5, color_with_alpha(pal.label_tertiary, 0.5))
+    }
+}
+
+/// Buttons only: the field takes its presses in `annot_ui_event`.
+priv fn annot_ui_click(u: AnnotUiState, width: f32, top: f32, x: f32, y: f32) -> Option<AnnotUiAction> {
+    let lay = aui_layout(u, width, top)
+    if rect_contains(slop(lay.toggle, 2.0), x, y) { return .Some(.ToggleSkill) }
+    if rect_contains(slop(lay.copy, 2.0), x, y) { return .Some(.CopySkill) }
+    .None
+}
+
+/// Scrolls the field or the skill under the pointer. False once it has no further to go, so the page moves on.
+priv fn aui_scroll(mut st: HistoryUiState, dy: f32) -> bool {
+    let x = st.pointer.hover_x
+    let y = st.pointer.hover_y
+    if !rect_contains(page_clip(st.width, st.height), x, y) { return false }
+    let lay = aui_layout_of(st)
+    if st.captures.annot_ui.skill_open && rect_contains(lay.preview, x, y) {
+        let was = st.captures.annot_ui.skill_scroll
+        st.captures.annot_ui.skill_scroll = hex_dsp.f32_clamp(was - dy, 0.0, aui_skill_max(st.captures.annot_ui))
+        return st.captures.annot_ui.skill_scroll != was
+    }
+    if rect_contains(lay.field, x, y) {
+        let was = st.captures.annot_ui.area.scroll
+        st.captures.annot_ui.area.scroll_to(was - dy, aui_text_rect(lay.field).h)
+        return st.captures.annot_ui.area.scroll != was
+    }
+    false
+}
+
+/// Brings the line being typed on back into view when the page has scrolled past it.
+priv fn aui_reveal(mut st: HistoryUiState) {
+    let lay = aui_layout_of(st)
+    let page = page_clip(st.width, st.height)
+    let r = lay.field
+    if r.y < page.y { st.page_scroll = hex_dsp.f32_max(st.page_scroll - (page.y - r.y) - DS_SPACE_3, 0.0) }
+    else if r.y + r.h > page.y + page.h { st.page_scroll = st.page_scroll + (r.y + r.h - page.y - page.h) + DS_SPACE_3 }
+}
+
+priv fn aui_touch(mut st: HistoryUiState) {
+    st.blink.wake()
+    st.fields_dirty = true
+    st.dirty = true
+}
+
+/// The template field's keys, presses and scrolling. `.None` hands the event on to the rest of the window.
+priv fn annot_ui_event(mut st: HistoryUiState, host: u64, ev: ui.engine.HostEvent) -> Option<HistoryUiAction> needs { ui.WindowHost } {
+    if !aui_here(st) { return .None }
+    let x = ev.a.to_f32() / 16.0
+    let y = ev.b.to_f32() / 16.0
+    if ev.kind == ui.engine.EV_SCROLL {
+        if !aui_scroll(mut st, y) { return .None }
+        aui_touch(mut st)
+        return .Some(.None)
+    }
+    if ev.kind == ui.engine.EV_DOWN {
+        let lay = aui_layout_of(st)
+        let mine = rect_contains(lay.field, x, y) && rect_contains(page_clip(st.width, st.height), x, y) && ui.engine.button_from_mods(ev.mods) is .Left
+        if !mine {
+            if st.captures.annot_ui.focused {
+                st.captures.annot_ui.blur()
+                aui_touch(mut st)
+            }
+            return .None
+        }
+        track_pointer(mut st, ev.a, ev.b, true)
+        if !st.captures.annot_ui.focused { st.blur_fields() }
+        let t = aui_text_rect(lay.field)
+        st.captures.annot_ui.focused = true
+        st.captures.annot_ui.area.press(x - t.x, y - t.y, ui.engine.mac_mods(ev.mods).shift, ev.t_ns)
+        aui_touch(mut st)
+        return .Some(.None)
+    }
+    if ev.kind == ui.engine.EV_MOVE && st.captures.annot_ui.area.dragging {
+        track_pointer(mut st, ev.a, ev.b, true)
+        let t = aui_text_rect(aui_layout_of(st).field)
+        st.captures.annot_ui.area.drag(x - t.x, y - t.y)
+        aui_touch(mut st)
+        return .Some(.None)
+    }
+    if ev.kind == ui.engine.EV_UP { st.captures.annot_ui.area.dragging = false }
+    if ev.kind == ui.engine.EV_A11Y_ACTION && (ev.mods == ui.engine.A11Y_ACT_FOCUS || ev.mods == ui.engine.A11Y_ACT_PRESS) && ui.engine.a11y_event_id(ev).bits == AX_ANNOT_CLIP {
+        st.blur_fields()
+        st.captures.annot_ui.focused = true
+        aui_reveal(mut st)
+        aui_touch(mut st)
+        return .Some(.None)
+    }
+    if !st.captures.annot_ui.focused { return .None }
+    if !(ev.kind == ui.engine.EV_KEY || ev.kind == ui.engine.EV_TEXT || ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT) { return .None }
+    if ev.kind == ui.engine.EV_KEY && (ev.a == 27i32 || ev.a == 9i32) {
+        st.captures.annot_ui.blur()
+        aui_touch(mut st)
+        return .Some(.None)
+    }
+    // Lines may have changed since the last frame; Up, Down and Cmd+arrows read them.
+    annot_ui_layout(mut st, host)
+    let did = st.captures.annot_ui.area.handle(host, ev)
+    if did is .Pass { return .None }
+    st.captures.annot_ui.skill_copied = false
+    annot_ui_layout(mut st, host)
+    aui_reveal(mut st)
+    aui_touch(mut st)
+    .Some(.None)
+}
+
+/// Publishes the field to accessibility and returns where the input method's candidates belong.
+priv fn annot_ui_publish(mut st: HistoryUiState, mut sh: ui.Window, ax: bool) -> ui.ImeCursor {
+    let here = aui_here(st)
+    let focused = st.window_active && annot_ui_editing(st)
+    if ax {
+        if here {
+            let value = ui.TextField {}
+            value.set(st.captures.annot_ui.area.text)
+            value.describe(mut sh, AX_ANNOT_CLIP, "Clipboard text", aui_layout_of(st).field, focused)
+        } else if st.captures.annot_ui.ax_active {
+            sh.a11y_removed.push(AX_ANNOT_CLIP)
+            sh.a11y_dirty = true
+        }
+        st.captures.annot_ui.ax_active = here
+    }
+    if focused { st.captures.annot_ui.area.ime_cursor(aui_text_rect(aui_layout_of(st).field)) } else { ui.ImeCursor.inactive() }
+}
+
+// ---- Live runtime ----
+
+/// Saves typing as it happens. A failed save keeps the draft and tries again.
+priv fn annot_ui_save_draft(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    if !app.history.captures.annot_ui.unsaved() || now_ns < app.history.captures.annot_ui.retry_ns { return }
+    let text = app.history.captures.annot_ui.area.text.clone()
+    if try_set_setting(mut db, ANNOT_CLIP_KEY, annot_clip_encode(text)) {
+        if app.history.captures.annot_ui.retry_ns != 0 { app.history.status_note = "" }
+        app.history.captures.annot_ui.retry_ns = 0
+        app.history.captures.annot_ui.saved = .Some(text.clone())
+        app.annot.clip_template = text
+    } else {
+        app.history.captures.annot_ui.retry_ns = now_ns + AUI_RETRY_NS
+        app.history.status_note = "Could not save the clipboard text. Your typing is kept."
+    }
+    app.history.dirty = true
+}
+
+/// A template set from the control socket or the local API, already saved.
+priv fn annot_clip_apply(mut app: LiveRuntime, line: str) {
+    app.annot.clip_template = annot_clip_decode(line)
+    app.history.captures.annot_ui.sync_saved(app.annot.clip_template)
+    app.history.fields_dirty = true
+}
+
+priv fn apply_annot_ui_action(mut app: LiveRuntime, act: AnnotUiAction) needs { hex_host.PasteHost } {
+    match act {
+        AnnotUiAction.ToggleSkill => app.history.captures.annot_ui.skill_open = !app.history.captures.annot_ui.skill_open
+        AnnotUiAction.CopySkill => {
+            let ok = host_paste_copy_user(ANNOT_SKILL_MD)
+            app.history.captures.annot_ui.skill_copied = ok
+            if !ok { app.history.status_note = "Could not copy the skill" }
+        }
+    }
+    clamp_scroll_bottom(mut app.history, captures_page_content_bottom(app.history.captures))
+    app.history.dirty = true
+}
+
+/// Offscreen renders: the default template, or one being typed over several lines, and the skill unfolded.
+priv fn stage_annot_ui(mut st: HistoryUiState, typing: bool, skill: bool) {
+    st.captures.annot_ui.sync_saved(ANNOT_CLIP_DEFAULT)
+    st.captures.annot_ui.skill_open = skill
+    if !typing { return }
+    st.captures.annot_ui.area.set("Look at this annotation with the hex-annotate skill before changing anything: {path}\n\n{app} · {window} · {duration}\nThey said: {transcript}")
+    st.captures.annot_ui.focused = true
+}

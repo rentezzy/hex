@@ -618,9 +618,9 @@ priv fn aact_step_result(mut app: LiveRuntime, now_ms: u64)
                     ROUTER_SESSIONS_QUERY_PATH, ep.auth, "", ROUTER_SESSIONS_TIMEOUT_MS,
                 )
                 app.annot.result_fetch_tok = ftok
-                if ftok == 0 { aact_show_saved(app.annot, "OpenCode offline", "") }
+                if ftok == 0 { aact_settle_unsent(mut app, "OpenCode offline") }
             } else {
-                aact_show_saved(app.annot, "OpenCode offline", "")
+                aact_settle_unsent(mut app, "OpenCode offline")
             }
         }
     }
@@ -633,7 +633,7 @@ priv fn aact_step_result(mut app: LiveRuntime, now_ms: u64)
                 AsyncHttpPoll.Done { status, body } => if status >= 200 && status < 300 { .Some(body) } else { .None }
                 AsyncHttpPoll.Pending | AsyncHttpPoll.Failed => .None
             }
-            if fetch_body is .None { aact_show_saved(app.annot, "OpenCode offline", "") }
+            if fetch_body is .None { aact_settle_unsent(mut app, "OpenCode offline") }
         }
         if fetch_body is .Some(body) {
             let sessions = router_parse_opencode_sessions_json(body)
@@ -665,9 +665,9 @@ priv fn aact_step_result(mut app: LiveRuntime, now_ms: u64)
             let scope = router_scope_label(ctx, app.settings.home_dir)
             let sk = router_scope_kind_slug(ctx, app.settings.home_dir)
             let tsv = annot_format_capsule_sessions_tsv_with_kind(rank.view_of(), suggested, reason, scope, sk)
-            let detail = if rank.len() == 0 { "No open sessions" } else { "" }
+            let none = rank.len() == 0
             app.annot.result_sessions = move rank
-            aact_show_saved(app.annot, detail, tsv)
+            if none { aact_settle_unsent(mut app, "No open sessions") } else { aact_show_saved(app.annot, "", tsv) }
         }
     }
     let iters: u64 = 0
@@ -678,9 +678,7 @@ priv fn aact_step_result(mut app: LiveRuntime, now_ms: u64)
         if act == ANNOT_ACT_DISMISS {
             aact_clear_result(mut app.annot)
         } else if act == ANNOT_ACT_COPY {
-            let _ = host_paste_copy_user(app.annot.result_summary_md)
-            app.history.status_note = "Copied annotation summary"
-            app.history.dirty = true
+            aact_copy_again(mut app)
         } else if act == ANNOT_ACT_INSPECT {
             if app.annot.result_sheet_path.len() > 0 {
                 let _ = host_reveal_path(app.annot.result_sheet_path, true)

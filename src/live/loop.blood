@@ -356,7 +356,7 @@ priv fn sync_hud_to_pointer(mut hud: ui.Window, mut hs: LiveHudState, now_ns: u6
     }
     let f = std.simd.f32x4.to_array(dm.frame)
     let hd = ui_display_to_hex(dm, f[1] + f[3])
-    let pl = resolve_hud_placement(hd, hs.anchor_pref, hs.w.to_f32(), hs.h.to_f32(), 0.0)
+    let pl = hud_past_annotate(resolve_hud_placement(hd, hs.anchor_pref, hs.w.to_f32(), hs.h.to_f32(), 0.0), hs.annot_room)
     let panel_y = hex_origin_to_panel_y(dm, hd, pl.origin.y, hs.h.to_f32())
     let same_id = hs.screen_follow.display_id != 0 && hd.display_id == hs.screen_follow.display_id
     let flip_cap = pl.caption_above != hs.caption_above

@@ -49,6 +49,8 @@ pub struct LiveHudState {
     priv live_words_max_width: u32 = LIVE_WORDS_DEFAULT_WIDTH
     priv live_words_rim: LiveWordsRim = LiveWordsRim.Sanguine
     priv anchor_pref: Option<HudAnchor> = Option<HudAnchor>.None
+    /// Room Annotate's capsule takes on the same edge, which the HUD steps past.
+    priv annot_room: f32 = 0.0
     priv haptics_enabled: bool = true
     priv preview_until_ns: u64 = 0
     priv preview_start_ns: u64 = 0
@@ -271,6 +273,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         history: HistoryUiState.new(),
         meetings: init_live_meetings(mut db, db_path),
         capture: init_live_capture(mut db, db_path),
+        annot: LiveAnnotRuntime { clip_template: load_annot_clip_template(mut db) },
         paste_picker: init_live_paste_picker(mut db),
         local_api: init_live_local_api(db_path),
         status,
@@ -563,6 +566,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         tick_blood_meeting_capsule(mut app.meetings, !companion_is_light(app.history), now_ns)
         let cap_now_ms = host_epoch_ms().to_u64()
         step_live_annotate(mut app, cap_now_ms, now_ns, live_peak)
+        annot_ui_save_draft(mut app, now_ns, mut db)
         router_poll_pending(mut app, now_ns)
         step_live_capture(mut app, cap_now_ms)
         step_capture_pencil(mut app, mut db)

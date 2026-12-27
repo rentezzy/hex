@@ -163,6 +163,7 @@ priv fn sync_captures_panel_mem(mut app: LiveRuntime) {
     let root = capture_root_dir(app.capture)
     let folder = if app.capture.settings.folder.trim().len() > 0 { app.capture.settings.folder.trim().clone() } else { root.clone() }
     app.history.captures.settings_data.cfg = app.capture.settings.clone()
+    app.history.captures.annot_ui.sync_saved(app.annot.clip_template)
     app.history.captures.settings_data.folder_label = format_single_line(folder, 34)
     app.history.captures.settings_data.recording_hotkey = app.settings.recorder.active
     app.history.captures.settings_data.recording_slot = app.settings.recording_slot

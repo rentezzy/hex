@@ -55,7 +55,11 @@ priv struct LiveAnnotRuntime {
     result_open: bool = false
     result_bundle_dir: str = ""
     result_sheet_path: str = ""
-    result_summary_md: str = ""
+    /// What the capture put on the clipboard, for Copy, and whether it got there.
+    result_clip: str = ""
+    result_copied: bool = false
+    /// The user's clipboard template (`capture_clipboard_template`).
+    clip_template: str = ANNOT_CLIP_DEFAULT
     result_ctx: RouteInput = RouteInput {}
     result_other_apps: Vec<RouterAppOption> = []
     result_sessions: Vec<OpenCodeSession> = []
@@ -109,7 +113,8 @@ priv fn aact_clear_result(mut rt: LiveAnnotRuntime) {
     rt.result_open = false
     rt.result_bundle_dir = ""
     rt.result_sheet_path = ""
-    rt.result_summary_md = ""
+    rt.result_clip = ""
+    rt.result_copied = false
     rt.result_ctx = RouteInput {}
     rt.result_other_apps = []
     rt.result_sessions = []
@@ -200,6 +205,7 @@ priv fn trigger_live_annotate(mut app: LiveRuntime, now_ms: u64) -> bool
     if app.annot.last_toggle_ms > 0 && now_ms >= app.annot.last_toggle_ms && (now_ms - app.annot.last_toggle_ms) < 400u64 {
         return false
     }
+    host_annot_capsule_set_edge(annot_edge_code(normalize_anchor_for_os(app.hud.anchor_pref)))
     if !host_overlays_supported() {
         aact_report_error(mut app, "Screen annotation is not yet supported on Linux.", false)
         return false
@@ -415,23 +421,20 @@ priv fn aact_publish_bundle(
             app.annot.last_bundle_dir = bdir.clone()
             app.capture.disk_cache.invalidate()
             app.history.captures.needs_refresh = true
-            let _ = host_paste_copy_user(summary_md)
             let trimmed_t = transcript.trim()
             let snippet = if trimmed_t.len() > 0 { format_single_line(trimmed_t, 28) } else { "Saved" }
             let sheet_path = if has_sheet { sheet_abs } else { "" }
             app.annot.result_open = true
             app.annot.result_bundle_dir = bdir.clone()
             app.annot.result_sheet_path = sheet_path
-            app.annot.result_summary_md = summary_md
+            app.annot.result_clip = annot_clip_render(app.annot.clip_template, plan.bundle.annotation, label_dir)
+            app.annot.result_copied = host_paste_copy_user(app.annot.result_clip)
             app.annot.result_ctx = route_ctx
             app.annot.result_sessions = []
             app.annot.result_fetch_tok = 0
             app.annot.result_skip_auto = false
             app.annot.result_snippet = snippet
-            let ep = router_discover_endpoint()
-            let ptok = host_loopback_http_submit("GET", std.text.lower(ep.host.trim()), ep.port, "/api/info", ep.auth, "", 1500)
-            app.annot.result_probe_tok = ptok
-            aact_show_saved(app.annot, if ptok != 0 { "Checking OpenCode…" } else { "OpenCode offline" }, "")
+            aact_begin_routing(mut app)
         }
         .Err(e) => {
             aact_report_error(mut app, "Manifest save failed (${e}); recording kept at ${bdir}", true)
@@ -567,6 +570,7 @@ priv fn step_live_annotate(mut app: LiveRuntime, now_ms: u64, now_ns: u64, mic_l
         }
     }
     if app.annot.result_open { aact_step_result(mut app, now_ms) }
+    aact_make_room(mut app)
     if app.annot.phase is .Idle { return }
     if app.annot.phase is .Recording || app.annot.phase is .Finalizing {
         if app.annot.title_tok != 0 {
@@ -593,7 +597,7 @@ priv fn step_live_annotate(mut app: LiveRuntime, now_ms: u64, now_ns: u64, mic_l
             host_annot_overlay_set_hold_draw(true)
         }
         let elapsed = if now_ms > app.annot.created_at_ms { now_ms - app.annot.created_at_ms } else { 0u64 }
-        host_annot_overlay_update(elapsed, mic_level)
+        host_annot_overlay_update(elapsed, annot_wave_level(app.audio.handle != 0, elapsed, mic_level))
         aact_drain_strokes(mut app.annot)
         let act = host_annot_overlay_poll_action()
         if act == 1 {

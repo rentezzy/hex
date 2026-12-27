@@ -1,6 +1,6 @@
 // Live Annotate overlay for Blood Hex: ephemeral ink canvas (hold-Shift / hold-shortcut / pen
-// toggle drawing, start edge glow, real passthrough clicks) plus the glass island under the menu bar
-// (annot_capsule_view.h) for recording and post-capture result states.
+// toggle drawing, start edge glow, real passthrough clicks) plus the glass island under the menu bar or
+// over the Dock (annot_capsule_view.h) for recording and post-capture result states.
 // open() flags: bit 0 = start click-through, bit 1 = hide canvas from screen recording,
 // bit 2 = canvas only (no capsule, no glow/hint; Esc emits action 2).
 // Actions: 1 Done, 2 Cancel, 3 PenToggle, 10 DismissResult, 11 Copy, 12 Inspect, 13 Always, 14 Undo,
@@ -38,6 +38,9 @@ static uint64_t g_annot_seq = 0;
 static uint64_t g_annot_open_seq = 0;
 static uint64_t g_annot_close_seq = 0;
 static HexAnnotController *g_annot_ctrl = nil;
+// Where the dictation HUD sits, which the capsule follows: 0 top, 1 bottom, 2 by default (under a notch, else bottom).
+static uint64_t g_annot_edge = 2;
+static BOOL annot_edge_up(uint64_t edge, BOOL notch) { return edge == 1 || (edge == 2 && !notch); }
 
 static uint64_t annot_now_ms(void) { return (uint64_t)(CACurrentMediaTime() * 1000.0); }
 
@@ -108,6 +111,11 @@ static void annot_push_result_action(uint64_t a) {
 
 #import "annot_overlay_canvas.h"
 
+// Read once for each capsule: a screen with a camera housing keeps the default HUD, and so the capsule, up there.
+static BOOL annot_rests_up(NSScreen *s) {
+    return annot_edge_up(g_annot_edge, s.safeAreaInsets.top > 0.0 && s.auxiliaryTopLeftArea.size.width > 0.0);
+}
+
 @interface HexAnnotController (Always)
 - (void)setAlwaysOpen:(BOOL)open animate:(BOOL)anim;
 - (BOOL)handleAlwaysKey:(NSEvent *)e;
@@ -172,7 +180,7 @@ static void annot_push_result_action(uint64_t a) {
     penToggle = (!passthrough && !canvasOnly);
     if (CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) & kCGEventFlagMaskShift) waitShiftUp = YES;
     if (!canvasOnly) {
-        BOOL morph = old && old->capsulePanel && [old->capsulePanel.screen isEqual:sc];
+        BOOL morph = old && old->capsulePanel && [old->capsulePanel.screen isEqual:sc] && old->capView->up == annot_rests_up(sc);
         if (morph) [self adoptCapsuleFrom:old];
         else [self buildCapsule];
         capView->mode = AC_REC;
@@ -223,7 +231,7 @@ static void annot_push_result_action(uint64_t a) {
     if (escLocal || escGlobal) return;
     if (capsulePanel.isVisible) {
         NSRect f = capsulePanel.frame;
-        keyPanel = annot_make_panel(NSMakeRect(NSMidX(f), NSMaxY(f) - AC_PAD_TOP - AC_H * 0.5, 1.0, 1.0), 11, @"HexAnnotKeys");
+        keyPanel = annot_make_panel(NSMakeRect(NSMidX(f), capView->up ? NSMinY(f) + AC_PAD_BOT + AC_H * 0.5 : NSMaxY(f) - AC_PAD_TOP - AC_H * 0.5, 1.0, 1.0), 11, @"HexAnnotKeys");
         keyPanel.sharingType = NSWindowSharingNone;
         keyPanel.hasShadow = NO;
         keyPanel.ignoresMouseEvents = YES;
@@ -541,7 +549,7 @@ static BOOL annot_open_main(uint64_t seq, double x, double y, double w, double h
     g_annot_ctrl = c;
     return YES;
 }
-static void annot_apply_update(uint64_t open_seq, uint64_t seq, uint64_t elapsed_ms, float mic_level) {
+static void annot_apply_update(uint64_t open_seq, uint64_t seq, float mic_level) {
     pthread_mutex_lock(&g_annot_mu);
     BOOL ok = (open_seq != 0 && open_seq == g_annot_open_seq && seq == g_annot_seq && open_seq > g_annot_close_seq);
     uint64_t cseq = g_annot_close_seq;
@@ -549,7 +557,7 @@ static void annot_apply_update(uint64_t open_seq, uint64_t seq, uint64_t elapsed
     if (cseq > open_seq) { annot_close_main(cseq); return; }
     if (!ok) return;
     HexAnnotController *c = g_annot_ctrl;
-    if (c && c->openSeq == open_seq) [c applyElapsed:elapsed_ms mic:mic_level];
+    if (c && c->openSeq == open_seq) [c applyMic:mic_level];
 }
 static void annot_run_main(void (^work)(void)) {
     if ([NSThread isMainThread]) { @autoreleasepool { work(); } return; }
@@ -620,7 +628,9 @@ uint64_t hex_mac_annot_overlay_open(double x, double y, double w, double h, uint
     });
     return 1;
 }
+// A negative level says no microphone is open, so a red dot takes the wave's place.
 uint64_t hex_mac_annot_overlay_update(uint64_t elapsed_ms, float mic_level) {
+    (void)elapsed_ms; // the island shows no timer
     if (!NSApp) return 0;
     pthread_mutex_lock(&g_annot_mu);
     uint64_t open_seq = g_annot_open_seq;
@@ -628,10 +638,10 @@ uint64_t hex_mac_annot_overlay_update(uint64_t elapsed_ms, float mic_level) {
     uint64_t seq = ++g_annot_seq;
     pthread_mutex_unlock(&g_annot_mu);
     if (![NSThread isMainThread]) {
-        dispatch_async(dispatch_get_main_queue(), ^{ @autoreleasepool { annot_apply_update(open_seq, seq, elapsed_ms, mic_level); } });
+        dispatch_async(dispatch_get_main_queue(), ^{ @autoreleasepool { annot_apply_update(open_seq, seq, mic_level); } });
         return 1;
     }
-    @autoreleasepool { annot_apply_update(open_seq, seq, elapsed_ms, mic_level); }
+    @autoreleasepool { annot_apply_update(open_seq, seq, mic_level); }
     return g_annot_ctrl ? 1 : 0;
 }
 uint64_t hex_mac_annot_overlay_poll_action(void) {
@@ -686,6 +696,12 @@ uint64_t hex_mac_annot_capsule_set_result(uint64_t kind, const uint8_t *title, u
         NSString *s = annot_str_cap(sessions_tsv, sessions_len, ANNOT_SESSIONS_TSV_CAP);
         annot_run_main(^{ annot_set_result_main(kind, t, d, p, s); });
     }
+    return 1;
+}
+// Takes hold the next time the capsule opens. A recording in progress keeps its place.
+uint64_t hex_mac_annot_capsule_set_edge(uint64_t edge) {
+    if (edge > 2) return 0;
+    annot_run_main(^{ g_annot_edge = edge; });
     return 1;
 }
 uint64_t hex_mac_annot_overlay_close(void) {

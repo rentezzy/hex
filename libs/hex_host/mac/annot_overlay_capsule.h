@@ -57,7 +57,6 @@ static id annot_small_image(NSString *path, NSInteger px) {
     HexAnnotCapsuleView *cv = capView;
     if (cv) {
         [self syncPointer];
-        if (recActive && !haveElapsed) [self showElapsed:now - openedAt];
         need = MAX(need, [cv stepTo:nowSec]);
         if (ac_stage_gone(&cv->stage)) { [self finishLeaving]; return; }
         if (dropRoom && !cv->dropOpen && !cv->alwaysOpen && cv->stage.h.x == AC_H) [self placePanel:YES];
@@ -209,6 +208,7 @@ static const uint64_t AC_UNDO_STRETCH_MS = 25000;
     p.contentView = cv;
     capView = cv;
     capsulePanel = p;
+    cv->up = annot_rests_up(screen);
     [self installPointerMonitors];
 }
 // A capsule still on screen becomes the next recording's, so the pill morphs instead of blinking.
@@ -225,7 +225,7 @@ static const uint64_t AC_UNDO_STRETCH_MS = 25000;
     o->capView = nil;
     capView.host = self;
     capView->confirmDiscard = capView->copied = capView->undoHeld = NO;
-    capView->undoWindowMs = capView->elapsedMs = 0;
+    capView->undoWindowMs = 0;
     capView->alwaysState = 0;
     capView->pressed = AC_HIT_NONE;
     [self installPointerMonitors];
@@ -246,7 +246,8 @@ static const uint64_t AC_UNDO_STRETCH_MS = 25000;
     [self runFrames];
     [self armDeadline];
 }
-// The island rests centred AC_TOP_GAP below the menu bar, or wherever it was dragged, nudged only as far
+// The island rests centred AC_TOP_GAP below the menu bar, or as far above the Dock, as the dictation HUD does, or
+// wherever it was dragged, nudged only as far
 // as it and an open list need to stay on screen. When the panel has to move, the island holds still
 // and springs over. The panel grows at once for the list and shrinks after it has closed.
 - (void)placePanel:(BOOL)animate {
@@ -258,26 +259,27 @@ static const uint64_t AC_UNDO_STRETCH_MS = 25000;
     BOOL first = placed.size.width <= 0.0;
     if (first) {
         anchorX = NSMidX(vf);
-        anchorTop = NSMaxY(vf) - AC_TOP_GAP;
+        anchorTop = cv->up ? NSMinY(vf) + AC_TOP_GAP + AC_H : NSMaxY(vf) - AC_TOP_GAP;
     } else if (NSMinX(cur) != NSMinX(placed) || NSMaxY(cur) != NSMaxY(placed)) { // dragged
         anchorX = NSMidX(cur);
-        anchorTop = NSMaxY(cur) - AC_PAD_TOP;
+        anchorTop = cv->up ? NSMinY(cur) + AC_PAD_BOT + AC_H : NSMaxY(cur) - AC_PAD_TOP;
         placed = cur;
         if (NSEvent.pressedMouseButtons & 1) return;
     }
     BOOL sheetOpen = cv->dropOpen || cv->alwaysOpen;
     dropRoom = sheetOpen || cv->stage.h.x > AC_H;
-    CGFloat below = dropRoom ? ceil(MAX(cv->stage.h.x, cv->stage.h.to) - AC_H) + 8.0 : 0.0; // 8 for the spring to pass its mark
+    CGFloat more = dropRoom ? ceil(MAX(cv->stage.h.x, cv->stage.h.to) - AC_H) + 8.0 : 0.0; // 8 for the spring to pass its mark
     CGFloat half = cv->stage.w.to * 0.5 + 12.0;
     CGFloat x = MIN(MAX(anchorX, NSMinX(vf) + half), NSMaxX(vf) - half);
-    CGFloat top = MIN(MAX(anchorTop, NSMinY(vf) + 8.0 + AC_H + (sheetOpen ? below : 0.0)), NSMaxY(vf) - 4.0);
-    CGFloat W = AC_SAVED_MAX_W + 2.0 * AC_PAD_X, H = AC_PAD_TOP + AC_H + below + AC_PAD_BOT;
-    NSRect f = NSMakeRect(round(x - W * 0.5), round(top) + AC_PAD_TOP - H, W, H);
+    CGFloat below = cv->up ? 0.0 : more, above = more - below;
+    CGFloat top = MIN(MAX(anchorTop, NSMinY(vf) + 8.0 + AC_H + (sheetOpen ? below : 0.0)), NSMaxY(vf) - 4.0 - (sheetOpen ? above : 0.0));
+    CGFloat W = AC_SAVED_MAX_W + 2.0 * AC_PAD_X, H = AC_PAD_TOP + AC_H + more + AC_PAD_BOT;
+    NSRect f = NSMakeRect(round(x - W * 0.5), round(top) - AC_H - below - AC_PAD_BOT, W, H);
     if (first || !animate) {
         cv->stage.dx = cv->stage.dy = hg_at(0.0);
     } else {
         cv->stage.dx.x += NSMidX(cur) - NSMidX(f);
-        cv->stage.dy.x += NSMaxY(f) - NSMaxY(cur);
+        cv->stage.dy.x += cv->up ? NSMinY(f) - NSMinY(cur) : NSMaxY(f) - NSMaxY(cur);
     }
     if (!NSEqualRects(f, cur)) [p setFrame:f display:p.isVisible];
     placed = p.frame;
@@ -337,18 +339,16 @@ static const uint64_t AC_UNDO_STRETCH_MS = 25000;
     [self runFrames];
 }
 
-// ---- Recording readout and draw button ----
-- (void)showElapsed:(uint64_t)ms {
+// ---- Voice and draw button ----
+- (void)applyMic:(float)mic {
     HexAnnotCapsuleView *cv = capView;
-    BOOL turned = ms / 1000 != cv->elapsedMs / 1000;
-    cv->elapsedMs = ms;
-    if (turned && cv->mode == AC_REC) [cv layoutWithMaxWidth:cv->dropMax animate:YES];
-}
-- (void)applyElapsed:(uint64_t)ms mic:(float)mic {
-    haveElapsed = YES;
-    if (!capView || capView->mode != AC_REC || !recActive) return;
-    hg_meter_feed(&capView->meter, mic);
-    [self showElapsed:ms];
+    if (!cv || cv->mode != AC_REC || !recActive) return;
+    BOOL deaf = mic < 0.0f;
+    hg_meter_feed(&cv->meter, deaf ? 0.0 : mic);
+    if (deaf != cv->deaf) {
+        cv->deaf = deaf;
+        [self relayoutCapsule:YES];
+    }
     if (pace == AC_FRAMES_NONE) [self runFrames];
 }
 // Read from the event source, not from events: Shift counts whichever app is in front.

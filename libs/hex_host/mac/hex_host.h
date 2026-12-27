@@ -294,6 +294,7 @@ uint64_t hex_mac_annot_overlay_poll_action(void);
 uint64_t hex_mac_annot_overlay_drain_strokes_tsv(uint8_t *out, uint64_t out_cap);
 uint64_t hex_mac_annot_overlay_set_hold_draw(uint64_t active);
 uint64_t hex_mac_annot_capsule_set_result(uint64_t kind, const uint8_t *title, uint64_t title_len, const uint8_t *detail, uint64_t detail_len, const uint8_t *thumb_path, uint64_t thumb_len, const uint8_t *sessions_tsv, uint64_t sessions_len);
+uint64_t hex_mac_annot_capsule_set_edge(uint64_t edge); // 0 top, 1 bottom, 2 the dictation HUD's default
 uint64_t hex_mac_annot_overlay_close(void);
 uint64_t hex_mac_annot_extract_frame(const uint8_t *video_path, uint64_t vp_len, uint64_t seek_ms, uint64_t max_width, const uint8_t *out_png, uint64_t op_len);
 uint64_t hex_mac_annot_render_frame(const uint8_t *clean_png, uint64_t cp_len, const uint8_t *out_png, uint64_t op_len, double crop_x0, double crop_y0, double crop_x1, double crop_y1, const uint8_t *strokes_tsv, uint64_t st_len, const uint8_t *badges_tsv, uint64_t bg_len);

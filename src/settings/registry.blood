@@ -19,6 +19,7 @@ priv fn parse_bool_flag(val: str) -> Option<bool> {
 priv fn validate_setting_kv(key: str, val: str) -> Result<str, str> {
     let k = key.trim()
     let v = val.trim()
+    if k == ANNOT_CLIP_KEY { return annot_clip_validate(val) }
     if k == "hotkey" {
         return match HotkeyBinding.from_preset(v) {
             .Some(b) => .Ok(b.slug())

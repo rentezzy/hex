@@ -708,7 +708,7 @@ priv fn apply_captures_ui_action(mut app: LiveRuntime, act: CapturesUiAction, no
                 app.history.captures.selected_idx = index
                 let path = app.history.captures.rows[index].path.clone()
                 let ok = if app.history.captures.rows[index].kind is .Annotation {
-                    host_paste_copy_user(path)
+                    host_paste_copy_user(annot_clip_text_for_dir(app.annot.clip_template, path) ?? path)
                 } else {
                     host_pb_write_file(path)
                 }
@@ -746,6 +746,7 @@ priv fn apply_captures_ui_action(mut app: LiveRuntime, act: CapturesUiAction, no
         }
         CapturesUiAction.TriggerAnnotate => { let _ = trigger_live_annotate(mut app, now_ms) }
         CapturesUiAction.Setting { act: sa } => apply_capture_setting_action(mut app, sa, now_ms, mut db)
+        CapturesUiAction.AnnotUi { act: ua } => apply_annot_ui_action(mut app, ua)
         CapturesUiAction.RouteRow { index } => {
             if index < app.history.captures.rows.len() && app.history.captures.rows[index].kind is .Annotation {
                 open_router_picker_for_bundle(mut app, app.history.captures.rows[index].path.clone())

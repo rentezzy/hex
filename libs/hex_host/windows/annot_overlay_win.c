@@ -541,6 +541,8 @@ uint64_t hex_mac_annot_capsule_set_result(uint64_t kind, const uint8_t *title, u
     free(t); free(d); free(p); free(s);
     return 1u;
 }
+// The Windows capsule stays under the top edge.
+uint64_t hex_mac_annot_capsule_set_edge(uint64_t edge) { (void)edge; return 0; }
 uint64_t hex_mac_annot_overlay_close(void) {
     AcquireSRWLockExclusive(&g_ao_mu);
     uint64_t seq = ++g_ao_seq;
