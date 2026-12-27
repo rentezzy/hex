@@ -26,7 +26,9 @@ __attribute__((constructor)) static void hex_run_from_bundle(void) {
     static const char inside[] = ".app/Contents/MacOS/";
     if (_NSGetExecutablePath(raw, &cap) != 0 || strstr(raw, inside)) return;
     if (!realpath(raw, real) || !strstr(real, inside)) return;
-    execv(real, *_NSGetArgv()); // only returns when it fails, and then the link still runs
+    char **argv = *_NSGetArgv();
+    argv[0] = real; // so the process lists under the path ./ship looks for
+    execv(real, argv); // only returns when it fails, and then the link still runs
 }
 
 // Zero-initialized process-lifetime [dispatch_once_t, void *] anchors for the pure-Blood

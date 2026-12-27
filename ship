@@ -34,19 +34,35 @@ if [ -e "$DEST" ] && [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier'
 fi
 rm -rf "$STAGED"
 ditto "$FORK_APP" "$STAGED"
+
+# Ask Hex to quit and never kill it: quitting is what finishes a recording and
+# hands the AirPods back to music audio.
 if pgrep -f "$RUNNING" >/dev/null; then
-  pkill -TERM -f "$RUNNING" || true
+  if [ -S "$HOME/.blood-hex/ctl.sock" ]; then
+    "$ROOT/scripts/ctl.sh" --socket "$HOME/.blood-hex/ctl.sock" quit || true
+  else
+    "$DEST/Contents/MacOS/hex" quit || true # Hex 3
+  fi
   for _ in $(seq 1 60); do
     pgrep -f "$RUNNING" >/dev/null || break
     sleep 0.5
   done
   if pgrep -f "$RUNNING" >/dev/null; then
     rm -rf "$STAGED"
-    echo "ship: Hex did not quit; nothing was replaced." >&2
+    echo "ship: Hex is still busy, so nothing was replaced. Quit it and run ./ship again." >&2
     exit 1
   fi
 fi
-rm -rf "$DEST"
+
+# The old app stays beside the new one until the swap is done.
+OLD="/Applications/.Hex.app.old"
+if [ ! -e "$DEST" ] && [ -e "$OLD" ]; then mv "$OLD" "$DEST"; fi
+rm -rf "$OLD"
+restore() { [ -e "$DEST" ] || [ ! -e "$OLD" ] || mv "$OLD" "$DEST"; }
+trap restore EXIT
+trap 'exit 130' INT TERM HUP
+if [ -e "$DEST" ]; then mv "$DEST" "$OLD"; fi
 mv "$STAGED" "$DEST"
+rm -rf "$OLD"
 open -g "$DEST"
 echo "ship: installed $DEST ($VERSION)"
