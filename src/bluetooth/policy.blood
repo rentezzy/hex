@@ -213,7 +213,8 @@ priv fn bt_target_engaged(bt: BluetoothAudio) -> bool {
 /// recording asks first, so the switch always comes before the stream.
 priv fn bt_holds_open(bt: BluetoothAudio, capturing: bool, now_ns: u64) -> bool {
     if bt_manages_mic(bt) { return !capturing || !hfp_may_open(bt.hfp, bt.target.input) }
-    !capturing && now_ns < bt.off_until_ns && bt_target_engaged(bt)
+    // Input would make the headset ignore the switch back, so even a recording waits for it here.
+    now_ns < bt.off_until_ns && bt_target_engaged(bt)
 }
 
 /// Whether the headset is mid-switch for a stream, so a start sound would play into the switch.

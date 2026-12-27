@@ -42,7 +42,7 @@ priv layer LiveHfpHw: HfpHw needs { hex_host.HfpHost, hex_host.AudioHost } {
     fn set_format(output: u64, stereo: bool) {
         let _ = hex_host.HfpHost.set_format(output, if stereo { 1 } else { 0 })
     }
-    fn format_ok() -> bool { hex_host.HfpHost.format_ok() != 0 }
+    fn format_ok(output: u64) -> bool { hex_host.HfpHost.format_ok(output) != 0 }
     fn keeper_start(input: u64) { let _ = hex_host.HfpHost.keeper_start(input) }
     fn keeper_stop(input: u64) { let _ = hex_host.HfpHost.keeper_stop(input) }
     fn keeper_running(input: u64) -> bool { hex_host.HfpHost.keeper_running(input) != 0 }

@@ -36,12 +36,13 @@ typedef struct HfpKeeper {
 static atomic_bool          g_hfp_armed = false;
 static atomic_uint_fast64_t g_hfp_gen = 1u;
 static atomic_uint_fast64_t g_hfp_busy = 0u;
-static atomic_bool          g_hfp_format_ok = true;
 static atomic_bool          g_hfp_display_asleep = false;
 static atomic_bool          g_hfp_system_asleep = false;
 static atomic_bool          g_hfp_locked = false;
 static pthread_mutex_t      g_hfp_keeper_mu = PTHREAD_MUTEX_INITIALIZER;
 static HfpKeeper            g_hfp_keepers[HFP_KEEPER_CAP];
+static pthread_mutex_t      g_hfp_format_mu = PTHREAD_MUTEX_INITIALIZER;
+static AudioObjectID        g_hfp_refused[HFP_KEEPER_CAP]; // outputs whose last format write failed
 
 static bool hfp_armed(void) { return atomic_load_explicit(&g_hfp_armed, memory_order_acquire); }
 
@@ -90,11 +91,19 @@ static bool hfp_settable(AudioObjectID obj, AudioObjectPropertyAddress addr) {
     return AudioObjectIsPropertySettable(obj, &addr, &settable) == noErr && settable;
 }
 
-static UInt32 hfp_streams(AudioObjectID dev, AudioObjectPropertyScope scope) {
+static bool hfp_count_streams(AudioObjectID dev, AudioObjectPropertyScope scope, UInt32 *out) {
     AudioObjectPropertyAddress addr = hfp_addr(kAudioDevicePropertyStreams, scope, kAudioObjectPropertyElementMain);
     UInt32 sz = 0;
-    if (AudioObjectGetPropertyDataSize(dev, &addr, 0, NULL, &sz) != noErr) return 0;
-    return sz / (UInt32)sizeof(AudioObjectID);
+    *out = 0;
+    if (AudioObjectGetPropertyDataSize(dev, &addr, 0, NULL, &sz) != noErr) return false;
+    *out = sz / (UInt32)sizeof(AudioObjectID);
+    return true;
+}
+
+static UInt32 hfp_streams(AudioObjectID dev, AudioObjectPropertyScope scope) {
+    UInt32 n = 0;
+    (void)hfp_count_streams(dev, scope, &n);
+    return n;
 }
 
 static bool hfp_is_bluetooth(AudioObjectID dev) {
@@ -319,7 +328,26 @@ uint64_t hex_mac_hfp_any_blocked(void) {
 // ---- Queued writes ----
 
 uint64_t hex_mac_hfp_busy(void) { return atomic_load_explicit(&g_hfp_busy, memory_order_acquire) != 0u; }
-uint64_t hex_mac_hfp_format_ok(void) { return atomic_load_explicit(&g_hfp_format_ok, memory_order_acquire); }
+
+// Kept per output, so one headset's refused write never reads as another's.
+static void hfp_note_format(AudioObjectID output, bool ok) {
+    pthread_mutex_lock(&g_hfp_format_mu);
+    size_t slot = HFP_KEEPER_CAP;
+    for (size_t i = 0; i < HFP_KEEPER_CAP; i++) {
+        if (g_hfp_refused[i] == output) { slot = i; break; }
+        if (g_hfp_refused[i] == kAudioObjectUnknown && slot == HFP_KEEPER_CAP) slot = i;
+    }
+    if (slot < HFP_KEEPER_CAP) g_hfp_refused[slot] = ok ? kAudioObjectUnknown : output;
+    pthread_mutex_unlock(&g_hfp_format_mu);
+}
+
+uint64_t hex_mac_hfp_format_ok(uint64_t output) {
+    bool ok = true;
+    pthread_mutex_lock(&g_hfp_format_mu);
+    for (size_t i = 0; i < HFP_KEEPER_CAP; i++) ok &= output == kAudioObjectUnknown || g_hfp_refused[i] != (AudioObjectID)output;
+    pthread_mutex_unlock(&g_hfp_format_mu);
+    return ok;
+}
 
 uint64_t hex_mac_hfp_set_format(uint64_t output, uint64_t stereo) {
     if (!hfp_armed()) return 0;
@@ -328,7 +356,7 @@ uint64_t hex_mac_hfp_set_format(uint64_t output, uint64_t stereo) {
         NSDictionary *format = @{ @"kBluetoothAudioDevicePropertyFormat": @(stereo ? (int)1 : (int)0) };
         CFDictionaryRef ref = (__bridge CFDictionaryRef)format;
         OSStatus st = AudioObjectSetPropertyData((AudioObjectID)output, &addr, 0, NULL, sizeof(ref), &ref);
-        atomic_store_explicit(&g_hfp_format_ok, st == noErr, memory_order_release);
+        hfp_note_format((AudioObjectID)output, st == noErr);
     });
     return 1;
 }
@@ -352,7 +380,10 @@ static size_t hfp_stream_usage_off(void *buf, size_t cap, AudioDeviceIOProcID pr
 }
 
 static bool hfp_streams_off(AudioObjectID dev, AudioDeviceIOProcID proc, AudioObjectPropertyScope scope) {
-    UInt32 streams = hfp_streams(dev, scope);
+    UInt32 streams = 0;
+    bool known = hfp_count_streams(dev, scope, &streams);
+    // An input whose streams can't be read may still have one on, which would open the microphone.
+    if (!known || (streams == 0 && scope == kAudioObjectPropertyScopeInput)) return false;
     if (streams == 0) return true;
     _Alignas(AudioHardwareIOProcStreamUsage) uint8_t buf[512];
     size_t sz = hfp_stream_usage_off(buf, sizeof(buf), proc, streams);
@@ -461,7 +492,10 @@ uint64_t hex_mac_hfp_volume_read(uint64_t output, uint64_t *elements, uint64_t e
 
 uint64_t hex_mac_hfp_volume_write(uint64_t output, uint64_t element, float level) {
     if (!hfp_armed() || !isfinite(level)) return 0;
-    AudioObjectPropertyAddress addr = hfp_volume_addr((UInt32)element);
-    Float32 v = fminf(fmaxf(level, 0.0f), 1.0f);
-    return AudioObjectSetPropertyData((AudioObjectID)output, &addr, 0, NULL, sizeof(v), &v) == noErr;
+    hfp_run(^{
+        AudioObjectPropertyAddress addr = hfp_volume_addr((UInt32)element);
+        Float32 v = fminf(fmaxf(level, 0.0f), 1.0f);
+        (void)AudioObjectSetPropertyData((AudioObjectID)output, &addr, 0, NULL, sizeof(v), &v);
+    });
+    return 1;
 }

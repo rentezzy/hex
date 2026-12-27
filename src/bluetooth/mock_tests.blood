@@ -128,7 +128,7 @@ priv layer FakeHfpHw(move st: std.sync.Shared<std.sync.Mutex<FakeHfpState>>): Hf
     }
     fn busy() -> bool { std.sync.Shared.with_mutex(st) { mut s => s.busy } }
     fn set_format(_output: u64, stereo: bool) { std.sync.Shared.with_mutex(st) { mut s => fake_hfp_switch(mut s, stereo) } }
-    fn format_ok() -> bool { std.sync.Shared.with_mutex(st) { mut s => !s.refuses } }
+    fn format_ok(_output: u64) -> bool { std.sync.Shared.with_mutex(st) { mut s => !s.refuses } }
     fn keeper_start(_input: u64) {
         std.sync.Shared.with_mutex(st) { mut s =>
             s.log.push("keep")

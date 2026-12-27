@@ -51,8 +51,20 @@ static void test_everything_is_inert_unarmed(void) {
     assert(hex_mac_hfp_keeper_start(1) == 0 && hex_mac_hfp_keeper_stop(1) == 0 && hex_mac_hfp_keeper_running(1) == 0);
     assert(hex_mac_hfp_volume_read(2, words, 2, levels, 2) == 0 && hex_mac_hfp_volume_write(2, 1, 0.5f) == 0);
     assert(hex_mac_hfp_user_idle_ms() == 0 && hex_mac_hfp_away() == 0);
-    assert(hex_mac_hfp_busy() == 0 && hex_mac_hfp_format_ok() == 1);
+    assert(hex_mac_hfp_busy() == 0 && hex_mac_hfp_format_ok(2) == 1);
     assert(hex_mac_hfp_resolve(uid, 4, NULL, 0) == 0 && hex_mac_hfp_probe(1, 2, words, 3) == 0);
+}
+
+static void test_a_refused_write_counts_only_for_its_own_output(void) {
+    hfp_note_format(7, false);
+    assert(hex_mac_hfp_format_ok(7) == 0 && hex_mac_hfp_format_ok(8) == 1 && hex_mac_hfp_format_ok(0) == 1);
+    hfp_note_format(8, true);
+    assert(hex_mac_hfp_format_ok(7) == 0);
+    hfp_note_format(7, true);
+    assert(hex_mac_hfp_format_ok(7) == 1);
+    for (AudioObjectID o = 20; o < 30; o++) hfp_note_format(o, false); // more than fit
+    for (AudioObjectID o = 20; o < 30; o++) hfp_note_format(o, true);
+    for (AudioObjectID o = 20; o < 30; o++) assert(hex_mac_hfp_format_ok(o) == 1);
 }
 
 static void test_keeper_stream_usage_is_all_off(void) {
@@ -72,6 +84,7 @@ int main(void) {
     @autoreleasepool {
         test_only_an_app_bundle_may_arm();
         test_everything_is_inert_unarmed();
+        test_a_refused_write_counts_only_for_its_own_output();
         test_keeper_stream_usage_is_all_off();
         puts("hfp_host_tests: ok");
     }

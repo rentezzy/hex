@@ -14,7 +14,7 @@ pub extern service HfpHost {
     fn own_output_running() -> u64 = "hex_mac_hfp_own_output_running"
     fn any_blocked() -> u64 = "hex_mac_hfp_any_blocked"
     fn busy() -> u64 = "hex_mac_hfp_busy"
-    fn format_ok() -> u64 = "hex_mac_hfp_format_ok"
+    fn format_ok(output: u64) -> u64 = "hex_mac_hfp_format_ok"
     fn set_format(output: u64, stereo: u64) -> u64 = "hex_mac_hfp_set_format"
     fn keeper_start(input: u64) -> u64 = "hex_mac_hfp_keeper_start"
     fn keeper_stop(input: u64) -> u64 = "hex_mac_hfp_keeper_stop"
@@ -65,7 +65,7 @@ pub fn linux_hfp_busy() -> u64 { 0 }
 
 @target(os: "linux")
 @export("hex_mac_hfp_format_ok")
-pub fn linux_hfp_format_ok() -> u64 { 0 }
+pub fn linux_hfp_format_ok(_output: u64) -> u64 { 0 }
 
 @target(os: "linux")
 @export("hex_mac_hfp_set_format")
@@ -133,7 +133,7 @@ pub fn win_hfp_busy() -> u64 { 0 }
 
 @target(os: "windows")
 @export("hex_mac_hfp_format_ok")
-pub fn win_hfp_format_ok() -> u64 { 0 }
+pub fn win_hfp_format_ok(_output: u64) -> u64 { 0 }
 
 @target(os: "windows")
 @export("hex_mac_hfp_set_format")

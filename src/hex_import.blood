@@ -696,6 +696,8 @@ priv fn sync_live_hex_import_preview(
     for b in preview.bluetooth {
         let _ = bt_set_setting(mut app.settings.bluetooth, b.key, b.val)
     }
+    // Until the next tick reads these, nothing below may open the headset's microphone.
+    if app.settings.bluetooth.airpods_high_quality || app.settings.bluetooth.keep_mic_warm { app.audio.bt_decides = true }
     // Apply keep_mic_open before avoid_bt_hfp so importing both never briefly reopens an idle mic.
     if preview.keep_mic_open is .Some(v) {
         apply_live_keep_mic_open(mut app, v)

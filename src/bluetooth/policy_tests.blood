@@ -517,3 +517,40 @@ test "the warm timeout accepts only the offered choices" {
     assert bt_parse_timeout("7") is .None && bt_parse_timeout("") is .None
     assert bt_timeout_ns(10) == .Some(600_000_000_000) && bt_timeout_ns(0) is .None
 }
+
+test "a warm headset macOS takes back to music audio is switched again" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState {})
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        let rig = bt_rig(true, true)
+        bt_run(mut rig, 3_000)
+        assert fake_hfp_facts(st).profile == HFP_SCO && fake_hfp_facts(st).keeper
+        let _ = fake_hfp_log(st)
+        bt_sim(st) { mut s =>
+            s.profile = HFP_A2DP
+        }
+        bt_run(mut rig, 12_000)
+        let now = fake_hfp_facts(st)
+        assert now.profile == HFP_SCO && now.keeper
+        assert fake_hfp_log(st) == "drop on keep"
+    }
+}
+
+test "a dictation right after turning high quality off waits for the switch back" {
+    let st = std.sync.Shared.new_mutex(FakeHfpState {})
+    defer fake_hfp_free(move st)
+    provide { FakeHfpHw(st.share()), FakeHfpMic(st.share()) } {
+        let rig = bt_rig(true, true)
+        rig.ap.keep_mic_open = false
+        bt_run(mut rig, 3_000)
+        rig.settings.airpods_high_quality = false
+        rig.settings.keep_mic_warm = false
+        bt_run(mut rig, 40)
+        let _ = fake_hfp_log(st)
+        assert !bt_press(mut rig)
+        bt_run(mut rig, 1_600)
+        let log = fake_hfp_log(st)
+        assert log == "off open"
+        assert fake_hfp_facts(st).profile == HFP_A2DP
+    }
+}

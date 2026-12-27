@@ -86,7 +86,8 @@ priv service HfpHw {
     fn quiet_own_cues() -> bool
     fn busy() -> bool
     fn set_format(output: u64, stereo: bool)
-    fn format_ok() -> bool
+    /// Whether the last format write to this output was taken.
+    fn format_ok(output: u64) -> bool
     fn keeper_start(input: u64)
     fn keeper_stop(input: u64)
     fn keeper_running(input: u64) -> bool
@@ -353,9 +354,9 @@ priv fn hfp_step_transition(mut h: HfpHeadset, p: HfpProbe, env: HfpEnv) needs {
         }
         .Bouncing => {
             if h.due_ns == 0 { h.due_ns = now + HFP_A2DP_WAIT_NS }
-            if HfpHw.format_ok() && p.profile == HFP_A2DP {
+            if HfpHw.format_ok(h.target.output) && p.profile == HFP_A2DP {
                 hfp_enter_phase(mut h, .BounceRest, now + HFP_A2DP_SETTLE_NS)
-            } else if !HfpHw.format_ok() || now >= h.due_ns {
+            } else if !HfpHw.format_ok(h.target.output) || now >= h.due_ns {
                 hfp_settle(mut h, .Refused, env)
             }
         }
@@ -382,7 +383,7 @@ priv fn hfp_step_transition(mut h: HfpHeadset, p: HfpProbe, env: HfpEnv) needs {
         }
         .Entering => {
             if h.due_ns == 0 { h.due_ns = now + HFP_SCO_WAIT_NS }
-            if !HfpHw.format_ok() {
+            if !HfpHw.format_ok(h.target.output) {
                 h.engaged = h.was_engaged
                 hfp_settle(mut h, .Refused, env)
             } else if p.profile == HFP_SCO {
@@ -427,7 +428,7 @@ priv fn hfp_step_transition(mut h: HfpHeadset, p: HfpProbe, env: HfpEnv) needs {
         }
         .Leaving => {
             if h.due_ns == 0 { h.due_ns = now + HFP_A2DP_WAIT_NS }
-            if !HfpHw.format_ok() {
+            if !HfpHw.format_ok(h.target.output) {
                 hfp_release_failed(mut h, env)
             } else if p.profile != 0 && p.profile != HFP_SCO {
                 hfp_clear_engaged(mut h)
@@ -487,6 +488,15 @@ priv fn hfp_keep(mut h: HfpHeadset, now: u64) needs { HfpHw } {
 priv fn hfp_rest_engaged(mut h: HfpHeadset, p: HfpProbe, env: HfpEnv) needs { HfpHw } {
     hfp_check_rate(mut h, p, env.now_ns)
     hfp_audit(mut h, p, env.now_ns)
+    if h.stream is .None && h.warm && p.profile == HFP_A2DP && h.rate == 0 && h.rate_checks_left == 0 {
+        // macOS took a warm headset back to music audio; let the hold switch it again at a quiet moment.
+        hfp_stop_keeper(mut h)
+        hfp_clear_engaged(mut h)
+        hfp_volume_forget(mut h.volume)
+        h.idle_since_ns = 0
+        h.engage_after_ns = env.now_ns + HFP_RETRY_NS
+        return
+    }
     if h.stream is .Switching && hfp_switches(h, env) {
         if h.low && !hfp_warm_holds(h, env) {
             // Its reopen: back to A2DP first, so the next switch lands on idle output.

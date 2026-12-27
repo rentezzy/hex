@@ -389,7 +389,7 @@ uint64_t hex_mac_hfp_recorders(uint64_t input, uint64_t *out, uint64_t cap);
 uint64_t hex_mac_hfp_own_output_running(void);
 uint64_t hex_mac_hfp_any_blocked(void);
 uint64_t hex_mac_hfp_busy(void);
-uint64_t hex_mac_hfp_format_ok(void);
+uint64_t hex_mac_hfp_format_ok(uint64_t output);
 uint64_t hex_mac_hfp_set_format(uint64_t output, uint64_t stereo);
 uint64_t hex_mac_hfp_keeper_start(uint64_t input);
 uint64_t hex_mac_hfp_keeper_stop(uint64_t input);
