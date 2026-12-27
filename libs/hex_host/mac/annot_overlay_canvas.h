@@ -563,7 +563,7 @@ static BOOL annot_holds(BOOL inside, BOOL held, NSPoint rest, NSPoint at) {
 @public
     uint64_t openSeq, capStart, openedAt;
     BOOL recActive, canvasOnly, passthrough, hideFromRec, penToggle, holdDraw, waitShiftUp, stopRequested;
-    BOOL ptrArmed, ptrLaser, ptrIn, ptrHasAnchor, activeFromPtr, haveElapsed;
+    BOOL ptrArmed, ptrLaser, ptrIn, ptrHasAnchor, activeFromPtr;
     BOOL held, localProcessing, dismissing, dropRoom;
     NSPoint ptrAnchor, ptrPos, restAt;
     NSScreen *screen;
@@ -631,7 +631,7 @@ static BOOL annot_holds(BOOL inside, BOOL held, NSPoint rest, NSPoint at) {
 - (void)hold:(BOOL)on;
 - (void)holdUndo:(BOOL)on at:(uint64_t)now;
 - (void)syncPen;
-- (void)applyElapsed:(uint64_t)ms mic:(float)mic;
+- (void)applyMic:(float)mic;
 - (void)sendSessionOrigIndex:(uint64_t)origIdx remember:(BOOL)remember;
 - (BOOL)handlePickerKey:(NSEvent *)e;
 - (void)setDropOpen:(BOOL)open animate:(BOOL)anim;

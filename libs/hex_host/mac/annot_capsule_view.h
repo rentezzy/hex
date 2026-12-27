@@ -1,5 +1,5 @@
 // The Annotate island (annot_overlay_mac.m): one piece of glass for recording, processing, saved, sending,
-// sent and error, which opens downward into the "Send to" list.
+// sent and error, which opens into the "Send to" list, downward, or `up` where it rests over the Dock.
 //   - The glass springs, the content dissolves. All a state shows is one group, drawn onto one plate that
 //     blurs, shrinks and fades toward the island's middle. It never moves up or down, and is always small
 //     enough to fit between walls that are still on their way.
@@ -11,24 +11,21 @@
 #define HEX_ANNOT_CAPSULE_VIEW_H
 
 #import "annot_capsule_shell.h"
+#include "annot_capsule_bloom.h"
 #import "annot_always_popover.h"
 
 // Island modes: recording (0) and hex_mac_annot_capsule_set_result kinds (1..5).
 enum { AC_REC = 0, AC_PROCESSING = 1, AC_SAVED = 2, AC_SENDING = 3, AC_SENT = 4, AC_ERROR = 5 };
 // What sits in the island without taking clicks. Controls go by their AC_HIT_* code.
-enum { AC_EL_ORB = 60, AC_EL_CLOCK, AC_EL_METER, AC_EL_BADGE, AC_EL_TITLE, AC_EL_DETAIL };
+enum { AC_EL_ORB = 60, AC_EL_BADGE, AC_EL_TITLE, AC_EL_DETAIL };
 // How fast frames are still needed: not at all, for a slow loop such as the Undo ring, for the meter, for springs.
 enum { AC_FRAMES_NONE = 0, AC_FRAMES_LOOP = 1, AC_FRAMES_METER = 2, AC_FRAMES_SPRING = 3 };
 
 static const CGFloat AC_SAVED_MAX_W = 560.0, AC_TOAST_MAX_W = 520.0;
 static const CGFloat AC_NAME_MAX_W = 190.0, AC_SAID_MAX_W = 148.0; // a session's name, and what was said
+static const CGFloat AC_REC_LEAD = 18.0; // clear plate before the controls: where the bloom starts, and a place to drag by
 static const CGFloat AC_THUMB_W = 50.0, AC_THUMB_R = 8.0, AC_CHIP_PX = 14.0, AC_CHEVRON_W = 30.0, AC_TEXT_X = 40.0;
 
-static inline NSString *ac_clock(uint64_t ms) {
-    unsigned long long s = (unsigned long long)(ms / 1000);
-    if (s >= 3600) return [NSString stringWithFormat:@"%llu:%02llu:%02llu", s / 3600, (s / 60) % 60, s % 60];
-    return [NSString stringWithFormat:@"%llu:%02llu", s / 60, s % 60];
-}
 // Even widths centre on whole points, so a settled island is sharp on 1x and 2x screens.
 static inline CGFloat ac_even(CGFloat w) { return 2.0 * ceil(w * 0.5 - 0.001); }
 // "Sent to Docs" is a quiet lead and a name. Anything else is all name.
@@ -91,11 +88,16 @@ static inline CGFloat ac_said_w(NSString *lead, NSString *name) {
     HexAnnotPickerState *picker;
     HexAnnotAlwaysState *alwaysPop;
     NSInteger alwaysState; // 0 = hidden, 1 = "Always…", 2 = "Always ✓"
-    uint64_t undoWindowMs, undoUntilMs, undoHeldLeftMs, elapsedMs;
+    uint64_t undoWindowMs, undoUntilMs, undoHeldLeftMs;
+    BOOL up, deaf;         // the pill is the bottom of the island, not its top; no microphone lights the bloom
     BOOL undoHeld, recLive, confirmDiscard, dropOpen, alwaysOpen, sheetIsAlways, copied, thumbSlot;
     NSInteger hover, pressed;
     AcStage stage;
     HgMeter meter;
+    CALayer *bloom;        // the wave, under everything else on the plate
+    HgTrack bloomOn;
+    double bloomSince, bloomDrawn, bloomLevel;
+    CGSize bloomSize;
     AcPen pen;
     HgTrack thumbIn;
     HexAnnotShell *shell;
@@ -139,6 +141,9 @@ static inline CGFloat ac_said_w(NSString *lead, NSString *name) {
         sheet = [[HexAnnotGroup alloc] init];
         sheet->a = hg_at(0.0);
         sheet->pivot = CGPointMake(0.0, AC_H);
+        bloom = hg_still([CALayer layer]);
+        bloom.opacity = 0.0f;
+        [shell->ink addSublayer:bloom];
         [shell->ink addSublayer:sheet->layer];
     }
     return self;
@@ -155,14 +160,22 @@ static inline CGFloat ac_said_w(NSString *lead, NSString *name) {
     dpp = to;
     for (HexAnnotGroup *g in groups) { g->stale = YES; [g->arc removeFromSuperlayer]; g->arc = nil; }
     sheet->stale = YES;
+    bloomSize = CGSizeZero;
     [self sync];
 }
 
 // ---- Geometry: everything hangs off the island's middle, which stays put while the walls move ----
 - (NSRect)shellRect {
     CGFloat k = stage.scale.x, w = stage.w.x * k, h = stage.h.x * k;
-    return NSMakeRect(NSMidX(self.bounds) + stage.dx.x - w * 0.5, AC_PAD_TOP + stage.dy.x + stage.rise.x + (1.0 - k) * AC_H * 0.5, w, h);
+    CGFloat x = NSMidX(self.bounds) + stage.dx.x - w * 0.5, y = AC_PAD_TOP + stage.dy.x + stage.rise.x + (1.0 - k) * AC_H * 0.5;
+    if (up) y = NSMaxY(self.bounds) - AC_PAD_BOT + stage.dy.x - stage.rise.x - (1.0 - k) * AC_H * 0.5 - h;
+    return NSMakeRect(x, y, w, h);
 }
+// Where the pill's top edge is, whichever way the island opens.
+- (CGFloat)pillY:(NSRect)s { return up ? NSMaxY(s) - AC_H * stage.scale.x : NSMinY(s); }
+// Where the open sheet starts, from the pill's top edge. Upward, the list's last row keeps the gap to the pill that
+// its first keeps below it.
+- (CGFloat)sheetY:(CGFloat)sh { return !up ? AC_H : (sheetIsAlways ? 0.0 : AC_INSET) - sh; }
 // How much a group has to shrink to fit between the walls as they are.
 - (CGFloat)sheetH { return sheetIsAlways ? alwaysPop->cachedH : picker->cachedH; }
 - (double)fitOf:(HexAnnotGroup *)g {
@@ -174,9 +187,10 @@ static inline CGFloat ac_said_w(NSString *lead, NSString *name) {
 - (CGAffineTransform)poseOf:(HexAnnotGroup *)g {
     NSRect s = [self shellRect];
     double k = stage.scale.x, own = stage.reduced ? 1.0 : fmax(0.05, fmin(ac_look_scale(g->a.x), [self fitOf:g]));
-    CGAffineTransform t = CGAffineTransformMake(k, 0.0, 0.0, k, NSMidX(s), NSMinY(s));
-    t = CGAffineTransformScale(CGAffineTransformTranslate(t, g->pivot.x, g->pivot.y), own, own);
-    return CGAffineTransformTranslate(t, -g->pivot.x, -g->pivot.y);
+    CGPoint at = g == sheet && up ? CGPointMake(0.0, [self sheetY:0.0]) : g->pivot;
+    CGAffineTransform t = CGAffineTransformMake(k, 0.0, 0.0, k, NSMidX(s), [self pillY:s]);
+    t = CGAffineTransformScale(CGAffineTransformTranslate(t, at.x, at.y), own, own);
+    return CGAffineTransformTranslate(t, -at.x, -at.y);
 }
 - (NSRect)rectOf:(HexAnnotElem *)e {
     CGRect r = CGRectMake(e->x.x, AC_INSET, e->w.x, AC_BTN_H);
@@ -208,14 +222,10 @@ static inline CGFloat ac_said_w(NSString *lead, NSString *name) {
     return x + w + AC_INSET;
 }
 - (CGFloat)layRecording {
-    NSString *t = ac_clock(elapsedMs);
-    CGFloat digits = MAX(hg_text_w(@"0:00", HG_F_CLOCK), hg_text_w(t, HG_F_CLOCK)), bars = ac_meter_w();
     CGFloat dis = hg_text_w(@"Discard", HG_F_BODY) + 2.0 * AC_CHIP_PX, keep = hg_text_w(@"Keep", HG_F_BODY) + 2.0 * AC_CHIP_PX;
     CGFloat right = (confirmDiscard ? dis + AC_INSET + keep : 3.0 * AC_BTN_H + 2.0 * AC_INSET) + AC_INSET;
-    CGFloat W = ac_even(AC_TEXT_X + digits + 11.0 + bars + 14.0 + right), x = W - right;
-    [self put:AC_EL_ORB x:AC_R - 8.0 w:16.0 label:@"" glyph:0];
-    [self put:AC_EL_CLOCK x:AC_TEXT_X w:digits label:t glyph:0];
-    [self put:AC_EL_METER x:AC_TEXT_X + digits + 11.0 w:bars label:@"" glyph:0];
+    CGFloat W = ac_even((deaf ? AC_TEXT_X : AC_REC_LEAD) + right), x = W - right;
+    if (deaf) [self put:AC_EL_ORB x:AC_R - 8.0 w:16.0 label:@"" glyph:0]; // otherwise the bloom says it records
     if (confirmDiscard) {
         x = [self put:AC_HIT_DISCARD x:x w:dis label:@"Discard" glyph:0];
         [self put:AC_HIT_KEEP x:x w:keep label:@"Keep" glyph:0];
@@ -316,10 +326,9 @@ static inline CGFloat ac_said_w(NSString *lead, NSString *name) {
     for (HexAnnotGroup *g in groups) if (!g->leaving) for (HexAnnotElem *e in g->elems) if (e->el == el) return g;
     return nil;
 }
-// Whether `e` can become `n` where it is. A clock ticks, a glyph turns into a tick; new words are new content.
+// Whether `e` can become `n` where it is. A glyph turns into a tick; new words are new content.
 - (BOOL)turn:(HexAnnotElem *)e into:(HexAnnotElem *)n {
-    BOOL ticks = e->el == AC_EL_CLOCK || e->el == AC_HIT_ALWAYS_POST;
-    if (!ticks && ![e->label isEqualToString:n->label]) return NO;
+    if (e->el != AC_HIT_ALWAYS_POST && ![e->label isEqualToString:n->label]) return NO;
     if (e->glyph != n->glyph) {
         if (e->el != AC_HIT_COPY && e->el != AC_HIT_ALWAYS_POST) return NO;
         e->oldGlyph = e->glyph;
@@ -438,6 +447,7 @@ static inline CGFloat ac_said_w(NSString *lead, NSString *name) {
     lastStep = clock = nowSec;
     double tall = stage.h.x, turn = picker->turn.x, tick = picker->tick.x, aopen = alwaysPop->open.x;
     BOOL still = stage.reduced, mv = ac_stage_step(&stage, dt), bars = NO;
+    bloomOn.to = mode == AC_REC && recLive && !deaf ? 1.0 : 0.0;
     BOOL listed = [picker stepBy:dt reduced:still];
     listed = [alwaysPop stepBy:dt reduced:still] || listed;
     BOOL grown = stage.h.x != tall, art = ac_pen_step(&pen, dt, still);
@@ -459,11 +469,13 @@ static inline CGFloat ac_said_w(NSString *lead, NSString *name) {
     sheet->a = sheetIsAlways ? alwaysPop->open : picker->open;
     sheet->stale |= grown || picker->tick.x != tick;
     mv |= art || listed;
+    if (bloomOn.x == 0.0 && bloomOn.to > 0.0) bloomSince = nowSec;
+    mv |= hg_step_two(&bloomOn, still ? AC_C_REDUCED : AC_C_IN, still ? AC_C_REDUCED : AC_C_OUT, dt, 0.004);
     int need = AC_FRAMES_NONE;
     if (mode == AC_REC && recLive) {
         bars = hg_meter_step(&meter, dt);
         need = bars ? AC_FRAMES_METER : still ? AC_FRAMES_NONE : AC_FRAMES_LOOP;
-        HexAnnotGroup *g = need ? [self groupShowing:AC_EL_METER] : nil;
+        HexAnnotGroup *g = need ? [self groupShowing:AC_EL_ORB] : nil;
         if (g) g->stale = YES;
     } else if (!undoHeld && [self undoActiveAt:(uint64_t)(nowSec * 1000.0)]) {
         need = AC_FRAMES_LOOP;
@@ -477,7 +489,10 @@ static inline CGFloat ac_said_w(NSString *lead, NSString *name) {
 // ---- Layers ----
 - (CGRect)areaOf:(HexAnnotGroup *)g soft:(double)sigma {
     CGFloat pad = ceil(sigma * 2.6);
-    if (g == sheet) return CGRectInset(CGRectMake(-sheetW * 0.5, AC_H, sheetW, [g settled] ? stage.h.x - AC_H : [self sheetH]), -pad, -pad);
+    if (g == sheet) {
+        CGFloat sh = [g settled] ? stage.h.x - AC_H : [self sheetH];
+        return CGRectInset(CGRectMake(-sheetW * 0.5, [self sheetY:sh], sheetW, sh), -pad, -pad);
+    }
     CGRect u = CGRectNull;
     for (HexAnnotElem *e in g->elems) u = CGRectUnion(u, CGRectMake(e->x.x, AC_INSET, e->w.x, AC_BTN_H));
     u = CGRectInset(u, -24.0 - pad, -AC_INSET - pad);
@@ -514,11 +529,27 @@ static double ac_arc_show(double q) { return hg_unit((q - 0.55) / 0.40); }
     g->arc.opacity = (float)a;
     g->arc.position = CGPointMake(at->x.x + at->w.x * 0.5 - g->area.origin.x, AC_H * 0.5 - g->area.origin.y);
 }
+// The wave follows the live walls. Spoken over it is drawn every frame, in silence at 30 a second, and with Reduce
+// Motion its rings hold still and only the voice moves it.
+- (void)showBloom:(NSRect)s {
+    bloom.opacity = (float)hg_unit(bloomOn.x);
+    if (bloomOn.x <= 0.0) { bloom.contents = nil; bloomSize = CGSizeZero; return; }
+    double k = fmax(stage.scale.x, 0.01), level = hg_unit(meter.voice.level);
+    CGSize size = CGSizeMake(s.size.width / k, s.size.height / k);
+    BOOL fits = CGSizeEqualToSize(size, bloomSize), moved = level != bloomLevel;
+    bloom.frame = CGRectMake(0.0, 0.0, s.size.width, s.size.height);
+    if (fits && !moved && (stage.reduced || clock - bloomDrawn < AC_BLOOM_IDLE - 0.002)) return;
+    bloomSize = size;
+    bloomLevel = level;
+    bloomDrawn = clock;
+    bloom.contents = (__bridge_transfer id)ac_bloom_image(size.width, size.height, dpp, stage.reduced ? 0.0 : ac_bloom_phase(clock - bloomSince), level);
+}
 // Puts the glass and everything on it where the springs are.
 - (void)sync {
     [CATransaction setDisableActions:YES]; // for the whole turn, so the glass's own layout lands with it
     NSRect s = [self shellRect];
     [shell moveTo:s scale:stage.scale.x alpha:hg_unit(stage.alpha.x) dpp:dpp];
+    [self showBloom:s];
     [self show:sheet in:s];
     for (HexAnnotGroup *g in groups) [self show:g in:s];
 }
@@ -539,7 +570,8 @@ static double ac_arc_show(double q) { return hg_unit((q - 0.55) / 0.40); }
 - (NSInteger)hitAt:(NSPoint)p {
     NSRect s = [self shellRect];
     if (stage.alpha.x < 0.5 || !ac_in_round(p, s, shell->radius)) return AC_HIT_NONE;
-    if (p.y < NSMinY(s) + AC_H * stage.scale.x) {
+    CGFloat pill = [self pillY:s];
+    if (p.y >= pill && p.y < pill + AC_H * stage.scale.x) {
         for (HexAnnotGroup *g in groups) {
             // Not yet clickable while it dissolves in, so a double-click can't land on what replaced it.
             if (g->leaving || g->a.x < 0.5) continue;
@@ -559,8 +591,8 @@ static double ac_arc_show(double q) { return hg_unit((q - 0.55) / 0.40); }
     BOOL openNow = sheetIsAlways ? (alwaysOpen && alwaysPop->open.x >= 0.5) : (dropOpen && picker->open.x >= 0.5);
     if (!openNow) return AC_HIT_DROP_BG;
     CGPoint q = CGPointApplyAffineTransform(p, CGAffineTransformInvert([self poseOf:sheet]));
-    NSPoint lp = NSMakePoint(q.x + sheetW * 0.5, q.y - AC_H);
     CGFloat sh = [sheet settled] ? stage.h.x - AC_H : [self sheetH];
+    NSPoint lp = NSMakePoint(q.x + sheetW * 0.5, q.y - [self sheetY:sh]);
     return sheetIsAlways ? [alwaysPop hitLocal:lp height:sh] : [picker hitLocal:lp height:sh];
 }
 - (void)hoverAt:(NSPoint)p over:(BOOL)over {
@@ -627,8 +659,12 @@ static double ac_arc_show(double q) { return hg_unit((q - 0.55) / 0.40); }
 - (void)paint:(HexAnnotGroup *)g ctx:(CGContextRef)ctx {
     hg_screen_dpp = dpp;
     if (g == sheet) {
-        CGContextTranslateCTM(ctx, -sheetW * 0.5, AC_H);
         CGFloat sh = [g settled] ? stage.h.x - AC_H : [self sheetH];
+        CGContextTranslateCTM(ctx, -sheetW * 0.5, [self sheetY:sh]);
+        if (sheetIsAlways && up) { // the line between the pill and what opened goes with the pill
+            hg_fill(ctx, CGRectMake(0.0, sh - 0.5, sheetW, 0.5), 0.0, hg_white(HG_HAIR));
+            CGContextClipToRect(ctx, CGRectMake(0.0, 1.0, sheetW, sh));
+        }
         if (sheetIsAlways) ac_draw_always_popover(ctx, alwaysPop, sheetW, sh, hover, pressed);
         else ac_draw_picker(ctx, picker, sheetW, sh, hover, pressed, clock);
         return;
@@ -674,8 +710,9 @@ static double ac_arc_show(double q) { return hg_unit((q - 0.55) / 0.40); }
 - (void)paintThumb:(CGRect)r hover:(CGFloat)hov ctx:(CGContextRef)ctx {
     CGContextSaveGState(ctx);
     CGFloat rest = AC_THUMB_R, foot = rest + (AC_CHIP_R - rest) * hg_unit(1.0 - (stage.h.x - AC_H) / 60.0);
+    CGFloat head = up ? foot : AC_CHIP_R, base = up ? AC_CHIP_R : foot; // the corner that leaves the glass's when it opens
     CGContextBeginPath(ctx);
-    ac_add_nested(ctx, r, rest, AC_CHIP_R, foot);
+    ac_add_nested(ctx, r, rest, head, base);
     CGContextClip(ctx);
     hg_fill(ctx, r, 0.0, hg_white(HG_HAIR));
     CGImageRef img = (__bridge CGImageRef)thumb;
@@ -688,7 +725,7 @@ static double ac_arc_show(double q) { return hg_unit((q - 0.55) / 0.40); }
     }
     CGContextRestoreGState(ctx);
     CGContextBeginPath(ctx);
-    ac_add_nested(ctx, CGRectInset(r, 0.25, 0.25), rest - 0.25, AC_CHIP_R - 0.25, foot - 0.25);
+    ac_add_nested(ctx, CGRectInset(r, 0.25, 0.25), rest - 0.25, head - 0.25, base - 0.25);
     CGContextSetLineWidth(ctx, 0.5);
     CGContextSetStrokeColorWithColor(ctx, hg_white(0.22 + 0.30 * hov).CGColor);
     CGContextStrokePath(ctx);
@@ -700,8 +737,6 @@ static double ac_arc_show(double q) { return hg_unit((q - 0.55) / 0.40); }
     BOOL still = stage.reduced;
     switch (e->el) {
     case AC_EL_ORB: ac_draw_orb(ctx, cx, cy, clock, hg_unit(meter.voice.level), still || !recLive); break;
-    case AC_EL_CLOCK: hg_text(ctx, e->label, HG_F_CLOCK, x, cy, e->w.to + 1.0, -1, hg_white(HG_INK)); break;
-    case AC_EL_METER: hg_draw_meter(ctx, x, cy, AC_BAR_H, AC_BARS, AC_BAR_W, AC_BAR_STEP, &meter, clock, still, YES); break;
     case AC_EL_BADGE:
         if (e->glyph == AC_G_DONE) ac_draw_badge(ctx, cx, cy, s, still);
         else if (e->glyph == AC_G_WARN) hg_draw_symbol(ctx, @"exclamationmark.triangle.fill", 15.5, NSFontWeightMedium, cx, cy - 0.5, hg_rgba(HG_AMBER, 1.0));

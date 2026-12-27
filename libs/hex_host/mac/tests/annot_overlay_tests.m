@@ -10,6 +10,7 @@ void hex_mac_wake_ui(void) {}
 
 #import "annot_overlay_mac.m"
 #import "annot_capsule_tests.h"
+#import "annot_bloom_tests.h"
 
 static void test_constants_match_rust_hex(void) {
     assert(AC_INK == 0xFF3B30);
@@ -611,7 +612,15 @@ int main(void) {
         test_the_shell_is_glass_not_paint();
         test_capsule_pixels();
         test_the_spinner_turns_by_itself();
-        printf("ok: annot_overlay_tests (29 suites)\n");
+        test_bloom_follows_the_corner_curve();
+        test_bloom_is_finite_at_any_size();
+        test_bloom_plays_only_while_recording();
+        test_a_red_dot_stands_in_without_a_microphone();
+        test_the_edge_follows_the_dictation_hud();
+        test_over_the_dock_the_island_opens_upward();
+        test_always_opens_upward_too();
+        write_previews();
+        printf("ok: annot_overlay_tests (36 suites)\n");
     }
     return 0;
 }

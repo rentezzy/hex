@@ -143,11 +143,8 @@ static inline void ac_draw_badge(CGContextRef ctx, CGFloat cx, CGFloat cy, doubl
 }
 
 // ---- Recording ----
-enum { AC_BARS = 13 };
-static const CGFloat AC_BAR_W = 2.5, AC_BAR_STEP = 4.5, AC_BAR_H = 24.0;
-static inline CGFloat ac_meter_w(void) { return AC_BAR_STEP * (AC_BARS - 1) + AC_BAR_W; }
 static inline void ac_draw_stop(CGContextRef ctx, CGRect r, CGFloat hov, CGFloat prs) {
-    hg_draw_control(ctx, r, AC_CHIP_R, HG_STOP, (HgTouch){ hov, prs, 0.0 }, YES);
+    hg_draw_control(ctx, r, AC_CHIP_R, HG_QUIET, (HgTouch){ hov, prs, 0.0 }, YES); // as quiet as its neighbours, over the bloom
     hg_draw_symbol(ctx, @"stop.fill", 12.0, NSFontWeightMedium, CGRectGetMidX(r), CGRectGetMidY(r), hg_white(1.0));
 }
 // A key in the glass. At rest it is as quiet as its neighbours. Shift sinks it into a quiet frosted well,

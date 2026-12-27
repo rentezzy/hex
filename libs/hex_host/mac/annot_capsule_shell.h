@@ -10,7 +10,10 @@
 
 static const CGFloat AC_SHADOW_REACH = 40.0;
 // A tall sheet is all small text, so it takes on a little more smoke as it grows, the way thicker glass would.
-static const CGFloat AC_PLAIN_TINT = 0.80, AC_DEEP_TINT = 0.22;
+static const CGFloat AC_DEEP_TINT = 0.22;
+// The dictation HUD's dark plate, over glass or not, on a light desktop as on a dark one.
+static const uint32_t AC_PLATE = 0x111114;
+static const CGFloat AC_PLATE_TINT = 0.94;
 
 // Only the shadow of `r`: the shape itself is drawn far off to the side. Shadows are set in pixels, y up.
 static inline void ac_cast(CGContextRef ctx, CGRect r, CGFloat dpp, CGFloat dy, CGFloat soft, CGFloat a) {
@@ -65,7 +68,7 @@ static inline CGImageRef ac_shadow_image(CGFloat dpp) {
     shadow.contentsCenter = CGRectMake(at, at, 1.0 / side, 1.0 / side);
     ink.masksToBounds = YES;
     ink.cornerCurve = line.cornerCurve = kCACornerCurveContinuous;
-    base = AC_PLAIN_TINT;
+    base = AC_PLATE_TINT;
     smoke = -1.0;
     line.borderColor = NSColor.blackColor.CGColor;
     rim.mask = line;
@@ -81,7 +84,6 @@ static inline CGImageRef ac_shadow_image(CGFloat dpp) {
     if (glass.view) return;
     HexAnnotGround *ground = [[HexAnnotGround alloc] initWithFrame:NSZeroRect];
     glass = hg_glass_make(liquidOK, HG_CLEAR, HG_TINT_PILL, YES, ground);
-    base = glass.liquid ? 0.0 : HG_TINT_BLUR;
     if (glass.liquid) {
         [shadow removeFromSuperlayer];
         [rim removeFromSuperlayer];
@@ -116,7 +118,7 @@ static inline CGImageRef ac_shadow_image(CGFloat dpp) {
     rim.frame = r;
     line.frame = CGRectMake(0.0, 0.0, w, h);
     CGFloat tint = base + (1.0 - base) * AC_DEEP_TINT * hg_ease((h / k - AC_H) / 160.0);
-    if (tint != smoke) ink.backgroundColor = hg_rgba(HG_SMOKE, tint).CGColor;
+    if (tint != smoke) ink.backgroundColor = hg_rgba(AC_PLATE, tint).CGColor;
     smoke = tint;
     ink.cornerRadius = line.cornerRadius = rad;
     CGFloat lip = h > 1.0 ? fmin(0.5, 22.0 * k / h) : 0.5; // the light on either lip is as deep on a tall sheet as on the pill

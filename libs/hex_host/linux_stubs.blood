@@ -273,6 +273,10 @@ pub fn linux_annot_capsule_set_result(
 ) -> u64 { 0 }
 
 @target(os: "linux")
+@export("hex_mac_annot_capsule_set_edge")
+pub fn linux_annot_capsule_set_edge(_edge: u64) -> u64 { 0 }
+
+@target(os: "linux")
 @export("hex_mac_annot_overlay_close")
 pub fn linux_annot_overlay_close() -> u64 { 1 }
 

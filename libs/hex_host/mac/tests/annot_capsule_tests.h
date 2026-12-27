@@ -278,26 +278,20 @@ static void test_changes_within_a_mode_keep_the_rest_still(void) {
     run(cv, 0.8);
     assert([cv elem:AC_HIT_UNDO] == nil && [cv elem:AC_EL_BADGE] == badge && cv->groups.count == 1);
 
-    // Discard and Keep take the place of three buttons, beside a clock that never blinks. Changing back halfway
+    // Discard and Keep take the place of three buttons, over a bloom that never blinks. Changing back halfway
     // turns the same buttons around.
     cv = shown(AC_REC);
-    HexAnnotElem *clock = [cv elem:AC_EL_CLOCK], *stop = [cv elem:AC_HIT_STOP];
+    HexAnnotElem *stop = [cv elem:AC_HIT_STOP];
     cv->confirmDiscard = YES;
     lay(cv, YES);
-    assert(going(cv)->elems.count == 3 && [cv groupShowing:AC_EL_CLOCK]->a.x == 1.0);
+    assert(going(cv)->elems.count == 3 && cv->bloomOn.x == 1.0 && cv->bloomOn.to == 1.0);
     run(cv, 0.05);
     double q = going(cv)->a.x;
     cv->confirmDiscard = NO;
     lay(cv, YES);
     assert([cv elem:AC_HIT_STOP] == stop && ![cv groupShowing:AC_HIT_STOP]->leaving && [cv groupShowing:AC_HIT_STOP]->a.x == q);
     run(cv, 0.8);
-    assert(cv->groups.count == 1 && cv->groups[0]->elems.count == 6 && [cv elem:AC_EL_CLOCK] == clock);
-    CGFloat narrow = cv->stage.w.x;
-    cv->elapsedMs = 3600000;
-    lay(cv, YES);
-    assert([cv elem:AC_EL_CLOCK] == clock && [clock->label isEqualToString:@"1:00:00"] && cv->groups.count == 1);
-    run(cv, 0.8);
-    assert(cv->stage.w.x > narrow);
+    assert(cv->groups.count == 1 && cv->groups[0]->elems.count == 3);
 }
 static void test_enter_exit_and_turning_back(void) {
     HexAnnotCapsuleView *cv = make_capsule();
@@ -360,7 +354,7 @@ static void test_only_the_springs_move_anything(void) {
     set_mode(cv, AC_PROCESSING, YES);
     for (int i = 0; i < 2; i++) {
         run(cv, 0.05 + 0.3 * i);
-        assert(cv->shell->ink.sublayers.count == (i ? 2u : 3u) && (i ? staying(cv)->arc != nil : going(cv) != nil));
+        assert(cv->shell->ink.sublayers.count == (i ? 3u : 4u) && (i ? staying(cv)->arc != nil : going(cv) != nil));
         for (CALayer *l in @[ cv->shell->shadow, cv->shell->ink, cv->shell->rim ]) assert_still(l);
     }
     assert_still(annot_beam_layer());
@@ -478,6 +472,7 @@ static void test_the_island_opens_into_the_list(void) {
     for (int i = 0; i < 100; i++) { run(cv, FRAME); least = fmin(least, cv->stage.h.x); }
     assert(least == AC_H && cv->sheet->a.x == 0.0 && cv->sheet->layer.contents == nil && pk->turn.x == 0.0);
 }
+enum { AC_BARS = 13 };
 static double bar(HexAnnotCapsuleView *cv, int i) { return hg_meter_bar(&cv->meter, i, AC_BARS, g_time, true); }
 static void test_meter(void) {
     HexAnnotCapsuleView *cv = shown(AC_REC);
@@ -667,7 +662,7 @@ static void test_capsule_pixels(void) {
     run(cv, 0.1);
     free(shoot(cv).buf);
     cv = shown(AC_REC);
-    cv->elapsedMs = 3723000;
+    cv->deaf = YES;
     ac_pen_aim(&cv->pen, (AcPenState){ .locked = true, .laser = true, .stroking = true });
     lay(cv, YES);
     run(cv, 0.05);
