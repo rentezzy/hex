@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Builds and signs Blood Hex.app, replaces /Applications/Blood Hex.app and
+# relaunches it in the background. Never touches /Applications/Hex.app.
+#   ./ship [--no-launch]
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+cd "$ROOT"
+source "$ROOT/scripts/fork.sh"
+
+LAUNCH=1
+case "${1:-}" in
+  "") ;;
+  --no-launch) LAUNCH=0 ;;
+  *) echo "usage: ./ship [--no-launch]" >&2; exit 2 ;;
+esac
+
+DEST="/Applications/Blood Hex.app"
+EXE="$DEST/Contents/MacOS/blood-hex"
+STAGED="/Applications/.Blood Hex.app.installing"
+
+if [ "$LAUNCH" = 0 ] && pgrep -f "^$EXE" >/dev/null; then
+  echo "ship: Blood Hex is running; quit it first or drop --no-launch." >&2
+  exit 1
+fi
+
+fork_build 4.0.0 "$(git rev-list --count HEAD)"
+
+rm -rf "$STAGED"
+ditto "$FORK_APP" "$STAGED"
+if pgrep -f "^$EXE" >/dev/null; then
+  pkill -TERM -f "^$EXE" || true
+  for _ in $(seq 1 60); do
+    pgrep -f "^$EXE" >/dev/null || break
+    sleep 0.5
+  done
+  if pgrep -f "^$EXE" >/dev/null; then
+    rm -rf "$STAGED"
+    echo "ship: Blood Hex did not quit; nothing was replaced." >&2
+    exit 1
+  fi
+fi
+rm -rf "$DEST"
+mv "$STAGED" "$DEST"
+[ "$LAUNCH" = 0 ] || open -g "$DEST"
+echo "ship: installed $DEST"
