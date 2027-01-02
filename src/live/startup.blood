@@ -189,6 +189,7 @@ priv fn build_live_runtime(launch: LiveLaunchOptions, move hud: ui.Window, hud_i
     app.history.model_lang = app.settings.model_lang.clone()
     load_appearance(mut app.history, status, mut db)
     labs_sync_runtime(mut app)
+    aact_sync_rest(mut app)
     qa_sync_thumb_settings(app.capture.settings)
     host_overlays_set_show_in_recordings(app.capture.settings.show_overlays_in_recordings)
     init_updater(mut app, mut db, db_path, host_now_ns())

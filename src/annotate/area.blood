@@ -37,6 +37,7 @@ priv fn aact_start_live_annotate(mut app: LiveRuntime, mode: u64, display_id: u6
     host_screen_rec_set_effects_flags(0u64)
     host_screen_rec_set_mic_uid(app.audio.device_uid)
     // Open overlay first (start_passthrough | hide_from_recording) before starting ScreenCaptureKit.
+    aact_sync_rest(mut app)
     if !host_annot_overlay_open_flags(x, y, w, h, 3u64) {
         aact_report_error(mut app, "Could not open annotation overlay.", true)
         return false

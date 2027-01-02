@@ -217,9 +217,8 @@ static inline AcPlace annot_place(NSRect area, CGFloat midX, CGFloat topY, CGFlo
 - (void)buildCapsule {
     if (capsulePanel) return;
     // A capsule on its way out at another height can't share the new one's, so it goes at once.
-    if (!g_annot_built) g_annot_built = [NSHashTable weakObjectsHashTable];
-    if (AC_H != g_annot_rest.height) for (HexAnnotController *c in g_annot_built.allObjects) if (c != self) [c teardown];
-    [g_annot_built addObject:self];
+    if (AC_H != g_annot_rest.height) for (HexAnnotController *c in g_annot_built.allObjects) if (c != self) [c finishLeaving];
+    annot_note_built(self);
     ac_set_height(g_annot_rest.height);
     NSRect f = NSMakeRect(0, 0, AC_SAVED_MAX_W + 2.0 * AC_PAD_X, AC_H + AC_PAD_TOP + AC_PAD_BOT + AC_ROOM);
     HexAnnotPanel *p = annot_make_panel(f, 12, @"HexAnnotCapsule");
@@ -242,6 +241,7 @@ static inline AcPlace annot_place(NSRect area, CGFloat midX, CGFloat topY, CGFlo
 - (void)adoptCapsuleFrom:(HexAnnotController *)o {
     [o setDropOpen:NO animate:YES];
     [o setAlwaysOpen:NO animate:YES];
+    annot_note_built(self);
     capsulePanel = o->capsulePanel;
     capView = o->capView;
     placed = o->placed;
