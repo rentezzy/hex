@@ -29,6 +29,16 @@ priv fn hud_past_annotate(p: HudPlacement, room: f32) -> HudPlacement {
     q
 }
 
+/// Gives the capsule the dictation HUD's edge, height, and gap when any of them changes, so whatever
+/// opens it next (a recording, an area, or a notice) matches.
+priv fn aact_sync_rest(mut app: LiveRuntime) needs { hex.host.StatusHost } {
+    let edge = annot_edge_code(normalize_anchor_for_os(app.hud.anchor_pref))
+    let want = (edge, app.hud.pill_height_pt, app.hud.bottom_gap_pt)
+    if app.annot.rest == .Some(want) { return }
+    app.annot.rest = .Some(want)
+    host_annot_capsule_set_rest(edge, app.hud.pill_height_pt, app.hud.bottom_gap_pt)
+}
+
 /// The capsule is on screen from the start of a recording until its result is settled.
 priv fn aact_make_room(mut app: LiveRuntime) {
     let shown = !(app.annot.phase is .Idle) || app.annot.result_open

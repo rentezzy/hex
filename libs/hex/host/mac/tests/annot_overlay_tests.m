@@ -660,10 +660,11 @@ int main(void) {
         test_a_red_dot_stands_in_without_a_microphone();
         test_the_edge_follows_the_dictation_hud();
         test_it_matches_the_dictation_hud();
+        test_a_press_ends_with_its_state();
         test_over_the_dock_the_island_opens_upward();
         test_always_opens_upward_too();
         write_previews();
-        printf("ok: annot_overlay_tests (57 suites)\n");
+        printf("ok: annot_overlay_tests (58 suites)\n");
     }
     return 0;
 }

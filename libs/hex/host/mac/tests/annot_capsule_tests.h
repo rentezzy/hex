@@ -302,9 +302,9 @@ static void test_enter_exit_and_turning_back(void) {
     ac_stage_enter(&cv->stage);
     set_mode(cv, AC_REC, NO);
     double w = cv->stage.w.to;
-    assert(cv->stage.alpha.x == 0.0 && cv->stage.w.x == ac_seed(w) && cv->stage.w.x < w * 0.4 && cv->stage.rise.x < 0.0); // a small bead under the menu bar
+    assert(cv->stage.alpha.x == 0.0 && cv->stage.w.x == ac_seed_in(w, AC_H) && cv->stage.w.x < w * 0.4 && cv->stage.rise.x < 0.0); // a small bead under the menu bar
     run(cv, 0.05);
-    assert(cv->stage.alpha.x > 0.2 && cv->stage.alpha.x < 0.95 && cv->stage.w.x > ac_seed(w) && cv->stage.w.x < w);
+    assert(cv->stage.alpha.x > 0.2 && cv->stage.alpha.x < 0.95 && cv->stage.w.x > ac_seed_in(w, AC_H) && cv->stage.w.x < w);
     run(cv, 0.9);
     assert(cv->stage.scale.x == 1.0 && cv->stage.rise.x == 0.0 && cv->stage.alpha.x == 1.0 && cv->stage.w.x == w);
 

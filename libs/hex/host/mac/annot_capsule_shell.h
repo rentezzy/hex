@@ -148,7 +148,7 @@ static inline CGImageRef ac_shadow_image(CGFloat dpp) {
     if (tint != smoke) under.backgroundColor = hg_rgba(AC_PLATE, tint).CGColor;
     smoke = tint;
     ink.cornerRadius = line.cornerRadius = rad;
-    CGFloat lip = h > 1.0 ? fmin(0.5, 22.0 * k / h) : 0.5; // the light on either lip is as deep on a tall sheet as on the pill
+    CGFloat lip = h > 1.0 ? fmin(0.5, AC_R * k / h) : 0.5; // the light on either lip is as deep on a tall sheet as on the pill
     rim.locations = @[ @0.0, @(lip), @(1.0 - lip), @1.0 ];
     shadow.bounds = CGRectMake(0.0, 0.0, w / k + 2.0 * AC_SHADOW_REACH, h / k + 2.0 * AC_SHADOW_REACH);
     shadow.position = CGPointMake(NSMidX(r), NSMidY(r));

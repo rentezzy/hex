@@ -77,7 +77,7 @@ static void test_leaving_twice_and_turning_back(void) {
         ac_stage_enter(&s);
         s.w = hg_at(i ? 20.0 : 60.0);
         ac_stage_leave(&s);
-        assert(s.w.to == (i ? AC_H : AC_DROP_W));
+        assert(s.w.to == (i ? AC_H : AC_H + AC_DROP_AIR));
     }
     // Held off its middle, it stays there: at rest, on a spring and with Reduce Motion.
     ac_stage_init(&s, AC_H);

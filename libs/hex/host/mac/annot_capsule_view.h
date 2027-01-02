@@ -134,6 +134,7 @@ static inline CGFloat ac_said_w(NSString *lead, NSString *name) {
 - (void)hoverAt:(NSPoint)p over:(BOOL)over;
 - (void)redrawList;
 - (void)clear;
+- (void)press:(NSInteger)hit;
 - (BOOL)undoActiveAt:(uint64_t)nowMs;
 @end
 @interface HexAnnotCapsuleView (Paint)
@@ -217,11 +218,11 @@ static BOOL ac_from_left(NSInteger el) { return el == AC_HIT_THUMB || (el >= AC_
     if ([g settled]) return 1.0;
     double drop = hg_unit(stage.round.x);
     if (g == sheet) { // uncovered as it opens, but drawn into the drop as the island leaves
-        double in = fmin(hg_unit((stage.h.x - AC_H) / fmax(1.0, [self sheetTall])), ac_fit(stage.w.x, sheetW));
+        double in = fmin(hg_unit((stage.h.x - AC_H) / fmax(1.0, [self sheetTall])), ac_fit_in(stage.w.x, sheetW, AC_INSET));
         return 1.0 + (in - 1.0) * drop;
     }
     // A drop's corners are rounder than what is in them allows, so that draws in a little faster than the walls.
-    return g->whole && g->span.x > 1.0 ? ac_fit(stage.w.x, g->span.x) * (1.0 - 0.17 * drop) : 1.0;
+    return g->whole && g->span.x > 1.0 ? ac_fit_in(stage.w.x, g->span.x, AC_INSET) * (1.0 - 0.17 * drop) : 1.0;
 }
 // From a group's own space, measured from the island's middle and top edge, to this view's.
 - (CGAffineTransform)poseOf:(HexAnnotGroup *)g {
@@ -485,7 +486,7 @@ static BOOL ac_from_left(NSInteger el) { return el == AC_HIT_THUMB || (el >= AC_
     laidMode = mode;
     dropMax = maxW;
     if (anim) stage.w.to = W;
-    else stage.w = entering && !stage.reduced ? hg_from(ac_seed(W), W) : hg_at(W);
+    else stage.w = entering && !stage.reduced ? hg_from(ac_seed_in(W, AC_H), W) : hg_at(W);
     [self fitSheet];
     if (!anim) { stage.h = hg_at(stage.h.to); sheet->a = sheetIsAlways ? alwaysPop->open : picker->open; }
     [self sync];
@@ -706,6 +707,7 @@ static BOOL ac_from_left(NSInteger el) { return el == AC_HIT_THUMB || (el >= AC_
 }
 - (void)press:(NSInteger)hit {
     pressed = hit;
+    if (hit == AC_HIT_NONE) down = nil;
     sheet->stale = YES;
     for (HexAnnotGroup *g in groups) for (HexAnnotElem *e in g->elems) e->press.to = !g->leaving && hit != AC_HIT_NONE && e->el == hit ? 1.0 : 0.0;
     [self.host capsuleNeedsFrames];
@@ -723,17 +725,17 @@ static BOOL ac_from_left(NSInteger el) { return el == AC_HIT_THUMB || (el >= AC_
 - (void)mouseEntered:(NSEvent *)e { [self hoverAt:[self local:e] over:YES]; }
 - (void)mouseExited:(NSEvent *)e { (void)e; [self hoverAt:NSZeroPoint over:NO]; }
 - (void)mouseDown:(NSEvent *)e {
+    down = nil;
     NSInteger h = [self hitAt:[self local:e]];
     if (h == AC_HIT_PILL_BG) { [self.window performWindowDragWithEvent:e]; return; }
     if (h == AC_HIT_NONE || h == AC_HIT_DROP_BG || h == AC_HIT_SEARCH) return;
-    down = e;
     [self press:h];
+    down = mode == AC_REC ? e : nil;
 }
 - (void)mouseDragged:(NSEvent *)e {
     NSPoint at = e.locationInWindow, from = down.locationInWindow;
     if (down && mode == AC_REC && hypot(at.x - from.x, at.y - from.y) > 5.0) {
         NSEvent *start = down;
-        down = nil;
         [self press:AC_HIT_NONE];
         [self.window performWindowDragWithEvent:start];
         return;
@@ -742,7 +744,6 @@ static BOOL ac_from_left(NSInteger el) { return el == AC_HIT_THUMB || (el >= AC_
 }
 - (void)mouseUp:(NSEvent *)e {
     NSInteger was = pressed, h = [self hitAt:[self local:e]];
-    down = nil;
     [self press:AC_HIT_NONE];
     if (was != AC_HIT_NONE && h == was) [self.host capsuleHit:was shift:(e.modifierFlags & NSEventModifierFlagShift) != 0];
 }

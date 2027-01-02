@@ -162,7 +162,7 @@ static void test_picker_bar_options_and_drag(void) {
     [bar drop];
     [bar place];
     assert(!bar->options->minor && bar->options->on && [bar->options.title isEqualToString:@"2s"]);
-    assert(near_d(bar->width.to, w0, 0.01) && [bar->options.toolTip containsString:@"2 s"]); // an icon that lights up, no wider
+    assert(near_d(bar->width.to, w0, 0.01) && [bar->options.toolTip containsString:@"2 s"] && [bar->options.toolTip hasPrefix:@"Options"]); // an icon that lights up, no wider
     [bar setShotTimer:0];
     bar->width = hg_at(bar->width.to);
     [bar drop];

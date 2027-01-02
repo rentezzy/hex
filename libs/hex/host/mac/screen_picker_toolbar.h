@@ -133,7 +133,7 @@ static const CGFloat HEX_PK_GAP = 2.0, HEX_PK_SEAM = 9.0; // between two buttons
     HexPickerButton *m = [self button:@"Mic" symbol:@"mic.fill" target:t action:mic tag:0], *a = [self button:@"Audio" symbol:@"speaker.wave.2.fill" target:t action:audio tag:0];
     m->offSymbol = @"mic.slash.fill";
     a->offSymbol = @"speaker.slash.fill";
-    HexPickerButton *go = [self button:@"Full Screen" symbol:@"record.circle.fill|record.circle" target:t action:start tag:0];
+    HexPickerButton *go = [self button:@"Record full screen" symbol:@"record.circle.fill|record.circle" target:t action:start tag:0];
     go->kind = HG_STOP;
     extras = @[ m, a, go ];
     pencil = [self button:@"Draw" symbol:@"pencil" target:nil action:NULL tag:0];
@@ -191,7 +191,7 @@ static const CGFloat HEX_PK_GAP = 2.0, HEX_PK_SEAM = 9.0; // between two buttons
     BOOL rec = shown == 3, draws = shown != 4;
     CGFloat x = [self run:modes from:[self leadX]], next = [self run:@[ pencil ] from:x + HEX_PK_SEAM];
     [self run:extras from:next + HEX_PK_GAP];
-    [self seam:0 at:x + (HEX_PK_SEAM - 0.5) * 0.5 shown:draws];
+    [self seam:0 at:x + HEX_PK_SEAM * 0.5 shown:draws];
     return rec ? NSMaxX(extras.lastObject.frame) : draws ? next : x;
 }
 - (void)place {
@@ -217,7 +217,7 @@ static const CGFloat HEX_PK_GAP = 2.0, HEX_PK_SEAM = 9.0; // between two buttons
             self->timer.frame = NSMakeRect(seamRight - HEX_PK_GAP - HG_BTN, HG_INSET, HG_BTN, HG_BTN);
             seamRight = NSMinX(self->timer.frame);
         }
-        [self seam:1 at:seamRight - (HEX_PK_SEAM + 0.5) * 0.5 shown:YES];
+        [self seam:1 at:seamRight - HEX_PK_SEAM * 0.5 shown:YES];
     });
 }
 - (void)relayoutWidth:(BOOL)instant {
@@ -248,8 +248,10 @@ static const CGFloat HEX_PK_GAP = 2.0, HEX_PK_SEAM = 9.0; // between two buttons
             ? [NSString stringWithFormat:@"Timer: %llu s (this shot)", (unsigned long long)disp]
             : [NSString stringWithFormat:@"Arm %llu s timer (this shot)", (unsigned long long)disp];
         timer.state = armed ? NSControlStateValueOn : NSControlStateValueOff;
-        timer->kind = armed ? HG_SOFT : HG_QUIET;
+        timer->kind = HG_QUIET;
         timer->on = armed;
+        timer->holds = YES;
+        timer->minor = !armed;
         timer.needsDisplay = YES;
     }
     BOOL badgeOpts = !tv && shotTimer > 0 && (shown == UINT64_MAX || shown <= 2);
@@ -260,15 +262,17 @@ static const CGFloat HEX_PK_GAP = 2.0, HEX_PK_SEAM = 9.0; // between two buttons
         options.toolTip = @"Options";
         options->minor = YES;
         options->kind = HG_QUIET;
+        options->holds = NO;
         options->on = NO;
     } else {
         NSString *lbl = [NSString stringWithFormat:@"%llus", (unsigned long long)shotTimer];
         options->symbol = @"timer";
         options.title = lbl;
         options.accessibilityLabel = [NSString stringWithFormat:@"Options, timer %llu seconds", (unsigned long long)shotTimer];
-        options.toolTip = [NSString stringWithFormat:@"Timer: %llu s (this shot)", (unsigned long long)shotTimer];
+        options.toolTip = [NSString stringWithFormat:@"Options (timer: %llu s, this shot)", (unsigned long long)shotTimer];
         options->minor = NO;
-        options->kind = HG_SOFT;
+        options->kind = HG_QUIET;
+        options->holds = YES;
         options->on = YES;
     }
     options.needsDisplay = YES;
@@ -338,6 +342,7 @@ static const CGFloat HEX_PK_GAP = 2.0, HEX_PK_SEAM = 9.0; // between two buttons
     BOOL first = shown == UINT64_MAX, rec = mode == 3, draws = mode != 4, still = first || hg_reduce_motion();
     extras[0]->on = mic;
     extras[1]->on = audio;
+    for (int i = 0; i < 2; i++) extras[(NSUInteger)i].accessibilityValue = extras[(NSUInteger)i]->on ? @"On" : @"Off";
     for (HexPickerButton *b in extras) b.needsDisplay = YES;
     if (mode == shown || mode >= modes.count) return;
     shown = mode;

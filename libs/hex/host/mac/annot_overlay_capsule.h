@@ -206,7 +206,7 @@ static AcPlace annot_place_way(NSRect area, CGFloat midX, CGFloat topY, CGFloat 
     CGFloat W = AC_SAVED_MAX_W + 2.0 * AC_PAD_X, half = pillW * 0.5 + 12.0, most = AC_SAVED_MAX_W * 0.5 + 12.0;
     CGFloat x = MIN(MAX(midX, NSMinX(area) + half), NSMaxX(area) - half);
     CGFloat mid = NSWidth(area) >= 2.0 * most ? MIN(MAX(midX, NSMinX(area) + most), NSMaxX(area) - most) : NSMidX(area);
-    CGFloat top = MIN(MAX(topY, NSMinY(area) + 8.0 + AC_H + (open && !up ? tall : 0.0)), NSMaxY(area) - 4.0 - (open && up ? tall : 0.0));
+    CGFloat top = MIN(MAX(topY, NSMinY(area) + (up ? fmin(8.0, g_annot_rest.gap) : 8.0) + AC_H + (open && !up ? tall : 0.0)), NSMaxY(area) - 4.0 - (open && up ? tall : 0.0));
     CGFloat H = AC_PAD_TOP + AC_H + AC_PAD_BOT + ceil(MAX(tall, MIN(AC_ROOM, up ? NSMaxY(area) - top : top - AC_H - NSMinY(area))));
     NSRect f = NSMakeRect(round(mid - W * 0.5), up ? round(top) - AC_H - AC_PAD_BOT : round(top) + AC_PAD_TOP - H, W, H);
     return (AcPlace){ f, round(x) - NSMidX(f) };
@@ -216,6 +216,10 @@ static inline AcPlace annot_place(NSRect area, CGFloat midX, CGFloat topY, CGFlo
 }
 - (void)buildCapsule {
     if (capsulePanel) return;
+    // A capsule on its way out at another height can't share the new one's, so it goes at once.
+    if (!g_annot_built) g_annot_built = [NSHashTable weakObjectsHashTable];
+    if (AC_H != g_annot_rest.height) for (HexAnnotController *c in g_annot_built.allObjects) if (c != self) [c teardown];
+    [g_annot_built addObject:self];
     ac_set_height(g_annot_rest.height);
     NSRect f = NSMakeRect(0, 0, AC_SAVED_MAX_W + 2.0 * AC_PAD_X, AC_H + AC_PAD_TOP + AC_PAD_BOT + AC_ROOM);
     HexAnnotPanel *p = annot_make_panel(f, 12, @"HexAnnotCapsule");
@@ -253,7 +257,7 @@ static inline AcPlace annot_place(NSRect area, CGFloat midX, CGFloat topY, CGFlo
     capView->undoWindowMs = 0;
     capView->alwaysState = 0;
     if (capView->mode != AC_REC) capView->meter = (HgMeter){ 0 }; // what the last recording ended on
-    capView->pressed = AC_HIT_NONE;
+    [capView press:AC_HIT_NONE];
     [self installPointerMonitors];
 }
 // The screen the pill is on, or for a panel not placed yet, the one it is about to open on.
@@ -622,7 +626,7 @@ static inline AcPlace annot_place(NSRect area, CGFloat midX, CGFloat topY, CGFlo
     if (!news) {
         copiedUntil = 0;
         cv->copied = NO;
-        cv->pressed = AC_HIT_NONE;
+        [cv press:AC_HIT_NONE];
     }
     dismissing = NO;
     localProcessing = NO;
@@ -677,6 +681,7 @@ static inline AcPlace annot_place(NSRect area, CGFloat midX, CGFloat topY, CGFlo
     dismissing = YES;
     turnAt = annot_now_ms();
     capsulePanel.ignoresMouseEvents = YES;
+    [capView press:AC_HIT_NONE];
     [capView clear];
     ac_stage_leave(&capView->stage);
     [self runFrames];

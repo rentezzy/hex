@@ -112,6 +112,26 @@ static void test_the_edge_follows_the_dictation_hud(void) {
     assert(hex_mac_annot_capsule_set_rest(3, 28.0, 24.0) == 0 && g_annot_rest.edge == 1 && AC_H == 28.0); // the one on screen keeps its size
     assert(hex_mac_annot_capsule_set_rest(2, 28.0, 24.0) == 1);
 }
+// A press that turned into something else must not move the next recording's island.
+static void test_a_press_ends_with_its_state(void) {
+    HexAnnotCapsuleView *cv = shown(AC_REC);
+    cv->down = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil eventNumber:0 clickCount:1 pressure:1.0];
+    [cv press:AC_HIT_NONE];
+    assert(cv->down == nil && cv->pressed == AC_HIT_NONE);
+    // With no gap asked for, the pill rests on the Dock's edge as the dictation HUD does.
+    AnnotRest was = g_annot_rest;
+    g_annot_rest.gap = 0.0;
+    NSRect area = NSMakeRect(0, 70, 1440, 800);
+    AcPlace at = annot_place_way(area, 720.0, NSMinY(area) + AC_H, 120.0, 0.0, NO, YES);
+    assert(NSMinY(at.frame) + AC_PAD_BOT == NSMinY(area));
+    g_annot_rest = was;
+    // The springs are shared: 44 pt capsules elsewhere (the meeting bar, Windows) keep their own sizes.
+    AcStage big;
+    ac_stage_init(&big, 44.0);
+    big.w = hg_at(300.0);
+    ac_stage_leave(&big);
+    assert(big.w.to == AC_DROP_W && ac_seed(100.0) == 44.0);
+}
 // Recording or not, the pill is as tall as the dictation HUD at each height that can be (src/scope_view.blood), and the
 // controls stand as far from its ends as from one another.
 static void test_it_matches_the_dictation_hud(void) {

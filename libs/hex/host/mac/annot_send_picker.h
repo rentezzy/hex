@@ -557,7 +557,7 @@ static inline void ac_draw_picker(CGContextRef ctx, HexAnnotPickerState *pk, CGF
         if (trackH > 24.0) {
             CGFloat thumbH = MIN(trackH, MAX(20.0, trackH * ((CGFloat)AC_MAX_VISIBLE_ROWS / (CGFloat)total)));
             CGFloat frac = hg_unit((double)pk->scrollTop / (double)(total - AC_MAX_VISIBLE_ROWS));
-            hg_fill(ctx, CGRectMake(ac_snap(w - 4.5), top + (trackH - thumbH) * frac, 2.5, thumbH), 1.25, hg_white(0.24));
+            hg_fill(ctx, CGRectMake(ac_snap(w - 2.75), top + (trackH - thumbH) * frac, 2.5, thumbH), 1.25, hg_white(0.24));
         }
     }
     if (pk->alwaysR.size.height <= 0.0) return;

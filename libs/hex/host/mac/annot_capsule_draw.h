@@ -7,6 +7,17 @@
 #include "annot_capsule_anim.h"
 #include "annot_capsule_blur.h"
 
+// The pill is exactly as tall as the dictation HUD, and everything on it follows from that height: the glass is a
+// full round, controls fill it but for AC_INSET, and their corners nest in its own. All capsules on screen share it.
+static double AC_H = 28.0, AC_R = 14.0, AC_BTN_H = 22.0, AC_CHIP_R = 11.0;
+static const double AC_INSET = 3.0;
+static inline double ac_pill_height(double h) { return isfinite(h) ? fmin(fmax(h, 26.0), 30.0) : 28.0; }
+static inline void ac_set_height(double h) {
+    AC_H = ac_pill_height(h);
+    AC_R = AC_H * 0.5;
+    AC_BTN_H = AC_H - 2.0 * AC_INSET;
+    AC_CHIP_R = AC_BTN_H * 0.5;
+}
 static const CGFloat AC_TOP_GAP = 12.0;
 static const CGFloat AC_PAD_X = 44.0, AC_PAD_TOP = 34.0, AC_PAD_BOT = 52.0; // room for the shadow
 
