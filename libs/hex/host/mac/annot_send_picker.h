@@ -466,7 +466,7 @@ typedef struct {
 
 // ---- Drawing: the origin is the sheet's left edge, where the header ends ----
 static inline void ac_draw_keycap(CGContextRef ctx, CGRect r, BOOL shift, CGFloat lit) {
-    hg_fill(ctx, r, AC_CHIP_R - 8.0, hg_mix(0xFFFFFF, 0.14, HG_GREEN, 0.24, lit));
+    hg_fill(ctx, r, AC_CHIP_R - 3.0, hg_mix(0xFFFFFF, 0.14, HG_GREEN, 0.24, lit));
     NSColor *ink = hg_mix(0xFFFFFF, 0.80, HG_GREEN, 1.0, lit);
     CGFloat cx = CGRectGetMidX(r), cy = CGRectGetMidY(r);
     if (shift) ac_icon(ctx, AC_G_SHIFT, cx - 6.5, cy, 9.0, NSFontWeightMedium, ink);

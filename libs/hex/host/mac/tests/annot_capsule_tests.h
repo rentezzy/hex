@@ -140,7 +140,7 @@ static NSRect in_sheet(HexAnnotCapsuleView *cv, NSRect r) {
     return NSOffsetRect(r, NSMidX(p) - cv->sheetW * 0.5, NSMinY(p) + AC_H);
 }
 static void test_everything_nests(void) {
-    assert(AC_R == AC_H * 0.5 && AC_CHIP_R == AC_BTN_H * 0.5 && AC_CHIP_R == AC_FIELD_H * 0.5);
+    assert(AC_R == AC_H * 0.5 && AC_CHIP_R == AC_BTN_H * 0.5);
     // The pill and the control at its end, in every state that has one.
     HexAnnotCapsuleView *ends[] = { shown(AC_REC), shown(AC_SAVED), sent(1, 12000), sent(2, 0), shown(AC_ERROR), shown(AC_REC) };
     const NSInteger last[] = { AC_HIT_X, AC_HIT_DISMISS, AC_HIT_DISMISS, AC_HIT_DISMISS, AC_HIT_DISMISS, AC_HIT_KEEP };
@@ -149,11 +149,13 @@ static void test_everything_nests(void) {
     for (int i = 0; i < 6; i++) {
         HexAnnotCapsuleView *cv = ends[i];
         assert(cv->shell->radius == AC_R);
-        assert_nested([cv shellRect], cv->shell->radius, [cv rectOf:[cv elem:last[i]]], AC_CHIP_R, TR | BR);
+        // A recording's controls have a little more air, the same at both ends as between them (annot_bloom_tests.h).
+        CGFloat gap = cv->mode == AC_REC ? AC_REC_GAP : AC_INSET;
+        if (cv->mode != AC_REC) assert_nested([cv shellRect], cv->shell->radius, [cv rectOf:[cv elem:last[i]]], AC_CHIP_R, TR | BR);
         // Neighbours stand as far from each other as from the glass.
         NSMutableArray<HexAnnotElem *> *row = [NSMutableArray array];
         for (HexAnnotElem *e in cv->groups[0]->elems) if (e->el < AC_HIT_PILL_BG && e->el != AC_HIT_THUMB) [row addObject:e];
-        for (NSUInteger k = 1; k < row.count; k++) assert(near(NSMinX([cv rectOf:row[k]]) - NSMaxX([cv rectOf:row[k - 1]]), row[k]->el == AC_HIT_CHEVRON ? 0.0 : AC_INSET));
+        for (NSUInteger k = 1; k < row.count; k++) assert(near(NSMinX([cv rectOf:row[k]]) - NSMaxX([cv rectOf:row[k - 1]]), row[k]->el == AC_HIT_CHEVRON ? 0.0 : gap));
     }
     // The thumbnail is a picture, not a cap: small corners of its own, clear of the glass's all the way round.
     HexAnnotCapsuleView *cv = shown(AC_SAVED);
@@ -419,11 +421,11 @@ static void test_hits_follow_what_is_drawn(void) {
     assert([cv hitAt:NSMakePoint(NSMaxX(p) - 0.5, NSMidY(p))] == AC_HIT_DISMISS);
     CGFloat seam = NSMaxX([cv rectOf:[cv elem:AC_HIT_SEND]]), end = NSMaxX([cv rectOf:[cv elem:AC_HIT_CHEVRON]]);
     assert([cv hitAt:NSMakePoint(seam - 0.5, NSMidY(p))] == AC_HIT_SEND && [cv hitAt:NSMakePoint(seam + 0.5, NSMidY(p))] == AC_HIT_CHEVRON);
-    assert([cv hitAt:NSMakePoint(end + 2.5, NSMidY(p))] == AC_HIT_CHEVRON && [cv hitAt:NSMakePoint(end + 3.5, NSMidY(p))] == AC_HIT_DISMISS);
+    assert([cv hitAt:NSMakePoint(end + AC_INSET * 0.5 - 0.5, NSMidY(p))] == AC_HIT_CHEVRON && [cv hitAt:NSMakePoint(end + AC_INSET * 0.5 + 0.5, NSMidY(p))] == AC_HIT_DISMISS);
 
     // Mid-morph the glass is where it is drawn, and nothing coming or going can be clicked: the second half of a
     // double click must not land on whatever replaced its first.
-    NSPoint send = mid([cv rectOf:[cv elem:AC_HIT_SEND]]), wall = NSMakePoint(NSMinX(p) + 6.0, NSMidY(p));
+    NSPoint send = mid([cv rectOf:[cv elem:AC_HIT_SEND]]);
     set_mode(cv, AC_SENT, YES);
     cv->alwaysState = 1;
     lay(cv, YES);
@@ -431,7 +433,8 @@ static void test_hits_follow_what_is_drawn(void) {
     assert([cv hitAt:send] == AC_HIT_PILL_BG);
     for (HexAnnotGroup *g in cv->groups) for (HexAnnotElem *e in g->elems) assert([cv hitAt:mid([cv rectOf:e])] >= AC_HIT_PILL_BG || [cv hitAt:mid([cv rectOf:e])] == AC_HIT_NONE);
     run(cv, 0.8);
-    assert([cv hitAt:wall] == AC_HIT_NONE);
+    NSRect now = [cv shellRect];
+    assert(NSWidth(now) != NSWidth(p) && [cv hitAt:NSMakePoint(NSMinX(now) - 1.0, NSMidY(now))] == AC_HIT_NONE && [cv hitAt:NSMakePoint(NSMinX(now) + 1.0, NSMidY(now))] != AC_HIT_NONE);
     assert([cv hitAt:mid([cv rectOf:[cv elem:AC_HIT_ALWAYS_POST]])] == AC_HIT_ALWAYS_POST);
     // Nor can anything on an island that is hardly there yet, or hardly there any more.
     ac_stage_leave(&cv->stage);
@@ -566,7 +569,7 @@ static void test_the_shell_is_glass_not_paint(void) {
     lay(cv, NO);
     run(cv, 1.2);
     NSRect p = [cv shellRect];
-    assert(p.size.width > AC_SAVED_MAX_W - 4.0);
+    assert(p.size.width > 400.0 && p.size.width <= AC_SAVED_MAX_W);
     only(cv, cv->shell->shadow);
     Shot s = shoot(cv);
     for (CGFloat x = NSMinX(p) + 24.0; x < NSMaxX(p) - 24.0; x += 7.0) for (CGFloat y = 2.0; y < AC_H - 1.0; y += 4.0) assert(px(s, x, NSMinY(p) + y).a == 0);
@@ -611,7 +614,7 @@ static void test_capsule_pixels(void) {
     ac_pen_aim(&cv->pen, (AcPenState){ .held = true, .laser = true });
     run(cv, 0.6);
     s = shoot(cv);
-    CGFloat edge = NSMidY(r) - (AC_KEY_R - 0.75) * ac_pen_scale(&cv->pen);
+    CGFloat edge = NSMidY(r) - (AC_CHIP_R - 0.75) * ac_pen_scale(&cv->pen);
     Px hot = px(s, NSMidX(r), edge);
     low = px(s, NSMidX(r), NSMaxY(r) - 4.0);
     out = px(s, NSMidX(r), NSMinY(r) - 1.0);

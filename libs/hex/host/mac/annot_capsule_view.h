@@ -27,10 +27,10 @@ enum { AC_FRAMES_NONE = 0, AC_FRAMES_LOOP = 1, AC_FRAMES_METER = 2, AC_FRAMES_SP
 
 static const CGFloat AC_SAVED_MAX_W = 560.0, AC_TOAST_MAX_W = 520.0;
 static const CGFloat AC_NAME_MAX_W = 190.0, AC_SAID_MAX_W = 148.0; // a session's name, and what was said
-static const CGFloat AC_THUMB_X = 11.0, AC_THUMB_W = 44.0, AC_THUMB_H = 28.0, AC_THUMB_R = 7.0;
-static const CGFloat AC_CHIP_PX = 14.0, AC_CHEVRON_W = 30.0, AC_TEXT_X = 40.0; // a result's words, past its badge
-static const CGFloat AC_WORDS_PX = 24.0; // on either side of words alone
-static const CGFloat AC_REC_LEAD = 18.0; // clear plate before the controls: where the bloom starts, and a place to drag by
+static const CGFloat AC_THUMB_X = 6.0, AC_THUMB_W = 28.0, AC_THUMB_H = 18.0, AC_THUMB_R = 5.0;
+static const CGFloat AC_CHIP_PX = 10.0, AC_CHEVRON_W = 22.0, AC_TEXT_X = 28.0; // a result's words, past its badge
+static const CGFloat AC_WORDS_PX = 14.0; // on either side of words alone
+static const CGFloat AC_REC_GAP = 6.0;   // between a recording's controls, and just as much at either end of them
 
 // Even widths centre on whole points, so a settled island is sharp on 1x and 2x screens.
 static inline CGFloat ac_even(CGFloat w) { return 2.0 * ceil(w * 0.5 - 0.001); }
@@ -118,6 +118,7 @@ static inline CGFloat ac_said_w(NSString *lead, NSString *name) {
     CGFloat sheetW, dropMax, scrollBy, dpp;
     double lastStep, clock;
     NSTrackingArea *track;
+    NSEvent *down;         // the press under way, which turns into moving the island once it travels
 }
 @property (nonatomic, weak) id<HexAnnotCapsuleHost> host;
 - (CGFloat)layoutWithMaxWidth:(CGFloat)maxW animate:(BOOL)anim;
@@ -263,15 +264,16 @@ static BOOL ac_from_left(NSInteger el) { return el == AC_HIT_THUMB || (el >= AC_
 }
 - (CGFloat)layRecording {
     CGFloat dis = hg_text_w(@"Discard", HG_F_BODY) + 2.0 * AC_CHIP_PX, keep = hg_text_w(@"Keep", HG_F_BODY) + 2.0 * AC_CHIP_PX;
-    CGFloat right = (confirmDiscard ? dis + AC_INSET + keep : 3.0 * AC_BTN_H + 2.0 * AC_INSET) + AC_INSET;
-    CGFloat W = ac_even((deaf ? AC_TEXT_X : AC_REC_LEAD) + right), x = W - right;
-    if (deaf) [self put:AC_EL_ORB x:AC_R - 8.0 w:16.0 label:@"" glyph:0]; // otherwise the bloom says it records
+    CGFloat step = AC_REC_GAP - AC_INSET, orb = deaf ? AC_BTN_H + AC_REC_GAP : 0.0; // the bloom says it records, if it can
+    CGFloat all = orb + (confirmDiscard ? dis + AC_REC_GAP + keep : 3.0 * AC_BTN_H + 2.0 * AC_REC_GAP), W = ac_even(all + 2.0 * AC_REC_GAP);
+    CGFloat x = (W - all) * 0.5;
+    if (deaf) x = [self put:AC_EL_ORB x:x w:AC_BTN_H label:@"" glyph:0] + step;
     if (confirmDiscard) {
-        x = [self put:AC_HIT_DISCARD x:x w:dis label:@"Discard" glyph:0];
+        x = [self put:AC_HIT_DISCARD x:x w:dis label:@"Discard" glyph:0] + step;
         [self put:AC_HIT_KEEP x:x w:keep label:@"Keep" glyph:0];
     } else {
-        x = [self put:AC_HIT_PEN x:x w:AC_BTN_H label:@"" glyph:AC_G_PEN];
-        x = [self put:AC_HIT_STOP x:x w:AC_BTN_H label:@"" glyph:0];
+        x = [self put:AC_HIT_PEN x:x w:AC_BTN_H label:@"" glyph:AC_G_PEN] + step;
+        x = [self put:AC_HIT_STOP x:x w:AC_BTN_H label:@"" glyph:0] + step;
         [self put:AC_HIT_X x:x w:AC_BTN_H label:@"" glyph:AC_G_X];
     }
     return W;
@@ -288,16 +290,16 @@ static BOOL ac_from_left(NSInteger el) { return el == AC_HIT_THUMB || (el >= AC_
     BOOL always = mode == AC_SENT && alwaysState > 0, undo = mode == AC_SENT && undoWindowMs > 0;
     BOOL close = always || undo || mode == AC_ERROR;
     NSString *aLbl = alwaysState == 2 ? @"Always" : @"Always\u2026";
-    CGFloat aw = hg_text_w(aLbl, HG_F_BODY) + 2.0 * AC_CHIP_PX + (alwaysState == 2 ? 15.0 : 0.0);
-    CGFloat uw = 31.0 + hg_text_w(@"Undo", HG_F_BODY) + AC_CHIP_PX;
+    CGFloat aw = hg_text_w(aLbl, HG_F_BODY) + 2.0 * AC_CHIP_PX + (alwaysState == 2 ? 14.0 : 0.0);
+    CGFloat uw = 24.0 + hg_text_w(@"Undo", HG_F_BODY) + AC_CHIP_PX;
     CGFloat right = close ? (always ? aw + AC_INSET : 0.0) + (undo ? uw + AC_INSET : 0.0) + AC_BTN_H + AC_INSET : 0.0;
-    CGFloat gap = !close ? 18.0 : (always || undo ? 14.0 : 8.0);
+    CGFloat gap = !close ? 14.0 : (always || undo ? 12.0 : 6.0);
     NSString *lead = ac_lead(title);
     CGFloat tw = MAX(0.0, MIN(ceil(ac_said_w(lead, [title substringFromIndex:lead.length])), cap - AC_TEXT_X - gap - right));
     CGFloat rawW = AC_TEXT_X + tw + gap + right;
     if (mode == AC_SENT && alwaysOpen) rawW = MAX(rawW, MIN(AC_ALWAYS_MIN_W, cap));
     CGFloat W = ac_even(rawW), x = W - right;
-    [self put:AC_EL_BADGE x:AC_R - 10.0 w:20.0 label:@"" glyph:mode == AC_SENT ? AC_G_DONE : mode == AC_ERROR ? AC_G_WARN : AC_G_SPIN];
+    [self put:AC_EL_BADGE x:AC_R - 8.0 w:16.0 label:@"" glyph:mode == AC_SENT ? AC_G_DONE : mode == AC_ERROR ? AC_G_WARN : AC_G_SPIN];
     [self put:AC_EL_TITLE x:AC_TEXT_X w:tw label:title glyph:0];
     if (always) x = [self put:AC_HIT_ALWAYS_POST x:x w:aw label:aLbl glyph:alwaysState == 2 ? AC_G_CHECK : 0];
     if (undo) x = [self put:AC_HIT_UNDO x:x w:uw label:@"Undo" glyph:0];
@@ -308,12 +310,12 @@ static BOOL ac_from_left(NSInteger el) { return el == AC_HIT_THUMB || (el >= AC_
     // The thumbnail already says it was saved. Beside it goes only what was said.
     NSString *said = thumbSlot && [title isEqualToString:@"Saved"] ? @"" : title;
     NSString *name = picker->all.count ? picker->all[0]->title : nil;
-    CGFloat lead = thumbSlot ? AC_THUMB_X + AC_THUMB_W + 9.0 : 18.0;
-    CGFloat cw = name ? AC_BTN_H : 32.0 + hg_text_w(@"Copy", HG_F_BODY) + AC_CHIP_PX;
-    CGFloat sw = name ? AC_CHIP_PX + ceil(ac_said_w(@"Send to ", @"")) + MIN(hg_text_w(name, HG_F_STRONG), AC_NAME_MAX_W) + 11.0 : 0.0;
+    CGFloat lead = thumbSlot ? AC_THUMB_X + AC_THUMB_W + 7.0 : 14.0;
+    CGFloat cw = name ? AC_BTN_H : 25.0 + hg_text_w(@"Copy", HG_F_BODY) + AC_CHIP_PX;
+    CGFloat sw = name ? AC_CHIP_PX + ceil(ac_said_w(@"Send to ", @"")) + MIN(hg_text_w(name, HG_F_STRONG), AC_NAME_MAX_W) + 8.0 : 0.0;
     CGFloat dw = !name && detail.length ? MIN(hg_text_w(detail, HG_F_SMALL), 180.0) : 0.0;
     CGFloat right = (dw > 0.0 ? dw + 12.0 : 0.0) + cw + AC_INSET + (name ? sw + AC_CHEVRON_W + AC_INSET : 0.0) + AC_BTN_H + AC_INSET;
-    CGFloat gap = said.length ? 12.0 : 1.0;
+    CGFloat gap = said.length ? 10.0 : -1.0; // alone, the thumbnail keeps its own inset from the next control
     CGFloat tw = said.length ? MAX(24.0, MIN(hg_text_w(said, HG_F_LEAD), MIN(AC_SAID_MAX_W, cap - lead - gap - right))) : 0.0;
     CGFloat W = lead + tw + gap + right;
     if (dropOpen) W = MAX(W, MIN(AC_SHEET_W, cap));
@@ -669,12 +671,12 @@ static BOOL ac_from_left(NSInteger el) { return el == AC_HIT_THUMB || (el >= AC_
             // Not yet clickable while it dissolves in, so a double-click can't land on what replaced it.
             if (g->leaving || g->a.x < 0.5) continue;
             CGPoint q = CGPointApplyAffineTransform(p, CGAffineTransformInvert([self poseOf:g]));
-            double end = 1e9;
+            double end = 1e9, half = (mode == AC_REC ? AC_REC_GAP : AC_INSET) * 0.5;
             for (HexAnnotElem *e in g->elems) end = fmin(end, stage.w.x * 0.5 - e->x.x - e->w.x);
             for (HexAnnotElem *e in g->elems) {
                 if (e->el >= AC_HIT_PILL_BG) continue;
                 // Controls take the glass's inset too: half of each gap between them, and all of it at the end.
-                CGFloat x0 = e->x.x - (e->el == AC_HIT_CHEVRON ? 0.0 : AC_INSET * 0.5), x1 = e->x.x + e->w.x + (e->el == AC_HIT_SEND ? 0.0 : AC_INSET * 0.5);
+                CGFloat x0 = e->x.x - (e->el == AC_HIT_CHEVRON ? 0.0 : half), x1 = e->x.x + e->w.x + (e->el == AC_HIT_SEND ? 0.0 : half);
                 if (stage.w.x * 0.5 - e->x.x - e->w.x <= end + 0.5) x1 = 1e9;
                 if (q.x >= x0 && q.x < x1) return e->el;
             }
@@ -724,11 +726,23 @@ static BOOL ac_from_left(NSInteger el) { return el == AC_HIT_THUMB || (el >= AC_
     NSInteger h = [self hitAt:[self local:e]];
     if (h == AC_HIT_PILL_BG) { [self.window performWindowDragWithEvent:e]; return; }
     if (h == AC_HIT_NONE || h == AC_HIT_DROP_BG || h == AC_HIT_SEARCH) return;
+    down = e;
     [self press:h];
 }
-- (void)mouseDragged:(NSEvent *)e { [self hoverAt:[self local:e] over:YES]; }
+- (void)mouseDragged:(NSEvent *)e {
+    NSPoint at = e.locationInWindow, from = down.locationInWindow;
+    if (down && mode == AC_REC && hypot(at.x - from.x, at.y - from.y) > 5.0) {
+        NSEvent *start = down;
+        down = nil;
+        [self press:AC_HIT_NONE];
+        [self.window performWindowDragWithEvent:start];
+        return;
+    }
+    [self hoverAt:[self local:e] over:YES];
+}
 - (void)mouseUp:(NSEvent *)e {
     NSInteger was = pressed, h = [self hitAt:[self local:e]];
+    down = nil;
     [self press:AC_HIT_NONE];
     if (was != AC_HIT_NONE && h == was) [self.host capsuleHit:was shift:(e.modifierFlags & NSEventModifierFlagShift) != 0];
 }

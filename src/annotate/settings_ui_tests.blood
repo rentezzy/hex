@@ -276,7 +276,7 @@ test "the capsule follows the HUD's edge, and the HUD steps past it" {
     assert annot_edge_code(.None) == 2 && annot_edge_code(.Some(.BottomCenter)) == 1
     assert annot_edge_code(.Some(.TopCenter)) == 0 && annot_edge_code(.Some(.Notch)) == 0
     let p = HudPlacement { anchor: .BottomCenter, caption_above: true, origin: HudOrigin { x: 10.0, y: 700.0, display_id: 1, has_notch: 0 }, scale: 2.0 }
-    assert hud_past_annotate(p, 0.0).origin.y == 700.0 && hud_past_annotate(p, ANNOT_HUD_ROOM).origin.y == 648.0
+    assert hud_past_annotate(p, 0.0).origin.y == 700.0 && hud_past_annotate(p, 28.0 + ANNOT_HUD_AIR).origin.y == 664.0
     p.anchor = .TopCenter
-    assert hud_past_annotate(p, ANNOT_HUD_ROOM).origin.y == 752.0 && hud_past_annotate(p, ANNOT_HUD_ROOM).origin.x == 10.0
+    assert hud_past_annotate(p, 28.0 + ANNOT_HUD_AIR).origin.y == 736.0 && hud_past_annotate(p, 28.0 + ANNOT_HUD_AIR).origin.x == 10.0
 }

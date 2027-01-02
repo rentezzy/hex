@@ -42,9 +42,9 @@ priv fn host_annot_overlay_drain_strokes_tsv() -> str needs { hex.host.StatusHos
     }
 }
 
-/// Which screen edge the next capsule rests on: 0 top, 1 bottom, 2 the dictation HUD's default.
-priv fn host_annot_capsule_set_edge(edge: u64) needs { hex.host.StatusHost } {
-    let _ = hex.host.StatusHost.annot_capsule_set_edge(edge)
+/// Gives the next capsule the dictation HUD's edge (0 top, 1 bottom, 2 its default), height, and gap over the Dock.
+priv fn host_annot_capsule_set_rest(edge: u64, height_pt: f32, gap_pt: u32) needs { hex.host.StatusHost } {
+    let _ = hex.host.StatusHost.annot_capsule_set_rest(edge, height_pt.to_f64(), gap_pt.to_f64())
 }
 
 priv fn host_annot_overlay_close() needs { hex.host.StatusHost } {

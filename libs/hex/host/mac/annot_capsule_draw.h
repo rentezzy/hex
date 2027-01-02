@@ -7,11 +7,6 @@
 #include "annot_capsule_anim.h"
 #include "annot_capsule_blur.h"
 
-// One radius runs through the whole island. The glass is AC_R, open or closed, and what nests AC_INSET inside
-// it is AC_R - AC_INSET, so the gap is even all the way round every corner. An icon alone at an end sits at
-// AC_R, the middle of the end cap.
-static const CGFloat AC_H = 44.0, AC_R = 22.0, AC_INSET = 6.0, AC_BTN_H = 32.0, AC_CHIP_R = 16.0;
-static const CGFloat AC_KEY_R = 15.0; // a round key, drawn a point inside its place so a row of them has air
 static const CGFloat AC_TOP_GAP = 12.0;
 static const CGFloat AC_PAD_X = 44.0, AC_PAD_TOP = 34.0, AC_PAD_BOT = 52.0; // room for the shadow
 
@@ -67,12 +62,12 @@ static inline void ac_check(CGContextRef ctx, CGFloat cx, CGFloat cy, CGFloat pt
 // The recording light every Mac app shares: a red dot that breathes, in a halo that swells with the voice.
 static inline void ac_draw_orb(CGContextRef ctx, CGFloat cx, CGFloat cy, double t, double level, BOOL still) {
     double beat = still ? 1.0 : 0.5 + 0.5 * cos(t * 2.0 * M_PI / 1.9);
-    ac_disc(ctx, cx, cy, 7.0 + 4.0 * level, hg_rgba(HG_RED, 0.16 + 0.18 * level));
-    ac_disc(ctx, cx, cy, 4.5, hg_rgba(HG_RED, 0.70 + 0.30 * fmax(beat, level)));
+    ac_disc(ctx, cx, cy, 5.5 + 3.0 * level, hg_rgba(HG_RED, 0.16 + 0.18 * level));
+    ac_disc(ctx, cx, cy, 3.5, hg_rgba(HG_RED, 0.70 + 0.30 * fmax(beat, level)));
 }
 // An arc in orbit, bright at its head and gone by its tail: how the island says it is working when the light on
 // its rim can't, without a GPU or with Reduce Motion.
-static const CGFloat AC_ARC_R = 7.0, AC_ARC_W = 2.0;
+static const CGFloat AC_ARC_R = 5.5, AC_ARC_W = 1.75;
 static const double AC_ARC_TURN = 0.9;
 static inline void ac_draw_arc(CGContextRef ctx, CGFloat cx, CGFloat cy, double turns) {
     CGContextSaveGState(ctx);
@@ -111,40 +106,38 @@ static inline CALayer *ac_arc_layer(CGFloat dpp) {
 // A green badge that springs in, its tick writing itself. `s` runs to 1 as it lands, overshooting on the way.
 static inline void ac_draw_badge(CGContextRef ctx, CGFloat cx, CGFloat cy, double s, BOOL still) {
     CGFloat k = still ? 1.0 : 0.62 + 0.38 * s;
-    ac_disc(ctx, cx, cy, 10.0 * k, hg_rgba(HG_GREEN, 0.20));
-    ac_check(ctx, cx, cy, 10.5, (s - 0.18) / 0.82, hg_rgba(AC_TICK, 1.0));
+    ac_disc(ctx, cx, cy, 8.0 * k, hg_rgba(HG_GREEN, 0.20));
+    ac_check(ctx, cx, cy, 8.5, (s - 0.18) / 0.82, hg_rgba(AC_TICK, 1.0));
 }
 
 // ---- Recording ----
-static inline CGRect ac_key(CGRect r) { return CGRectInset(r, 1.0, 1.0); }
 static inline void ac_draw_key(CGContextRef ctx, CGRect r, CGFloat hov, CGFloat prs) {
-    hg_draw_chip(ctx, ac_key(r), AC_KEY_R, (HgTouch){ hov, prs, 0.0 });
+    hg_draw_chip(ctx, r, AC_CHIP_R, (HgTouch){ hov, prs, 0.0 });
 }
 // As quiet as its neighbours, over the bloom.
 static inline void ac_draw_stop(CGContextRef ctx, CGRect r, CGFloat hov, CGFloat prs) {
     hg_draw_control(ctx, r, AC_CHIP_R, HG_QUIET, (HgTouch){ hov, prs, 0.0 }, YES);
-    hg_fill(ctx, CGRectMake(CGRectGetMidX(r) - 4.5, CGRectGetMidY(r) - 4.5, 9.0, 9.0), 2.25, hg_white(0.98));
+    hg_fill(ctx, CGRectMake(CGRectGetMidX(r) - 4.0, CGRectGetMidY(r) - 4.0, 8.0, 8.0), 2.0, hg_white(0.98));
 }
-// At rest the pen is as quiet a key as its neighbours. While it draws it is lit: dark ink on frost. The laser is
+// At rest the pen is as quiet as its neighbours. While it draws it is lit: dark ink on frost. The laser is
 // the same lit key with a hot red pencil, edge and glow.
 static inline void ac_draw_pen(CGContextRef ctx, CGRect r, const AcPen *pen, CGFloat hov, CGFloat prs) {
     CGFloat on = hg_unit(pen->on.x), hot = hg_unit(pen->laser.x), cx = CGRectGetMidX(r), cy = CGRectGetMidY(r);
-    CGRect key = ac_key(r);
-    ac_draw_key(ctx, r, hov, prs);
+    hg_draw_control(ctx, r, AC_CHIP_R, HG_QUIET, (HgTouch){ hov, prs, 0.0 }, YES);
     if (on > 0.002) {
-        if (hot > 0.002) hg_glow(ctx, cx, cy, 21.0, AC_LASER, 0.85 * on * hot);
+        if (hot > 0.002) hg_glow(ctx, cx, cy, 15.0, AC_LASER, 0.85 * on * hot);
         CGFloat fa = hg_unit(HG_FROST_ON + (1.0 - HG_FROST_ON) * hov - 0.12 * prs) * on;
-        hg_fill(ctx, key, AC_KEY_R, hg_mix(HG_FROST, fa, 0xFFFFFF, fa, hov));
-        if (hot > 0.002) hg_stroke(ctx, key, AC_KEY_R, 1.5, hg_rgba(AC_LASER, on * hot));
+        hg_fill(ctx, r, AC_CHIP_R, hg_mix(HG_FROST, fa, 0xFFFFFF, fa, hov));
+        if (hot > 0.002) hg_stroke(ctx, r, AC_CHIP_R, 1.5, hg_rgba(AC_LASER, on * hot));
     }
-    ac_icon(ctx, AC_G_PEN, cx, cy, 14.0, NSFontWeightMedium, hg_white((0.88 + 0.12 * hov) * (1.0 - on)));
-    if (on > 0.002) ac_icon(ctx, AC_G_PEN, cx, cy, 14.0, hot > 0.5 ? NSFontWeightSemibold : NSFontWeightMedium, hg_mix(HG_DARK_INK, 0.95 * on, 0xE0141C, on, hot));
+    ac_icon(ctx, AC_G_PEN, cx, cy, 11.0, NSFontWeightMedium, hg_white((0.88 + 0.12 * hov) * (1.0 - on)));
+    if (on > 0.002) ac_icon(ctx, AC_G_PEN, cx, cy, 11.0, hot > 0.5 ? NSFontWeightSemibold : NSFontWeightMedium, hg_mix(HG_DARK_INK, 0.95 * on, 0xE0141C, on, hot));
 }
 
 // ---- Sent ----
 // A dial round its arrow that drains clockwise from the top.
 static inline void ac_draw_ring(CGContextRef ctx, CGFloat cx, CGFloat cy, double left, NSColor *track, NSColor *c) {
-    const CGFloat r = 8.0;
+    const CGFloat r = 6.5;
     CGContextSaveGState(ctx);
     CGContextSetLineWidth(ctx, 1.5);
     CGContextSetStrokeColorWithColor(ctx, track.CGColor);
@@ -158,7 +151,7 @@ static inline void ac_draw_ring(CGContextRef ctx, CGFloat cx, CGFloat cy, double
         CGContextStrokePath(ctx);
     }
     CGContextRestoreGState(ctx);
-    ac_icon(ctx, AC_G_UNDO, cx, cy, 7.5, NSFontWeightBold, c);
+    ac_icon(ctx, AC_G_UNDO, cx, cy, 6.0, NSFontWeightBold, c);
 }
 
 #endif

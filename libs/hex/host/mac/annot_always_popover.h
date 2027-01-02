@@ -13,12 +13,12 @@
 static const CGFloat AC_ALWAYS_MIN_W = 320.0;
 static const CGFloat AC_ALWAYS_OPT_H = 44.0;
 static const CGFloat AC_ALWAYS_ROW_GAP = 2.0;
-static const CGFloat AC_ALWAYS_ROW_R = AC_CHIP_R;
+#define AC_ALWAYS_ROW_R AC_CHIP_R
 static const CGFloat AC_ALWAYS_HDR_H = 26.0;
 static const CGFloat AC_ALWAYS_SEC_GAP = 6.0;
-static const CGFloat AC_ALWAYS_BTN_H = AC_BTN_H;
-static const CGFloat AC_ALWAYS_BTN_R = AC_CHIP_R; // concentric pill inside AC_R (22) at AC_INSET (6)
-static const CGFloat AC_ALWAYS_FOOT_H = AC_H; // AC_ALWAYS_BTN_H + 2 * AC_INSET
+#define AC_ALWAYS_BTN_H AC_BTN_H
+#define AC_ALWAYS_BTN_R AC_CHIP_R // concentric pill inside AC_R at AC_INSET
+#define AC_ALWAYS_FOOT_H AC_H // AC_ALWAYS_BTN_H + 2 * AC_INSET
 static const CGFloat AC_ALWAYS_ICON_SZ = 20.0;
 
 static inline CGImageRef ac_raster_app_icon(NSImage *img, CGFloat pt, CGFloat dpp) CF_RETURNS_RETAINED;

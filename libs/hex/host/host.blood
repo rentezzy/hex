@@ -260,7 +260,7 @@ pub extern service StatusHost {
     fn annot_overlay_drain_strokes_tsv(mut out: [u8]) -> u64 = "hex_mac_annot_overlay_drain_strokes_tsv"
     fn annot_overlay_set_hold_draw(active: u64) -> u64 = "hex_mac_annot_overlay_set_hold_draw"
     fn annot_capsule_set_result(kind: u64, title: [u8], detail: [u8], thumb_path: [u8], sessions_tsv: [u8]) -> u64 = "hex_mac_annot_capsule_set_result"
-    fn annot_capsule_set_edge(edge: u64) -> u64 = "hex_mac_annot_capsule_set_edge"
+    fn annot_capsule_set_rest(edge: u64, height: f64, gap: f64) -> u64 = "hex_mac_annot_capsule_set_rest"
     fn annot_overlay_close() -> u64 = "hex_mac_annot_overlay_close"
     fn annot_extract_frame(video_path: [u8], seek_ms: u64, max_width: u64, out_png: [u8]) -> u64 = "hex_mac_annot_extract_frame"
     fn annot_render_frame(clean_png: [u8], out_png: [u8], crop_x0: f64, crop_y0: f64, crop_x1: f64, crop_y1: f64, strokes_tsv: [u8], badges_tsv: [u8]) -> u64 = "hex_mac_annot_render_frame"

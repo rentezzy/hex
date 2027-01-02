@@ -216,6 +216,7 @@ static inline AcPlace annot_place(NSRect area, CGFloat midX, CGFloat topY, CGFlo
 }
 - (void)buildCapsule {
     if (capsulePanel) return;
+    ac_set_height(g_annot_rest.height);
     NSRect f = NSMakeRect(0, 0, AC_SAVED_MAX_W + 2.0 * AC_PAD_X, AC_H + AC_PAD_TOP + AC_PAD_BOT + AC_ROOM);
     HexAnnotPanel *p = annot_make_panel(f, 12, @"HexAnnotCapsule");
     hg_overlay_apply_sharing(p);
@@ -275,7 +276,7 @@ static inline AcPlace annot_place(NSRect area, CGFloat midX, CGFloat topY, CGFlo
     [self runFrames];
     [self armDeadline];
 }
-// The island rests centred AC_TOP_GAP below the menu bar, or as far above the Dock, as the dictation HUD does, or
+// The island rests centred AC_TOP_GAP below the menu bar, or over the Dock by the dictation HUD's own gap, or
 // wherever it was dragged, nudged only as far
 // as it and an open list need to stay on screen. When the panel has to move, the island holds still
 // and springs over.
@@ -288,7 +289,7 @@ static inline AcPlace annot_place(NSRect area, CGFloat midX, CGFloat topY, CGFlo
     BOOL first = placed.size.width <= 0.0;
     if (first) {
         anchorX = NSMidX(vf);
-        anchorTop = cv->up ? NSMinY(vf) + AC_TOP_GAP + AC_H : NSMaxY(vf) - AC_TOP_GAP;
+        anchorTop = cv->up ? NSMinY(vf) + g_annot_rest.gap + AC_H : NSMaxY(vf) - AC_TOP_GAP;
     } else if (NSMinX(cur) != NSMinX(placed) || NSMaxY(cur) != NSMaxY(placed)) { // dragged
         anchorX = NSMidX(cur) + cv->stage.dx.x;
         anchorTop = annot_pill_top(cv, cur);

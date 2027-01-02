@@ -5,6 +5,18 @@
 
 #include "hex_glass_tokens.h"
 
+// The pill is exactly as tall as the dictation HUD, and everything on it follows from that height: the glass is a
+// full round, controls fill it but for AC_INSET, and their corners nest in its own.
+static double AC_H = 28.0, AC_R = 14.0, AC_BTN_H = 22.0, AC_CHIP_R = 11.0;
+static const double AC_INSET = 3.0;
+static inline double ac_pill_height(double h) { return isfinite(h) ? fmin(fmax(h, 26.0), 30.0) : 28.0; }
+static inline void ac_set_height(double h) {
+    AC_H = ac_pill_height(h);
+    AC_R = AC_H * 0.5;
+    AC_BTN_H = AC_H - 2.0 * AC_INSET;
+    AC_CHIP_R = AC_BTN_H * 0.5;
+}
+
 static const HgCurve AC_C_SHELL = { 0.34, 0.20 };  // the glass, and whatever rides its walls
 static const HgCurve AC_C_FOLD = { 0.30, 0.0 };    // the list folding up: the glass must not dip under the pill
 static const HgCurve AC_C_ENTER = { 0.36, 0.22 };
@@ -28,17 +40,17 @@ static inline double ac_look_scale(double q) { return 1.0 - AC_SHRINK * (1.0 - h
 static inline double ac_look_sheet(double q) { return 0.955 + 0.045 * hg_unit(q); }
 
 // How much content laid out for a glass `span` wide has to shrink to stay inside one that is `room` wide. Content
-// stands HG_INSET in from the walls and may use most of that, so walls that spring past their mark and back
+// stands AC_INSET in from the walls and may use most of that, so walls that spring past their mark and back
 // never squeeze what has already arrived.
-static inline double ac_fit(double room, double span) { return hg_unit((room - 4.0) / fmax(1.0, span - 2.0 * HG_INSET)); }
+static inline double ac_fit(double room, double span) { return hg_unit((room - 4.0) / fmax(1.0, span - 2.0 * AC_INSET)); }
 
 // ---- The glass itself: how large, where inside its fixed panel, and how present ----
 static const double AC_SEED = 0.22; // it enters at this share of its width
-static inline double ac_seed(double w) { return fmax(HG_PILL_H, w * AC_SEED); }
+static inline double ac_seed(double w) { return fmax(AC_H, w * AC_SEED); }
 // It leaves as a drop. Height goes first, so even an open list is a pill before it is small, then width, and it
 // is whole for a moment before it fades.
 static const HgCurve AC_C_DROP_W = { 0.36, 0.0 }, AC_C_DROP_H = { 0.20, 0.0 }, AC_C_DROP_ROUND = { 0.16, 0.0 };
-static const double AC_DROP_W = 52.0, AC_DROP_R = 56.0, AC_DROP_HOLD = 0.07;
+static const double AC_DROP_W = 34.0, AC_DROP_R = 56.0, AC_DROP_HOLD = 0.07;
 typedef struct {
     HgTrack w, h;
     HgTrack dx, dy;              // from its usual place in the panel, so it can hold still while the panel moves
@@ -73,7 +85,7 @@ static inline void ac_stage_leave(AcStage *s) {
     s->rise.to = -7.0;
     s->round.to = 1.0;
     s->hold = AC_DROP_HOLD;
-    s->w.to = fmax(HG_PILL_H, fmin(s->w.to, AC_DROP_W));
+    s->w.to = fmax(AC_H, fmin(s->w.to, AC_DROP_W));
 }
 static inline void ac_stage_settle(AcStage *s) {
     s->scale = hg_at(s->scale.to); s->rise = hg_at(s->rise.to); s->alpha = hg_at(s->alpha.to);
@@ -95,7 +107,7 @@ static inline bool ac_stage_step(AcStage *s, double dt) {
     mv |= hg_step(&s->w, s->leaving ? AC_C_DROP_W : AC_C_SHELL, dt, 0.04);
     mv |= hg_step_two(&s->h, AC_C_SHELL, s->leaving ? AC_C_DROP_H : AC_C_FOLD, dt, 0.04);
     mv |= hg_step(&s->round, AC_C_DROP_ROUND, dt, 0.004);
-    if (s->h.x < HG_PILL_H) { s->h.x = HG_PILL_H; s->h.v = fmax(0.0, s->h.v); } // however fast it was folding
+    if (s->h.x < AC_H) { s->h.x = AC_H; s->h.v = fmax(0.0, s->h.v); } // however fast it was folding
     mv |= hg_step(&s->dx, AC_C_SHELL, dt, 0.04);
     mv |= hg_step(&s->dy, AC_C_SHELL, dt, 0.04);
     mv |= hg_step(&s->scale, s->leaving ? AC_C_EXIT : AC_C_ENTER, dt, 0.0004);

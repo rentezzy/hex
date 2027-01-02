@@ -108,8 +108,37 @@ static void test_the_edge_follows_the_dictation_hud(void) {
     assert(!annot_edge_up(0, NO) && !annot_edge_up(0, YES)); // top
     assert(annot_edge_up(1, NO) && annot_edge_up(1, YES));   // bottom
     assert(annot_edge_up(2, NO) && !annot_edge_up(2, YES));  // unset: under a camera housing, else over the Dock
-    assert(hex_mac_annot_capsule_set_edge(1) == 1 && g_annot_edge == 1 && hex_mac_annot_capsule_set_edge(3) == 0 && g_annot_edge == 1);
-    assert(hex_mac_annot_capsule_set_edge(2) == 1);
+    assert(hex_mac_annot_capsule_set_rest(1, 30.0, 40.0) == 1 && g_annot_rest.edge == 1 && g_annot_rest.height == 30.0 && g_annot_rest.gap == 40.0);
+    assert(hex_mac_annot_capsule_set_rest(3, 28.0, 24.0) == 0 && g_annot_rest.edge == 1 && AC_H == 28.0); // the one on screen keeps its size
+    assert(hex_mac_annot_capsule_set_rest(2, 28.0, 24.0) == 1);
+}
+// Recording or not, the pill is as tall as the dictation HUD at each height that can be (src/scope_view.blood), and the
+// controls stand as far from its ends as from one another.
+static void test_it_matches_the_dictation_hud(void) {
+    const double heights[] = { 26.0, 28.0, 30.0 };
+    for (int i = 0; i < 3; i++) {
+        ac_set_height(heights[i]);
+        for (NSInteger m = AC_REC; m <= AC_ERROR; m++) {
+            HexAnnotCapsuleView *cv = shown(m);
+            assert([cv shellRect].size.height == heights[i] && cv->shell->radius == heights[i] * 0.5);
+        }
+        for (int state = 0; state < 4; state++) {
+            HexAnnotCapsuleView *cv = shown(AC_REC);
+            cv->deaf = (state & 1) != 0;
+            cv->confirmDiscard = (state & 2) != 0;
+            lay(cv, NO);
+            run(cv, 1.0);
+            NSRect glass = [cv shellRect];
+            CGFloat from = NSMinX(glass);
+            for (HexAnnotElem *e in cv->groups[0]->elems) {
+                NSRect r = [cv rectOf:e];
+                assert(fabs(NSMinX(r) - from - AC_REC_GAP) <= 1.0 && near(NSMinY(r) - NSMinY(glass), AC_INSET) && near(NSMaxY(glass) - NSMaxY(r), AC_INSET));
+                from = NSMaxX(r);
+            }
+            assert(fabs(NSMaxX(glass) - from - AC_REC_GAP) <= 1.0);
+        }
+    }
+    ac_set_height(28.0);
 }
 static void test_over_the_dock_the_island_opens_upward(void) {
     HexAnnotCapsuleView *cv = upward(AC_SAVED);

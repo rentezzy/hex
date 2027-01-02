@@ -217,7 +217,7 @@ priv fn trigger_live_annotate(mut app: LiveRuntime, now_ms: u64) -> bool
         return finish_live_annotate(mut app, false, now_ms)
     }
     if !aact_check_start_guards(mut app, now_ms) { return false }
-    host_annot_capsule_set_edge(annot_edge_code(normalize_anchor_for_os(app.hud.anchor_pref)))
+    host_annot_capsule_set_rest(annot_edge_code(normalize_anchor_for_os(app.hud.anchor_pref)), app.hud.pill_height_pt, app.hud.bottom_gap_pt)
     let (did, dx, dy, dw, dh) = host_cursor_display_rect()
     aact_start_live_annotate(mut app, 0u64, did, dx, dy, dw, dh, now_ms)
 }

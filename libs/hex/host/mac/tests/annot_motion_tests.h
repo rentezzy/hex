@@ -75,7 +75,7 @@ static void test_leaving_twice_and_turning_back(void) {
     assert(s.w.to == 300.0 && s.w.x == x && s.w.v == v && !s.leaving);
     for (int i = 0; i < 2; i++) { // down to a drop, and never narrower than it is round
         ac_stage_enter(&s);
-        s.w = hg_at(i ? 40.0 : 60.0);
+        s.w = hg_at(i ? 20.0 : 60.0);
         ac_stage_leave(&s);
         assert(s.w.to == (i ? AC_H : AC_DROP_W));
     }

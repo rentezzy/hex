@@ -18,8 +18,8 @@ priv fn annot_wave_level(open: bool, elapsed_ms: u64, level: f32) -> f32 {
     if open { hex.dsp.f32_max(level, 0.0) } else if elapsed_ms < 1_000 { 0.0 } else { -1.0 }
 }
 
-/// The capsule's 44 pt pill and 8 pt of air.
-priv const ANNOT_HUD_ROOM: f32 = 52.0
+/// Air between Annotate's capsule, which is as tall as the dictation HUD, and the HUD past it.
+priv const ANNOT_HUD_AIR: f32 = 8.0
 
 /// Moves the dictation HUD past Annotate's capsule, which rests in the same place on the same edge.
 @budget(max_heap_allocs: 0)
@@ -32,7 +32,7 @@ priv fn hud_past_annotate(p: HudPlacement, room: f32) -> HudPlacement {
 /// The capsule is on screen from the start of a recording until its result is settled.
 priv fn aact_make_room(mut app: LiveRuntime) {
     let shown = !(app.annot.phase is .Idle) || app.annot.result_open
-    let room: f32 = if shown && std.os.macos() { ANNOT_HUD_ROOM } else { 0.0 }
+    let room: f32 = if shown && std.os.macos() { app.hud.pill_height_pt + ANNOT_HUD_AIR } else { 0.0 }
     if room == app.hud.annot_room { return }
     app.hud.annot_room = room
     app.hud.screen_follow.request_poll()

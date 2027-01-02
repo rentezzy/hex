@@ -38,9 +38,6 @@ static uint64_t g_annot_seq = 0;
 static uint64_t g_annot_open_seq = 0;
 static uint64_t g_annot_close_seq = 0;
 static HexAnnotController *g_annot_ctrl = nil;
-// Where the dictation HUD sits, which the capsule follows: 0 top, 1 bottom, 2 by default (under a notch, else bottom).
-static uint64_t g_annot_edge = 2;
-static BOOL annot_edge_up(uint64_t edge, BOOL notch) { return edge == 1 || (edge == 2 && !notch); }
 
 static uint64_t annot_now_ms(void) { return (uint64_t)(CACurrentMediaTime() * 1000.0); }
 
@@ -135,14 +132,7 @@ static void annot_push_result_action(uint64_t a) {
 
 #import "annot_overlay_canvas.h"
 
-// The top edge, on screen, of a pill in a panel at `f`.
-static CGFloat annot_pill_top(HexAnnotCapsuleView *cv, NSRect f) {
-    return (cv->up ? NSMinY(f) + AC_PAD_BOT + AC_H : NSMaxY(f) - AC_PAD_TOP) - cv->stage.dy.x;
-}
-// Read once for each capsule: a screen with a camera housing keeps the default HUD, and so the capsule, up there.
-static BOOL annot_rests_up(NSScreen *s) {
-    return annot_edge_up(g_annot_edge, s.safeAreaInsets.top > 0.0 && s.auxiliaryTopLeftArea.size.width > 0.0);
-}
+#import "annot_capsule_rest.h"
 
 @interface HexAnnotController (Always)
 - (void)setAlwaysOpen:(BOOL)open animate:(BOOL)anim;
@@ -212,7 +202,7 @@ static BOOL annot_rests_up(NSScreen *s) {
     penToggle = (!passthrough && !canvasOnly);
     if (CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) & kCGEventFlagMaskShift) waitShiftUp = YES;
     if (!canvasOnly) {
-        BOOL morph = old && old->capsulePanel && [[old home] isEqual:sc] && old->capView->up == annot_rests_up(sc);
+        BOOL morph = old && old->capsulePanel && [[old home] isEqual:sc] && old->capView->up == annot_rests_up(sc) && AC_H == g_annot_rest.height;
         if (morph) [self adoptCapsuleFrom:old];
         else [self buildCapsule];
         capView->mode = AC_REC;
@@ -781,10 +771,9 @@ uint64_t hex_mac_annot_capsule_set_result(uint64_t kind, const uint8_t *title, u
     }
     return 1;
 }
-// Takes hold the next time the capsule opens. A recording in progress keeps its place.
-uint64_t hex_mac_annot_capsule_set_edge(uint64_t edge) {
+uint64_t hex_mac_annot_capsule_set_rest(uint64_t edge, double height, double gap) {
     if (edge > 2) return 0;
-    annot_run_main(^{ g_annot_edge = edge; });
+    annot_run_main(^{ g_annot_rest = (AnnotRest){ edge, ac_pill_height(height), isfinite(gap) ? fmax(gap, 0.0) : 24.0 }; });
     return 1;
 }
 uint64_t hex_mac_annot_overlay_close(void) {

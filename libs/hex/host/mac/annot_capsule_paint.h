@@ -48,13 +48,13 @@
         hg_draw_primary_fill(ctx, all, AC_CHIP_R, at.hover, at.press);
         CGContextRestoreGState(ctx);
     }
-    hg_seam(ctx, seam, cy, 16.0, hg_black(0.16));
+    hg_seam(ctx, seam, cy, 12.0, hg_black(0.16));
     CGFloat x = r.origin.x + AC_CHIP_PX, lead = hg_line_w(hg_line(@"Send to ", HG_F_LEAD));
     hg_text(ctx, @"Send to ", HG_F_LEAD, x, cy, 90.0, -1, hg_rgba(0x101014, 0.62));
-    hg_text(ctx, e->label, HG_F_STRONG, x + lead, cy, seam - 10.0 - x - lead, -1, hg_control_ink(HG_SOLID, body, NO, YES));
-    CGContextTranslateCTM(ctx, seam + c->w.x * 0.5 - 1.0, cy);
+    hg_text(ctx, e->label, HG_F_STRONG, x + lead, cy, seam - 8.0 - x - lead, -1, hg_control_ink(HG_SOLID, body, NO, YES));
+    CGContextTranslateCTM(ctx, seam + c->w.x * 0.5 - 0.5, cy);
     CGContextRotateCTM(ctx, M_PI * picker->turn.x);
-    ac_icon(ctx, AC_G_CHEVRON, 0.0, 0.0, 10.5, NSFontWeightSemibold, hg_rgba(0x101014, 0.70 + 0.25 * more.hover));
+    ac_icon(ctx, AC_G_CHEVRON, 0.0, 0.0, 9.0, NSFontWeightSemibold, hg_rgba(0x101014, 0.70 + 0.25 * more.hover));
 }
 // Every corner alike, and well clear of the glass's own, so it is the same picture on the pill and over the list.
 - (void)paintThumb:(CGRect)box hover:(CGFloat)hov ctx:(CGContextRef)ctx {
@@ -82,7 +82,7 @@
     case AC_EL_ORB: ac_draw_orb(ctx, cx, cy, clock, hg_unit(meter.voice.level), still || !recLive); break;
     case AC_EL_BADGE:
         if (e->glyph == AC_G_DONE) ac_draw_badge(ctx, cx, cy, s, still);
-        else if (e->glyph == AC_G_WARN) hg_draw_symbol(ctx, @"exclamationmark.triangle.fill", 15.5, NSFontWeightMedium, cx, cy - 0.5, hg_rgba(HG_AMBER, 1.0));
+        else if (e->glyph == AC_G_WARN) hg_draw_symbol(ctx, @"exclamationmark.triangle.fill", 12.5, NSFontWeightMedium, cx, cy - 0.5, hg_rgba(HG_AMBER, 1.0));
         else {
             // One arc over the other must stay as bright as either alone, so this one yields late.
             double over = ac_arc_show(g->a.x);
@@ -103,7 +103,7 @@
     case AC_HIT_STOP: ac_draw_stop(ctx, r, hov, prs); break;
     case AC_HIT_X: case AC_HIT_DISMISS:
         hg_draw_control(ctx, r, AC_CHIP_R, HG_QUIET, at, YES);
-        ac_icon(ctx, AC_G_X, cx, cy, 11.5, NSFontWeightSemibold, hg_control_ink(HG_QUIET, at, YES, YES));
+        ac_icon(ctx, AC_G_X, cx, cy, 9.0, NSFontWeightSemibold, hg_control_ink(HG_QUIET, at, YES, YES));
         break;
     case AC_HIT_DISCARD: case AC_HIT_KEEP: {
         int kind = e->el == AC_HIT_DISCARD ? HG_STOP : HG_SOFT;
@@ -116,16 +116,16 @@
         // The sheets fade while a tick writes itself, and come back as it fades.
         BOOL named = e->label.length > 0, done = e->glyph == AC_G_CHECK;
         double tick = done ? s : e->oldGlyph == AC_G_CHECK ? 1.0 - hg_unit(s) : 0.0;
-        CGFloat ix = named ? x + 20.0 : cx;
+        CGFloat ix = named ? x + 15.0 : cx;
         NSColor *ink = hg_control_ink(named ? HG_SOLID : HG_SOFT, at, NO, YES);
         if (named) hg_draw_control(ctx, r, AC_CHIP_R, HG_SOLID, at, YES);
         else ac_draw_key(ctx, r, hov, prs);
         CGContextSetAlpha(ctx, hg_unit(1.0 - 2.2 * tick));
-        ac_icon(ctx, AC_G_COPY, ix, cy, 12.5, NSFontWeightMedium, ink);
+        ac_icon(ctx, AC_G_COPY, ix, cy, 10.5, NSFontWeightMedium, ink);
         CGContextSetAlpha(ctx, done ? 1.0 : hg_unit(tick * 1.6));
-        ac_check(ctx, ix, cy, 12.0, done ? (s - 0.2) / 0.8 : 1.0, named ? ink : hg_rgba(HG_GREEN, 1.0));
+        ac_check(ctx, ix, cy, 10.0, done ? (s - 0.2) / 0.8 : 1.0, named ? ink : hg_rgba(HG_GREEN, 1.0));
         CGContextSetAlpha(ctx, 1.0);
-        if (named) hg_text(ctx, e->label, HG_F_BODY, x + 32.0, cy, w, -1, ink);
+        if (named) hg_text(ctx, e->label, HG_F_BODY, x + 25.0, cy, w, -1, ink);
         break;
     }
     case AC_HIT_ALWAYS_POST: {
@@ -144,13 +144,13 @@
             hg_text(ctx, @"\u2026", HG_F_BODY, x + AC_CHIP_PX + hg_line_w(hg_line(@"Always", HG_F_BODY)), cy, 24.0, -1, ink);
             CGContextSetAlpha(ctx, 1.0);
         }
-        ac_check(ctx, x + AC_CHIP_PX + baseW + 9.5, cy, 10.5, (on - 0.2) / 0.8, ink);
+        ac_check(ctx, x + AC_CHIP_PX + baseW + 9.0, cy, 9.0, (on - 0.2) / 0.8, ink);
         break;
     }
     case AC_HIT_UNDO:
         hg_draw_control(ctx, r, AC_CHIP_R, HG_SOFT, at, YES);
-        ac_draw_ring(ctx, x + 16.0, cy, e->value, hg_white(0.18), hg_white(0.92));
-        hg_text(ctx, e->label, HG_F_BODY, x + 31.0, cy, 90.0, -1, hg_control_ink(HG_SOFT, at, NO, YES));
+        ac_draw_ring(ctx, x + 12.5, cy, e->value, hg_white(0.18), hg_white(0.92));
+        hg_text(ctx, e->label, HG_F_BODY, x + 24.0, cy, 90.0, -1, hg_control_ink(HG_SOFT, at, NO, YES));
         break;
     default: break;
     }

@@ -215,12 +215,12 @@ static void test_the_light_says_what_it_is_doing(void) {
     assert(run(cv, FRAME) == AC_FRAMES_LOOP && ![cv elem:AC_EL_BADGE]);
     CGFloat w = NSWidth([cv shellRect]);
     id<MTLTexture> t = picture(cv);
-    assert(fabs(red(glow(t, CGRectMake(0, 6, 8, 32)))) < 1.0);
+    assert(fabs(red(glow(t, CGRectMake(0, 4, 6, 20)))) < 1.0);
     for (int i = 0; i < 30; i++) {
         hg_meter_feed(&cv->meter, 0.05);
         run(cv, FRAME);
     }
-    assert(fabs(red(glow(picture(cv), CGRectMake(0, 6, 8, 32)))) < 1.0);
+    assert(fabs(red(glow(picture(cv), CGRectMake(0, 4, 6, 20)))) < 1.0);
 
     // Working: only words, and the light goes all the way round.
     set_mode(cv, AC_PROCESSING, YES);
@@ -232,7 +232,7 @@ static void test_the_light_says_what_it_is_doing(void) {
     for (int f = 0; f < 40; f++) {
         assert(run(cv, 3.0 * FRAME) == AC_FRAMES_METER);
         t = picture(cv);
-        double l = red(glow(t, CGRectMake(0, 6, 8, 32))), r = red(glow(t, CGRectMake(w - 8, 6, 8, 32)));
+        double l = red(glow(t, CGRectMake(0, 4, 6, 20))), r = red(glow(t, CGRectMake(w - 6, 4, 6, 20)));
         seen |= l > r * 2.0 ? 1 : r > l * 2.0 ? 2 : 0;
     }
     assert(seen == 3);
@@ -248,7 +248,7 @@ static void test_the_light_says_what_it_is_doing(void) {
     assert(rest.sanguine_w == 0.0f && same_light(rest, shell->light));
     w = NSWidth([cv shellRect]);
     t = picture(cv);
-    assert(fabs(red(glow(t, CGRectMake(0, 0, 22, 44)))) < 1.0 && glow(t, CGRectMake(0, 0, w, 44)).r > 0.5);
+    assert(fabs(red(glow(t, CGRectMake(0, 0, AC_R, AC_H)))) < 1.0 && glow(t, CGRectMake(0, 0, w, AC_H)).r > 0.5);
     open_list(cv, YES);
     for (n = 0; run(cv, FRAME) != AC_FRAMES_NONE; n++) assert(n < 240);
 
@@ -256,7 +256,7 @@ static void test_the_light_says_what_it_is_doing(void) {
     open_list(cv, NO);
     set_mode(cv, AC_SENT, YES);
     run(cv, 0.3);
-    Glow kiss = glow(picture(cv), CGRectMake(0, 6, 8, 32));
+    Glow kiss = glow(picture(cv), CGRectMake(0, 4, 6, 20));
     assert(kiss.g > kiss.r * 1.5 && kiss.g > 12.0);
     for (n = 0; run(cv, FRAME) != AC_FRAMES_NONE; n++) assert(n < 360);
     assert(shell->light.sent_w == 0.0f);
