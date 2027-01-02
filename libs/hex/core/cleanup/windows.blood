@@ -1,0 +1,28 @@
+/// Stitches per-window Cleanup v3 logits from overlapping `BpeWindow`s into one per-atom buffer.
+namespace hex.core
+
+priv fn copy_head_row(mut dst: Vec<f32>, to: u64, src: [f32], from: u64, width: u64) {
+    let _ = std.slice.copy_from(mut dst.slice_mut(to * width, (to + 1) * width), src[(from * width)..((from + 1) * width)])
+}
+
+pub fn cleanup_merge_window(
+    win: BpeWindow,
+    action: [f32], left: [f32], right: [f32], casing: [f32], span: [f32],
+    mut margins: Vec<u64>,
+    mut out: CleanupLogits,
+) {
+    let nf = win.first.len()
+    for local in 0..nf {
+        let atom = win.word_start + local
+        let tok = win.first[local]
+        let margin = std.num.min(local, nf - 1 - local) + 1
+        if margin > margins[atom] {
+            margins[atom] = margin
+            copy_head_row(mut out.action, atom, action, tok, 15)
+            copy_head_row(mut out.left, atom, left, tok, 64)
+            copy_head_row(mut out.right, atom, right, tok, 64)
+            copy_head_row(mut out.casing, atom, casing, tok, 4)
+            copy_head_row(mut out.span, atom, span, tok, 11)
+        }
+    }
+}

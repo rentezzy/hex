@@ -67,13 +67,13 @@ sha256_file() {
   fi
 }
 
-# Verifies libs/hex_host/vendor/transcribe/.sha256 so an unstamped or stale transcribe.cpp
+# Verifies libs/hex/host/vendor/transcribe/.sha256 so an unstamped or stale transcribe.cpp
 # sidecar is rejected. Accepts either the pinned install-toolchain.sh archive digest
 # (macos-arm64, windows-x86_64) or a verified `local:<target>:<commit>:<libtranscribe-sha256>`
 # stamp from build-transcribe.sh --install.
 check_transcribe_stamp() {
   local target="$1"
-  local vendor_dir="$ROOT/libs/hex_host/vendor/transcribe"
+  local vendor_dir="$ROOT/libs/hex/host/vendor/transcribe"
   local stamp_file="$vendor_dir/.sha256"
   local tc_lib="libtranscribe.a"
   local hint="./scripts/build-transcribe.sh $target --install"
@@ -138,7 +138,7 @@ check_transcribe_stamp() {
 
 check_macos_transcribe_arch() {
   local want="$1"
-  local lib_dir="$ROOT/libs/hex_host/vendor/transcribe/lib"
+  local lib_dir="$ROOT/libs/hex/host/vendor/transcribe/lib"
   local hint="./scripts/build-transcribe.sh macos-$want --install"
   if [ "$want" = "arm64" ]; then
     hint="bash scripts/install-toolchain.sh (or ./scripts/build-transcribe.sh macos-arm64 --install)"
@@ -160,10 +160,14 @@ check_macos_transcribe_arch() {
     esac
   done
   check_transcribe_stamp "macos-$want"
+  if [ "$(lipo -archs "$ROOT/libs/hex/host/vendor/tinyasr/lib/libtinyasr.a" 2>/dev/null || true)" != "$want" ]; then
+    echo "build.sh: missing TinyASR library for macOS $want; run: ./scripts/build-tinyasr.sh --arch $want" >&2
+    exit 1
+  fi
 }
 
 check_linux_transcribe() {
-  local lib_dir="$ROOT/libs/hex_host/vendor/transcribe/lib"
+  local lib_dir="$ROOT/libs/hex/host/vendor/transcribe/lib"
   local lib
   for lib in libtranscribe.a libggml.a libggml-base.a libggml-cpu.a; do
     if [ ! -f "$lib_dir/$lib" ]; then
@@ -175,7 +179,7 @@ check_linux_transcribe() {
 }
 
 check_windows_transcribe() {
-  local lib_dir="$ROOT/libs/hex_host/vendor/transcribe/lib"
+  local lib_dir="$ROOT/libs/hex/host/vendor/transcribe/lib"
   local hint="bash scripts/install-toolchain.sh (or ./scripts/build-transcribe.sh windows-$ARCH --vulkan --install)"
   local lib
   for lib in transcribe.lib ggml.lib ggml-base.lib ggml-cpu.lib; do
@@ -187,7 +191,7 @@ check_windows_transcribe() {
   for lib in ggml-vulkan.lib vulkan-1.lib; do
     if [ ! -f "$lib_dir/$lib" ]; then
       echo "build.sh: missing $lib_dir/$lib for Windows (CPU-only transcribe.cpp bundle detected)." >&2
-      echo "build.sh: libs/hex_host/package.blood links the Vulkan + CPU bundle and delay-loads vulkan-1.dll so one binary also runs on CPU-only PCs." >&2
+      echo "build.sh: libs/hex/host/package.blood links the Vulkan + CPU bundle and delay-loads vulkan-1.dll so one binary also runs on CPU-only PCs." >&2
       echo "build.sh: install or rebuild with: $hint" >&2
       exit 1
     fi
@@ -224,13 +228,28 @@ find_windows_sdk_include() {
   return 1
 }
 
+# Pick the newest binary-compatible v14x CRT redist folder (e.g. VC143 for VS 2022,
+# VC145 for VS 2026) containing vcruntime140.dll under a single MSVC redist version dir.
+pick_windows_vc_crt_dir() {
+  local ver_dir="${1%/}" crt latest=""
+  [ -d "$ver_dir/x64" ] || return 1
+  while IFS= read -r crt; do
+    if [ -f "$crt/vcruntime140.dll" ]; then
+      latest="$crt"
+    fi
+  done < <(find "$ver_dir/x64" -mindepth 1 -maxdepth 1 -type d -name 'Microsoft.VC14[3-9].CRT' | sort -V)
+  if [ -n "$latest" ]; then
+    printf '%s\n' "$latest"
+    return 0
+  fi
+  return 1
+}
+
 find_windows_vc_redist_dir() {
-  local pf86 pf vswhere vs_dir redist_root cand latest=""
+  local pf86 pf vswhere vs_dir redist_root cand crt latest=""
   if [ -n "${VCToolsRedistDir:-}" ]; then
-    cand="$(cygpath -u "$VCToolsRedistDir")"
-    cand="${cand%/}/x64/Microsoft.VC143.CRT"
-    if [ -f "$cand/vcruntime140.dll" ]; then
-      printf '%s\n' "$cand"
+    if crt="$(pick_windows_vc_crt_dir "$(cygpath -u "$VCToolsRedistDir")")"; then
+      printf '%s\n' "$crt"
       return 0
     fi
   fi
@@ -254,8 +273,8 @@ find_windows_vc_redist_dir() {
     [ -d "$redist_root" ] || continue
     latest=""
     while IFS= read -r cand; do
-      if [ -f "$cand/x64/Microsoft.VC143.CRT/vcruntime140.dll" ]; then
-        latest="$cand/x64/Microsoft.VC143.CRT"
+      if crt="$(pick_windows_vc_crt_dir "$cand")"; then
+        latest="$crt"
       fi
     done < <(find "$redist_root" -mindepth 1 -maxdepth 1 -type d | sort -V)
     if [ -n "$latest" ]; then
@@ -295,136 +314,6 @@ if hex_is_windows; then
   export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1700000000}"
 fi
 
-sh_single_quote() {
-  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
-}
-
-clang_major_version() {
-  "$1" -dumpversion 2>/dev/null | cut -d. -f1
-}
-
-# pkg/ui/linux/shaders_wgsl.h uses C23 #embed, which requires Clang 19+.
-pick_linux_clang() {
-  local cand maj
-  for cand in clang clang-24 clang-23 clang-22 clang-21 clang-20 clang-19; do
-    if command -v "$cand" >/dev/null 2>&1; then
-      maj="$(clang_major_version "$cand")"
-      case "$maj" in
-        ''|*[!0-9]*) ;;
-        *)
-          if [ "$maj" -ge 19 ]; then
-            command -v "$cand"
-            return 0
-          fi
-          ;;
-      esac
-    fi
-  done
-  if command -v clang >/dev/null 2>&1; then
-    echo "build.sh: warning — clang $(clang -dumpversion 2>/dev/null || echo unknown) is older than 19; pkg/ui/linux wgpu shaders require Clang 19+ for C23 #embed (set BLOOD_HEX_NO_WGPU=1 for a headless-test-only build)." >&2
-    command -v clang
-    return 0
-  fi
-  echo "build.sh: clang 19+ is required to build on Linux" >&2
-  return 1
-}
-
-WGPU_CC_INJECTED=0
-WGPU_STAGED_SO=""
-setup_linux_wgpu_cc() {
-  if [ -n "${BLOOD_CC:-}" ]; then
-    return 0
-  fi
-  local wgpu_ver="" wgpu_prefix="" use_wgpu=0 has_ggml_vulkan=0
-  local real_cc wrapper tmp_wrapper q_cc q_prefix
-  if [ "${BLOOD_HEX_NO_WGPU:-0}" != "1" ]; then
-    wgpu_ver="$(bash "$ROOT/scripts/install-toolchain.sh" --print-wgpu-version)"
-    wgpu_prefix="$ROOT/.toolchain/wgpu-native-${wgpu_ver}"
-    if [ -d "$wgpu_prefix/include/webgpu" ]; then
-      use_wgpu=1
-    fi
-  fi
-  if [ -f "$ROOT/libs/hex_host/vendor/transcribe/lib/libggml-vulkan.a" ]; then
-    has_ggml_vulkan=1
-  fi
-  if [ "$use_wgpu" -eq 0 ] && [ "$has_ggml_vulkan" -eq 0 ]; then
-    return 0
-  fi
-  if [ "$use_wgpu" -eq 1 ]; then
-    real_cc="$(pick_linux_clang)"
-  elif ! real_cc="$(pick_linux_clang 2>/dev/null)"; then
-    real_cc="${CC:-cc}"
-  fi
-  q_cc="$(sh_single_quote "$real_cc")"
-  q_prefix="$(sh_single_quote "$wgpu_prefix")"
-  wrapper="$ROOT/.build/wgpu-cc"
-  tmp_wrapper="$wrapper.tmp.$$"
-  cat > "$tmp_wrapper" <<EOF
-#!/bin/sh
-set -eu
-REAL_CC=${q_cc}
-USE_WGPU=${use_wgpu}
-WGPU_PREFIX=${q_prefix}
-HAS_GGML_VULKAN=${has_ggml_vulkan}
-link=1
-has_ggml=0
-has_ggml_vk=0
-for arg in "\$@"; do
-  case "\$arg" in
-    --version|-dump*|-print-*) exec "\$REAL_CC" "\$@" ;;
-    -c|-E|-S|-fsyntax-only|-M|-MM) link=0 ;;
-    -lggml|*/libggml.a) has_ggml=1 ;;
-    -lggml-vulkan|*/libggml-vulkan.a) has_ggml_vk=1 ;;
-  esac
-done
-if [ "\$#" -eq 1 ] && [ "\$1" = "-v" ]; then
-  exec "\$REAL_CC" "\$@"
-fi
-# Insert -lggml-vulkan -lvulkan right after -lggml (before -lggml-base and -lstdc++) for single-pass GNU ld.
-if [ "\$link" -eq 1 ] && [ "\$HAS_GGML_VULKAN" -eq 1 ] && [ "\$has_ggml" -eq 1 ] && [ "\$has_ggml_vk" -eq 0 ]; then
-  n=\$#
-  i=0
-  while [ "\$i" -lt "\$n" ]; do
-    arg=\$1
-    shift
-    case "\$arg" in
-      -lggml|*/libggml.a) set -- "\$@" "\$arg" -lggml-vulkan -lvulkan ;;
-      *) set -- "\$@" "\$arg" ;;
-    esac
-    i=\$((i + 1))
-  done
-fi
-if [ "\$USE_WGPU" -eq 1 ]; then
-  if [ "\$link" -eq 1 ]; then
-    exec "\$REAL_CC" -DUI_LINUX_HAS_WGPU=1 -I"\$WGPU_PREFIX/include" -Wno-unused-command-line-argument \\
-      -L"\$WGPU_PREFIX/lib" -Wl,-rpath,'\$ORIGIN' -Wl,-rpath,'\$ORIGIN/../lib' "\$@"
-  fi
-  exec "\$REAL_CC" -DUI_LINUX_HAS_WGPU=1 -I"\$WGPU_PREFIX/include" -Wno-unused-command-line-argument "\$@"
-fi
-exec "\$REAL_CC" "\$@"
-EOF
-  chmod +x "$tmp_wrapper"
-  if [ -f "$wrapper" ] && cmp -s "$tmp_wrapper" "$wrapper"; then
-    rm -f "$tmp_wrapper"
-  else
-    mv -f "$tmp_wrapper" "$wrapper"
-  fi
-  if [ "$use_wgpu" -eq 1 ] && [ -f "$wgpu_prefix/lib/libwgpu_native.so" ]; then
-    WGPU_STAGED_SO="$wgpu_prefix/lib/libwgpu_native.so"
-  fi
-  export BLOOD_CC="$wrapper"
-  WGPU_CC_INJECTED=1
-  if [ "$use_wgpu" -eq 1 ] && [ "$has_ggml_vulkan" -eq 1 ]; then
-    echo "build.sh: using wgpu-native $wgpu_ver + ggml-vulkan via $wrapper ($real_cc)"
-  elif [ "$use_wgpu" -eq 1 ]; then
-    echo "build.sh: using wgpu-native $wgpu_ver via $wrapper ($real_cc)"
-  else
-    echo "build.sh: linking ggml-vulkan via $wrapper ($real_cc)"
-  fi
-}
-
-DB="${BLOOD_DB:-${B2_DB:-$ROOT/.blood/store}}"
-BRANCH="${BLOOD_BRANCH:-main}"
 [ -x "$BLOOD" ] || { echo "build.sh: run ./scripts/bootstrap.sh first" >&2; exit 1; }
 
 if [ "$FAST_MODE" != "1" ]; then
@@ -438,19 +327,9 @@ if hex_is_windows; then
   STAGED_BIN="$ROOT/.build/stage/blood-hex.exe"
 fi
 
-# Blood 0.0.23 auto-syncs disk edits on check/test/build; only load when the store is absent.
-# In --fast mode, --stage-only skips eager whole-workspace checking (tests/unused pkgs) and lets
-# the subsequent build check only what hex_cmd.main / hex_dsp.c reach.
-if [ ! -d "$DB" ]; then
-  if [ "$FAST_MODE" = "1" ]; then
-    "$BLOOD" --db "$DB" --store-branch "$BRANCH" load --stage-only "$ROOT"
-  else
-    "$BLOOD" --db "$DB" --store-branch "$BRANCH" load "$ROOT"
-  fi
-fi
-
-# Blood 0.0.23 stores C/ObjC objects content-addressed in $DB/k2-objects/ (keyed by compiler,
-# target, flags, source bytes, and .o.d headers, verified via .o.rcpt), so no manual rm is needed.
+# Blood auto-syncs disk edits in its user-cache store (honoring BLOOD_DB and BLOOD_CACHE_DIR)
+# and stores C/ObjC objects content-addressed (keyed by compiler, target, flags, source bytes,
+# and .o.d headers, verified via .o.rcpt), so no manual load or rm is needed.
 
 if [ "$CDYLIB_ONLY" = "1" ]; then
   if hex_is_windows; then
@@ -463,7 +342,7 @@ if [ "$CDYLIB_ONLY" = "1" ]; then
   fi
   T0="$(hex_now_ms)"
   # Blood 0.0.23 --emit cdylib stamps @rpath/<name> and ad-hoc signs the Mach-O dylib directly.
-  "$BLOOD" --db "$DB" --store-branch "$BRANCH" build hex_dsp.c --emit cdylib ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} -o "$DSP_OUT"
+  "$BLOOD" build hex.dsp.c --emit cdylib ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} -o "$DSP_OUT"
   T1="$(hex_now_ms)"
   echo "build.sh: compiled $DSP_OUT in $((T1 - T0)) ms ($(du -h "$DSP_OUT" | awk '{print $1}'))"
   exit 0
@@ -474,8 +353,8 @@ ACTOOL_LOG=""
 ICON_STAGE=""
 if [ "$HOST_OS" = "Darwin" ]; then
   check_macos_transcribe_arch "$ARCH"
-  # Compile the asset catalog in parallel with blood build hex_cmd.main (independent of .blood/store).
-  # Keep hex_dsp.c sequential after hex_cmd.main: Blood's store rejects concurrent build owners.
+  # Compile the asset catalog in parallel with blood build hex_cmd.main (independent of the Blood store).
+  # Keep hex.dsp.c sequential after hex_cmd.main: Blood's store rejects concurrent build owners.
   if [ -d "$ROOT/resources/AppIcon.icon" ] && xcrun --find actool >/dev/null 2>&1; then
     ICON_STAGE="$ROOT/.build/app-icon"
     ACTOOL_LOG="$ROOT/.build/app-icon.log"
@@ -508,10 +387,10 @@ if hex_is_windows; then
   (
     export _LINK_="/DELAYLOAD:vulkan-1.dll"
     export MSYS2_ENV_CONV_EXCL="${MSYS2_ENV_CONV_EXCL:+$MSYS2_ENV_CONV_EXCL;}_LINK_"
-    "$BLOOD" --db "$DB" --store-branch "$BRANCH" build hex_cmd.main ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} -o "$STAGED_BIN"
+    "$BLOOD" build hex_cmd.main ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} -o "$STAGED_BIN"
   )
 else
-  "$BLOOD" --db "$DB" --store-branch "$BRANCH" build hex_cmd.main ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} -o "$STAGED_BIN"
+  "$BLOOD" build hex_cmd.main ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} -o "$STAGED_BIN"
 fi
 T1="$(hex_now_ms)"
 echo "build.sh: compiled $STAGED_BIN in $((T1 - T0)) ms ($(du -h "$STAGED_BIN" | awk '{print $1}'))"
@@ -525,7 +404,7 @@ if [ "$HOST_OS" = "Linux" ]; then
     unset BLOOD_CC
   fi
   DSP_OUT="$ROOT/.build/libhex_dsp.so"
-  "$BLOOD" --db "$DB" --store-branch "$BRANCH" build hex_dsp.c --emit cdylib -o "$DSP_OUT"
+  "$BLOOD" build hex.dsp.c --emit cdylib -o "$DSP_OUT"
   LIN_RES="$ROOT/.build/resources"
   rm -rf "$LIN_RES"
   mkdir -p "$LIN_RES/shaders"
@@ -565,22 +444,11 @@ if hex_is_windows; then
   unset _LINK_ || true
   DSP_OUT="$ROOT/.build/hex_dsp.dll"
   T0_DSP="$(hex_now_ms)"
-  "$BLOOD" --db "$DB" --store-branch "$BRANCH" build hex_dsp.c --emit cdylib -o "$DSP_OUT"
+  "$BLOOD" build hex.dsp.c --emit cdylib -o "$DSP_OUT"
   T1_DSP="$(hex_now_ms)"
   echo "build.sh: compiled $DSP_OUT in $((T1_DSP - T0_DSP)) ms ($(du -h "$DSP_OUT" | awk '{print $1}'))"
 
-  CC="${BLOOD_CC:-clang}"
-  case "$CC" in
-    [A-Za-z]:*|*\\*) CC="$(cygpath -u "$CC")" ;;
-  esac
-  CC_RESOLVED="$(command -v "$CC" 2>/dev/null || true)"
-  if [ -z "$CC_RESOLVED" ] && [ -x "$CC" ]; then
-    CC_RESOLVED="$CC"
-  fi
-  if [ -z "$CC_RESOLVED" ]; then
-    echo "build.sh: clang not found ($CC); put LLVM clang on PATH or set BLOOD_CC." >&2
-    exit 1
-  fi
+  CC_RESOLVED="$(pick_windows_clang)"
   CC_DIR="$(cd "$(dirname "$CC_RESOLVED")" && pwd)"
 
   WIN_TOOL_CFLAGS=(
@@ -689,7 +557,7 @@ if hex_is_windows; then
       done
       echo "build.sh: bundled app-local MSVC CRT (${COPIED_CRT[*]}) from $REDIST_DIR"
     else
-      echo "build.sh: note: MSVC VC143 CRT redist not found; target PCs need the Microsoft Visual C++ 2015-2022 x64 Redistributable." >&2
+      echo "build.sh: note: MSVC VC14x CRT redist not found; target PCs need the latest Microsoft Visual C++ v14 x64 Redistributable." >&2
     fi
   fi
 
@@ -707,15 +575,15 @@ rm -rf "$APP_DIR"
 DSP_OUT="$ROOT/.build/libhex_dsp.dylib"
 if [ "$HOST_OS" = "Darwin" ]; then
   T0_DSP="$(hex_now_ms)"
-  "$BLOOD" --db "$DB" --store-branch "$BRANCH" build hex_dsp.c --emit cdylib ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} -o "$DSP_OUT"
+  "$BLOOD" build hex.dsp.c --emit cdylib ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} -o "$DSP_OUT"
   T1_DSP="$(hex_now_ms)"
   echo "build.sh: compiled $DSP_OUT in $((T1_DSP - T0_DSP)) ms ($(du -h "$DSP_OUT" | awk '{print $1}'))"
 fi
 
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$APP_DIR/Contents/Frameworks"
 cp "$ROOT/shaders/hex_hud.metal" "$ROOT/shaders/keycap.metal" "$ROOT/shaders/app_icon.metal" "$ROOT/pkg/ui/mac/"{ui_types,shaders}.metal.inc "$APP_DIR/Contents/Resources/"
-if [ -d "$ROOT/libs/hex_host/vendor/transcribe/metallib" ]; then
-  for mtl in "$ROOT/libs/hex_host/vendor/transcribe/metallib/"*.metallib; do
+if [ -d "$ROOT/libs/hex/host/vendor/transcribe/metallib" ]; then
+  for mtl in "$ROOT/libs/hex/host/vendor/transcribe/metallib/"*.metallib; do
     [ -f "$mtl" ] || continue
     cp -f "$mtl" "$APP_DIR/Contents/Resources/"
   done
@@ -763,6 +631,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>${BUNDLE_ID}</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>${APP_NAME}</string>
+  <key>CFBundleAlternateNames</key><array><string>Blood Hex</string><string>Hex</string></array>
+  <key>MDItemKeywords</key><string>Blood Hex,Hex,voice dictation,transcription</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${SHORT_VER}</string>
   <key>CFBundleVersion</key><string>${BUILD_NUMBER}</string>

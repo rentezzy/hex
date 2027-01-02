@@ -1,6 +1,6 @@
 /// CLI subcommands (`blood-hex --meetings <list|show|search|transcribe-tracks|import|import-hex|speaker|rename|delete|prompt|mcp>`)
 /// and control-socket `meeting ...` formatters.
-/// Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+/// Calls `host_*` wrappers only; zero direct `hex.host.*` calls.
 namespace hex
 
 priv fn format_meetings_list_json(meetings: [LoadedMeeting], limit: u64, now_ms: u64) -> str {
@@ -104,7 +104,7 @@ priv fn format_meeting_search_human(hits: [MeetingSearchHit]) -> str {
 }
 
 /// Moves a meeting folder (and its exported Markdown copy if present) to the macOS Trash.
-priv fn trash_meeting_by_loaded(m: LoadedMeeting) -> Result<str, str> needs { std.sys.Fs, hex_host.PasteHost } {
+priv fn trash_meeting_by_loaded(m: LoadedMeeting) -> Result<str, str> needs { std.sys.Fs, hex.host.PasteHost } {
     let disk = read_meeting_manifest(m.dir)?
     if m.in_progress || m.manifest.status.is_active() || (disk.status.is_active() && meeting_writer_active(m.dir)) {
         return .Err("stop the active recording before deleting it")
@@ -170,7 +170,7 @@ priv fn mcli_write_mcp_line(text: str) -> bool needs { std.sys.Stdio } {
 }
 
 /// Runs the read-only Meetings MCP JSON-RPC 2.0 server over stdio with a live clock per request.
-priv fn cmd_meeting_mcp_stdio(meetings_root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, hex_host.AsrHost } {
+priv fn cmd_meeting_mcp_stdio(meetings_root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, hex.host.AsrHost } {
     let input = std.bytes.Bytes.new()
     let framer = MmcpLineFramer.new(MMCP_MAX_LINE_BYTES)
     let frames: Vec<MmcpFrame> = []
@@ -283,11 +283,6 @@ priv fn mcli_import_hex_meetings(src_root: str, dst_root: str, copy_audio: bool)
     }
     let imported: u64 = 0
     let skipped: u64 = 0
-    let files: Vec<str> = if copy_audio {
-        ["manifest.json", "transcript.ndjson", "transcript.md", "notes.md", "chapters.json", "system.wav", "microphone.wav"]
-    } else {
-        ["manifest.json", "transcript.ndjson", "transcript.md", "notes.md", "chapters.json"]
-    }
     for ent in entries {
         if !mcli_is_safe_dir_name(ent.name) || !(ent.kind is .Dir) { continue }
         let sdir = "${src_root}/${ent.name}"
@@ -323,23 +318,14 @@ priv fn mcli_import_hex_meetings(src_root: str, dst_root: str, copy_audio: bool)
             continue
         }
         let ok = mcli_copy_file_stream("${sdir}/manifest.json", "${tdir}/manifest.json")
-        if ok {
-            ok = match read_meeting_manifest(tdir) {
-                .Ok(manifest) => manifest.schema_version == 1
-                .Err(_) => false
-            }
+        let imported_manifest: Option<MeetingManifest> = if ok {
+            mcli_sanitize_imported_manifest(tdir)
+        } else {
+            .None
         }
-        if ok {
-            for fname in files {
-                if fname == "manifest.json" { continue }
-                let sp = "${sdir}/${fname}"
-                if meeting_file_exists(sp) {
-                    if !mcli_copy_file_stream(sp, "${tdir}/${fname}") {
-                        ok = false
-                        break
-                    }
-                }
-            }
+        ok = match imported_manifest {
+            .Some(manifest) => mcli_copy_imported_files(sdir, tdir, ent.name, manifest, copy_audio)
+            .None => false
         }
         if ok {
             ok = try {
@@ -366,7 +352,7 @@ priv fn cmd_meetings_cli(
     db_path: str,
     model_path: str,
     flags: MeetingCliFlags,
-) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost } {
+) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost } {
     let use_gpu = flags.use_gpu
     let no_model = flags.no_model
     if sub_args.len() == 0 {
@@ -691,7 +677,7 @@ priv fn cmd_meetings_cli(
             return 2u8
         }
 
-        let rules: Vec<Replacement> = (try {
+        let rules: Vec<hex.core.Replacement> = (try {
             let db = history_open(db_path)?
             defer { bsqlite.Database.close(move db) }
             if export_dir.len() == 0 {

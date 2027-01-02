@@ -1,0 +1,470 @@
+/// `Worker` inspection, settings, async submit/cancel/poll, and synchronous
+/// CLI bridge operations (matching `transcribe_mac.m` and `asr_linux.c`).
+namespace hex.asr
+
+/// Unique process-wide instance identifier for this worker.
+pub fn Worker.id(w: Worker) -> u64 {
+    w.id
+}
+
+pub fn Worker.ready_state(w: Worker) -> ReadyState {
+    ReadyState.from_u64(w.sig.with { s => s.ready_state.load(.Acquire) })
+}
+
+pub fn Worker.supports_streaming(w: Worker) -> bool {
+    w.sig.with { s => s.supports_streaming.load(.Acquire) }
+}
+
+pub fn Worker.caps(w: Worker) -> ModelCaps {
+    std.sync.Shared.with_mutex(w.state) { mut st => st.caps }
+}
+
+pub fn Worker.last_error(w: Worker) -> str {
+    std.sync.Shared.with_mutex(w.state) { mut st => st.last_error.clone() }
+}
+
+pub fn Worker.queued_pcm_bytes(w: Worker) -> u64 {
+    std.sync.Shared.with_mutex(w.state) { mut st => st.queue.queued_pcm_bytes() }
+}
+
+pub fn Worker.vocab_generation(w: Worker) -> u64 {
+    w.sig.with { s => s.vocab_gen.load(.Acquire) }
+}
+
+pub fn Worker.stream_cancelled_upto(w: Worker) -> u64 {
+    w.sig.with { s => s.stream_cancelled_upto.load(.Acquire) }
+}
+
+pub fn Worker.offline_cancelled_upto(w: Worker) -> u64 {
+    w.sig.with { s => s.offline_cancelled_upto.load(.Acquire) }
+}
+
+/// Returns `(job_id, is_stream)` for the currently executing job, if any.
+pub fn Worker.active_job(w: Worker) -> Option<(u64, bool)> {
+    std.sync.Shared.with_mutex(w.state) { mut st =>
+        if st.active_job_id == 0 {
+            .None
+        } else {
+            .Some((st.active_job_id, st.active_is_stream))
+        }
+    }
+}
+
+/// Sets the language code for subsequent runs (`""` or `"auto"` clears it).
+pub fn Worker.set_language(w: Worker, lang: str) {
+    let norm = normalize_language(lang)
+    std.sync.Shared.with_mutex(w.state) { mut st =>
+        st.language = move norm
+    }
+}
+
+/// Replaces the active vocabulary with a pre-packed snapshot. Returns `true` if changed.
+pub fn Worker.set_packed_vocabulary(w: Worker, move packed: PackedVocab) -> bool {
+    let h = packed.content_hash()
+    std.sync.Shared.with_mutex(w.state) { mut st =>
+        if h == st.vocab_hash && st.vocab == packed {
+            false
+        } else {
+            st.vocab = move packed
+            st.vocab_hash = h
+            st.vocab_tsv_valid = false
+            st.vocab_tsv_bytes.clear()
+            st.vocab_tsv_hash = 0
+            st.vocab_gen += 1
+            let g = st.vocab_gen
+            w.sig.with { s => s.vocab_gen.store(g, .Release) }
+            true
+        }
+    }
+}
+
+/// Replaces the active vocabulary from a structured `VocabSet` (no TSV round-trip).
+/// Returns `true` if the packed vocabulary changed.
+pub fn Worker.set_vocabulary(w: Worker, vocab: VocabSet) -> bool {
+    w.set_packed_vocabulary(vocab.pack())
+}
+
+/// Clears the active vocabulary. Returns `true` if a non-empty vocabulary was cleared.
+pub fn Worker.clear_vocabulary(w: Worker) -> bool {
+    w.set_packed_vocabulary(PackedVocab.empty())
+}
+
+/// Parses and installs a TSV vocabulary with FNV-1a + byte-equality dedup.
+/// Parsing runs outside the lock. Returns `true` if the TSV changed.
+pub fn Worker.set_vocabulary_tsv(w: Worker, tsv: [u8]) -> bool {
+    let h = fnv1a_64(tsv)
+    let same = std.sync.Shared.with_mutex(w.state) { mut st =>
+        st.vocab_tsv_valid &&
+            tsv.len() == st.vocab_tsv_bytes.len() &&
+            h == st.vocab_tsv_hash &&
+            bytes_eq(st.vocab_tsv_bytes.view_of(), tsv)
+    }
+    if same {
+        return false
+    }
+    let packed = match parse_vocab_tsv(tsv) {
+        .Some(set) => set.pack()
+        .None => PackedVocab.empty()
+    }
+    let ph = packed.content_hash()
+    let raw = Vec.with_capacity_u8(tsv.len())
+    raw.push_bytes(tsv)
+    std.sync.Shared.with_mutex(w.state) { mut st =>
+        st.vocab = move packed
+        st.vocab_hash = ph
+        st.vocab_tsv_valid = true
+        st.vocab_tsv_hash = h
+        st.vocab_tsv_bytes = move raw
+        st.vocab_gen += 1
+        let g = st.vocab_gen
+        w.sig.with { s => s.vocab_gen.store(g, .Release) }
+    }
+    true
+}
+
+
+priv fn enqueue_worker_job(
+    w: Worker,
+    kind: JobKind,
+    job_id: u64,
+    pcm: [f32],
+) -> bool needs { std.sys.Clock } {
+    if !(kind is .LoadModel) && w.ready_state() is .Failed {
+        return false
+    }
+    let now_ns = std.sys.Clock.now()
+    let .Some(job) = prepare_job(kind, job_id, pcm, now_ns, w.max_pcm_bytes) else {
+        return false
+    }
+    let (accepted, wake) = std.sync.Shared.with_mutex(w.state) { mut st =>
+        if !st.queue.enqueue_owned(move job) {
+            (false, false)
+        } else if st.waiter_parked {
+            st.waiter_parked = false
+            (true, true)
+        } else {
+            (true, false)
+        }
+    }
+    if wake {
+        let _ = w.wake_tx.try_send(1u8)
+    }
+    accepted
+}
+
+/// Submits an asynchronous offline transcription job (rejects empty PCM).
+pub fn Worker.submit_offline(w: Worker, job_id: u64, pcm: [f32]) -> bool needs { std.sys.Clock } {
+    if pcm.is_empty() || pcm.len() > MAX_SYNC_PCM_SAMPLES {
+        return false
+    }
+    enqueue_worker_job(w, .Offline, job_id, pcm)
+}
+
+/// Submits an asynchronous offline transcription job requesting timestamps.
+pub fn Worker.submit_offline_timed(w: Worker, job_id: u64, pcm: [f32]) -> bool needs { std.sys.Clock } {
+    if pcm.is_empty() || pcm.len() > MAX_SYNC_PCM_SAMPLES {
+        return false
+    }
+    enqueue_worker_job(w, .OfflineTimed, job_id, pcm)
+}
+
+/// Submits an asynchronous streaming-session begin job.
+pub fn Worker.submit_stream_begin(w: Worker, job_id: u64) -> bool needs { std.sys.Clock } {
+    enqueue_worker_job(w, .StreamBegin, job_id, [])
+}
+
+/// Submits an asynchronous streaming PCM chunk (rejects empty PCM).
+/// Contiguous feeds for the same `job_id` coalesce on dequeue.
+pub fn Worker.submit_stream_feed(w: Worker, job_id: u64, pcm: [f32]) -> bool needs { std.sys.Clock } {
+    if pcm.is_empty() || pcm.len() > MAX_SYNC_PCM_SAMPLES {
+        return false
+    }
+    enqueue_worker_job(w, .StreamFeed, job_id, pcm)
+}
+
+/// Submits an asynchronous streaming-session finalize job.
+pub fn Worker.submit_stream_finalize(w: Worker, job_id: u64) -> bool needs { std.sys.Clock } {
+    enqueue_worker_job(w, .StreamFinalize, job_id, [])
+}
+
+priv fn apply_cancel(w: Worker, stream_only: bool, upto: u64) needs { Engine } {
+    std.sync.Shared.with_mutex(w.state) { mut st =>
+        if upto > st.stream_cancelled_upto {
+            st.stream_cancelled_upto = upto
+        }
+        if !stream_only && upto > st.offline_cancelled_upto {
+            st.offline_cancelled_upto = upto
+        }
+        w.sig.with { s =>
+            bump_atomic_max(s.stream_cancelled_upto, upto)
+            if !stream_only {
+                bump_atomic_max(s.offline_cancelled_upto, upto)
+            }
+        }
+        let _ = st.queue.prune(stream_only, upto)
+        if st.active_handle != 0 && job_cancelled_locked(st, st.active_is_stream, st.active_job_id) {
+            Engine.set_abort(st.active_handle, true)
+        }
+    }
+}
+
+/// Cancels pending and in-flight streaming jobs with `0 < id <= job_id`.
+/// Offline and timed-offline jobs (and staged timings) are preserved.
+pub fn Worker.cancel_stream(w: Worker, job_id: u64) needs { Engine } {
+    apply_cancel(w, true, job_id)
+}
+
+/// Cancels all pending and in-flight jobs (stream and offline) with `0 < id <= job_id`,
+/// and clears any staged timings sidecar with `0 < id <= job_id`.
+pub fn Worker.cancel(w: Worker, job_id: u64) needs { Engine } {
+    apply_cancel(w, false, job_id)
+}
+
+/// Signals `set_abort` if a post-load Vulkan prewarm pass is currently running,
+/// leaving real offline and streaming jobs untouched.
+pub fn Worker.abort_prewarm(w: Worker) needs { Engine } {
+    std.sync.Shared.with_mutex(w.state) { mut st =>
+        if st.active_is_prewarm && st.active_handle != 0 {
+            Engine.set_abort(st.active_handle, true)
+        }
+    }
+}
+
+/// Polls the next published result (lock-free fast path when empty).
+pub fn Worker.poll(w: Worker) -> Option<AsrResult> needs { std.sys.Clock } {
+    let any = w.sig.with { s => s.has_result.load(.Acquire) }
+    if !any {
+        return .None
+    }
+    std.sync.Shared.with_mutex(w.state) { mut st =>
+        let res = st.queue.poll(std.sys.Clock.now())
+        if !st.queue.has_result() {
+            w.sig.with { s => s.has_result.store(false, .Release) }
+        }
+        res
+    }
+}
+
+/// Consumes and returns the staged timings TSV for `job_id`, if present.
+pub fn Worker.take_timings(w: Worker, job_id: u64) -> Option<str> {
+    if job_id == 0 {
+        return .None
+    }
+    std.sync.Shared.with_mutex(w.state) { mut st =>
+        st.queue.take_timings(job_id)
+    }
+}
+
+/// Clones the worker's `state` and `session` references so callers can release
+/// an outer slot mutex before executing a blocking synchronous `Engine` call.
+/// `Worker.close` aborts active runs, waits on `session`, and zeroes the
+/// backend handle, so a handle acquired before close stays safe to use.
+pub fn Worker.sync_handle(w: Worker) -> SyncHandle {
+    SyncHandle { state: w.state.share(), session: w.session.share(), sig: w.sig.share() }
+}
+
+/// Releases the shared references held by an `SyncHandle`.
+pub fn SyncHandle.release(move h: SyncHandle) {
+    let SyncHandle { state, session, sig } = move h
+    std.sync.Shared.release_mutex(move state)
+    std.sync.Shared.release_mutex(move session)
+    std.sync.Shared.release(move sig)
+}
+
+priv fn record_sync_error(
+    state: std.sync.Shared<std.sync.Mutex<SharedState>>,
+    kind: ErrorKind,
+    move msg: str,
+) -> Error {
+    set_last_error(state, msg)
+    Error.with_kind(kind, move msg)
+}
+
+priv fn begin_sync_stream_op(
+    state: std.sync.Shared<std.sync.Mutex<SharedState>>,
+    handle: u64,
+    op: str,
+) -> Result<(), Error> needs { Engine } {
+    if handle == 0 {
+        return .Err(record_sync_error(state, .NotLoaded, "model not ready"))
+    }
+    if !begin_active_job(state, handle, true, std.u64.MAX) {
+        return .Err(record_sync_error(state, .Cancelled, "$op: aborted"))
+    }
+    .Ok(())
+}
+
+priv fn run_offline_clean(
+    state: std.sync.Shared<std.sync.Mutex<SharedState>>,
+    session: std.sync.Shared<std.sync.Mutex<SessionSlot>>,
+    sig: std.sync.Shared<WorkerSignals>,
+    pcm: [f32],
+) -> Result<str, Error> needs { Engine } {
+    std.sync.Shared.with_mutex(session) { mut slot =>
+        // `u64.MAX` isolates sync calls from prior async cancels while still
+        // allowing `cancel(u64.MAX)` / `request_stop` to abort them.
+        match transcribe_with_recovery(state, sig, mut slot, pcm, false, std.u64.MAX) {
+            .NotReady => .Err(record_sync_error(state, .NotLoaded, "model not ready"))
+            .Cancelled => .Err(record_sync_error(state, .Cancelled, "transcribe_run: aborted"))
+            .Done(outcome) => match move outcome {
+                .Ok(out) => .Ok(out.text)
+                .Aborted => .Err(record_sync_error(state, .Cancelled, "transcribe_run: aborted"))
+                .Err(err) => .Err(record_sync_error(state, err.kind, "transcribe_run: ${err.message}"))
+            }
+        }
+    }
+}
+
+priv fn run_offline_on(
+    state: std.sync.Shared<std.sync.Mutex<SharedState>>,
+    session: std.sync.Shared<std.sync.Mutex<SessionSlot>>,
+    sig: std.sync.Shared<WorkerSignals>,
+    pcm: [f32],
+) -> Result<str, Error> needs { Engine } {
+    if pcm.is_empty() || pcm.len() > MAX_SYNC_PCM_SAMPLES {
+        return .Err(Error.with_kind(.InvalidInput, "invalid pcm"))
+    }
+    if has_nonfinite_pcm(pcm) {
+        let clean = sanitize_pcm(pcm)
+        run_offline_clean(state, session, sig, clean.view_of())
+    } else {
+        run_offline_clean(state, session, sig, pcm)
+    }
+}
+
+priv fn stream_begin_on(
+    state: std.sync.Shared<std.sync.Mutex<SharedState>>,
+    session: std.sync.Shared<std.sync.Mutex<SessionSlot>>,
+    sig: std.sync.Shared<WorkerSignals>,
+) -> Result<(), Error> needs { Engine } {
+    std.sync.Shared.with_mutex(session) { mut slot =>
+        match stream_begin_with_recovery(state, sig, mut slot, std.u64.MAX) {
+            .Done(res) => match move res {
+                .Ok(()) => .Ok(())
+                .Err(err) => .Err(record_sync_error(state, err.kind, "transcribe_stream_begin: ${err.message}"))
+            }
+            .ReloadFailed(err) => .Err(record_sync_error(state, err.kind, "transcribe_stream_begin: ${err.message}"))
+            .NotReady => .Err(record_sync_error(state, .NotLoaded, "model not ready"))
+            .Cancelled => .Err(record_sync_error(state, .Cancelled, "transcribe_stream_begin: aborted"))
+        }
+    }
+}
+
+priv fn stream_feed_clean(
+    state: std.sync.Shared<std.sync.Mutex<SharedState>>,
+    session: std.sync.Shared<std.sync.Mutex<SessionSlot>>,
+    pcm: [f32],
+) -> Result<str, Error> needs { Engine } {
+    std.sync.Shared.with_mutex(session) { mut slot =>
+        if begin_sync_stream_op(state, slot.handle, "transcribe_stream_feed") is .Err(err) {
+            return .Err(move err)
+        }
+        let res = Engine.stream_feed(slot.handle, pcm)
+        let out: Result<str, Error> = match move res {
+            .Ok(upd) => .Ok(upd.text ?? "")
+            .Err(err) => {
+                let _ = note_backend_error(mut slot, err)
+                Engine.stream_reset(slot.handle)
+                .Err(record_sync_error(state, err.kind, "transcribe_stream_feed: ${err.message}"))
+            }
+        }
+        end_active_job(state)
+        out
+    }
+}
+
+priv fn stream_feed_on(
+    state: std.sync.Shared<std.sync.Mutex<SharedState>>,
+    session: std.sync.Shared<std.sync.Mutex<SessionSlot>>,
+    pcm: [f32],
+) -> Result<str, Error> needs { Engine } {
+    if pcm.is_empty() || pcm.len() > MAX_SYNC_PCM_SAMPLES {
+        return .Err(Error.with_kind(.InvalidInput, "invalid pcm"))
+    }
+    if has_nonfinite_pcm(pcm) {
+        let clean = sanitize_pcm(pcm)
+        stream_feed_clean(state, session, clean.view_of())
+    } else {
+        stream_feed_clean(state, session, pcm)
+    }
+}
+
+priv fn stream_finalize_on(
+    state: std.sync.Shared<std.sync.Mutex<SharedState>>,
+    session: std.sync.Shared<std.sync.Mutex<SessionSlot>>,
+) -> Result<str, Error> needs { Engine } {
+    std.sync.Shared.with_mutex(session) { mut slot =>
+        if begin_sync_stream_op(state, slot.handle, "transcribe_stream_finalize") is .Err(err) {
+            return .Err(move err)
+        }
+        let res = Engine.stream_finish(slot.handle)
+        Engine.stream_reset(slot.handle)
+        end_active_job(state)
+        match move res {
+            .Ok(txt) => .Ok(move txt)
+            .Err(err) => {
+                let _ = note_backend_error(mut slot, err)
+                .Err(record_sync_error(state, err.kind, "transcribe_stream_finalize: ${err.message}"))
+            }
+        }
+    }
+}
+
+priv fn stream_reset_on(session: std.sync.Shared<std.sync.Mutex<SessionSlot>>) needs { Engine } {
+    std.sync.Shared.with_mutex(session) { mut slot =>
+        if slot.handle != 0 {
+            Engine.stream_reset(slot.handle)
+        }
+    }
+}
+
+/// Synchronous offline transcription via a shared `SyncHandle`.
+pub fn SyncHandle.run_offline(h: SyncHandle, pcm: [f32]) -> Result<str, Error> needs { Engine } {
+    run_offline_on(h.state, h.session, h.sig, pcm)
+}
+
+/// Synchronous streaming-session begin via a shared `SyncHandle`.
+pub fn SyncHandle.stream_begin(h: SyncHandle) -> Result<(), Error> needs { Engine } {
+    stream_begin_on(h.state, h.session, h.sig)
+}
+
+/// Synchronous streaming PCM feed via a shared `SyncHandle`.
+pub fn SyncHandle.stream_feed(h: SyncHandle, pcm: [f32]) -> Result<str, Error> needs { Engine } {
+    stream_feed_on(h.state, h.session, pcm)
+}
+
+/// Synchronous streaming finalize via a shared `SyncHandle`.
+pub fn SyncHandle.stream_finalize(h: SyncHandle) -> Result<str, Error> needs { Engine } {
+    stream_finalize_on(h.state, h.session)
+}
+
+/// Synchronously resets the streaming session via a shared `SyncHandle`.
+pub fn SyncHandle.stream_reset(h: SyncHandle) needs { Engine } {
+    stream_reset_on(h.session)
+}
+
+/// Synchronous offline transcription bridge. Borrows finite PCM in place and
+/// copies only when `NaN`/`±Inf` samples must be replaced with `0.0`.
+pub fn Worker.run_offline(w: Worker, pcm: [f32]) -> Result<str, Error> needs { Engine } {
+    run_offline_on(w.state, w.session, w.sig, pcm)
+}
+
+/// Synchronous streaming-session begin bridge.
+pub fn Worker.stream_begin(w: Worker) -> Result<(), Error> needs { Engine } {
+    stream_begin_on(w.state, w.session, w.sig)
+}
+
+/// Synchronous streaming PCM feed bridge. Borrows finite PCM in place.
+pub fn Worker.stream_feed(w: Worker, pcm: [f32]) -> Result<str, Error> needs { Engine } {
+    stream_feed_on(w.state, w.session, pcm)
+}
+
+/// Synchronous streaming finalize bridge; always resets the stream to idle.
+pub fn Worker.stream_finalize(w: Worker) -> Result<str, Error> needs { Engine } {
+    stream_finalize_on(w.state, w.session)
+}
+
+/// Synchronously resets the streaming session to idle if a model is loaded.
+pub fn Worker.stream_reset(w: Worker) needs { Engine } {
+    stream_reset_on(w.session)
+}

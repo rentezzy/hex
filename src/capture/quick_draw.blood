@@ -16,7 +16,7 @@ priv fn cap_bar_edge(anchor: Option<HudAnchor>) -> u64 {
 }
 
 /// Remembers the pencil as soon as it's toggled, so it holds however the bar closes.
-priv fn step_capture_pencil(mut app: LiveRuntime, mut db: bsqlite.Database) needs { hex_host.StatusHost, std.sys.Fs } {
+priv fn step_capture_pencil(mut app: LiveRuntime, mut db: bsqlite.Database) needs { hex.host.StatusHost, std.sys.Fs } {
     let .Some(on) = host_picker_pencil() else { return }
     cap_note_pencil(mut app.capture.settings, on, mut db)
 }
@@ -27,27 +27,27 @@ priv fn cap_note_pencil(mut s: CaptureSettings, on: bool, mut db: bsqlite.Databa
     save_setting_quiet(mut db, "capture_pencil", cap_bool_setting_str(on))
 }
 
-/// What becomes of a finished still at `path` (`""` when it was only copied).
-priv fn cap_present_still(mut app: LiveRuntime, path: str) needs { hex_host.StatusHost } {
-    if path.len() == 0 { return }
-    app.capture.disk_cache.invalidate()
-    app.history.captures.needs_refresh = true
-    if app.capture.settings.quick_access {
-        let _ = host_thumb_push(path, CaptureKind.Screenshot.code(), app.capture.settings.stack_corner.code())
+/// Opens quick draw on the shot just taken, which then presents the result when it's done. With nothing
+/// kept, its path only names the pair it may write.
+priv fn cap_open_quick_draw(app: LiveRuntime, out_path: str, local_ms: u64) -> bool needs { hex.host.StatusHost, std.sys.Fs } {
+    let keep = out_path.len() > 0
+    let draw_path = if keep { out_path.clone() } else {
+        capture_unique_path(capture_default_dir(capture_root_dir(app.capture), .Screenshot), .Screenshot, app.capture.settings.format, local_ms)
     }
+    host_quick_draw_open(draw_path, keep)
 }
 
 /// Presents the edited copy after a save, or the original after a close, once quick draw is done with them.
-priv fn cap_poll_quick_draw(mut app: LiveRuntime) needs { hex_host.StatusHost } {
+priv fn cap_poll_quick_draw(mut app: LiveRuntime) needs { hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs } {
     loop {
         let (act, path) = host_quick_draw_poll()
         if act == 0 { break }
-        cap_present_still(mut app, path)
+        cap_finish_still_capture(mut app, StillCaptureOutcome { ok: true, leased: false }, path, 0)
     }
 }
 
 /// Shows or hides the drawing tools over the area being recorded.
-priv fn cap_toggle_rec_draw(mut app: LiveRuntime) needs { hex_host.StatusHost } {
+priv fn cap_toggle_rec_draw(mut app: LiveRuntime, mut io: RecHudIo) needs { hex.host.StatusHost } {
     app.capture.rec_draw_pending = false
     if !app.capture.rec_hud_annot_on {
         if app.annot.result_open {
@@ -55,22 +55,29 @@ priv fn cap_toggle_rec_draw(mut app: LiveRuntime) needs { hex_host.StatusHost } 
             app.annot.result_probe_tok = 0
             app.annot.result_fetch_tok = 0
         }
-        let has_rect = app.capture.rec_hud_rect_w > 0.0 && app.capture.rec_hud_rect_h > 0.0
-        let ax = if has_rect { app.capture.rec_hud_rect_x } else { 0.0 }
-        let ay = if has_rect { app.capture.rec_hud_rect_y } else { 0.0 }
-        let aw = if has_rect { app.capture.rec_hud_rect_w } else { 0.0 }
-        let ah = if has_rect { app.capture.rec_hud_rect_h } else { 0.0 }
-        app.capture.rec_hud_annot_on = host_annot_overlay_open_flags(ax, ay, aw, ah, 4u64)
+        if io.in_memory {
+            app.capture.rec_hud_annot_on = io.annot_ok
+            io.last_annot_open = io.annot_ok
+        } else {
+            let has_rect = app.capture.rec_hud_rect_w > 0.0 && app.capture.rec_hud_rect_h > 0.0
+            let ax = if has_rect { app.capture.rec_hud_rect_x } else { 0.0 }
+            let ay = if has_rect { app.capture.rec_hud_rect_y } else { 0.0 }
+            let aw = if has_rect { app.capture.rec_hud_rect_w } else { 0.0 }
+            let ah = if has_rect { app.capture.rec_hud_rect_h } else { 0.0 }
+            app.capture.rec_hud_annot_on = host_annot_overlay_open_flags(ax, ay, aw, ah, 4u64)
+        }
     } else {
-        host_annot_overlay_close()
+        if io.in_memory { io.last_annot_open = false } else { host_annot_overlay_close() }
         app.capture.rec_hud_annot_on = false
     }
     app.capture.rec_hud_last_flags = std.u64.MAX
 }
 
 /// Brings the drawing tools out once a recording picked with the pencil on is rolling.
-priv fn cap_start_pending_rec_draw(mut app: LiveRuntime) needs { hex_host.StatusHost } {
+priv fn cap_start_pending_rec_draw(mut app: LiveRuntime) needs { hex.host.StatusHost } {
     if !app.capture.rec_draw_pending || !(app.capture.phase is .Recording) { return }
     app.capture.rec_draw_pending = false
-    if !app.capture.rec_hud_annot_on { cap_toggle_rec_draw(mut app) }
+    if app.capture.rec_hud_annot_on { return }
+    let io = RecHudIo {}
+    cap_toggle_rec_draw(mut app, mut io)
 }

@@ -133,7 +133,7 @@ priv fn rec_ease(t: f32, t0: f32, t1: f32) -> f32 {
 @budget(max_heap_allocs: 0)
 priv fn rec_speech(t: f32) -> f32 {
     if t < 0.0 { return 0.03 }
-    hex_dsp.f32_clamp(demo_voice_level(t) * 1.06, 0.0, 1.0)
+    hex.dsp.f32_clamp(demo_voice_level(t) * 1.06, 0.0, 1.0)
 }
 
 priv fn rec_words_prefix(phrase: str, t: f32, start_s: f32, word_s: f32) -> str {
@@ -261,7 +261,7 @@ priv fn rec_run_hud_pill(
         let pose = sc.motion_pose()
         let base_cy = if is_error { h * 0.64 } else { h * 0.50 }
         let cy = base_cy + pose.dy * scale_mul
-        draw_hud_pill_ex(mut sh.core.fb, sc, style, pal, w * 0.5, cy, scale_mul, pose, 2.0, full, false, 0.0)
+        draw_hud_pill_live(mut sh.core.fb, sc, style, pal, w * 0.5, cy, scale_mul, pose, 2.0, full)
         if is_error && sc.caption_alpha * pose.op > 0.01 {
             let cap_a = ui.clamp01(sc.caption_alpha * pose.op)
             let u = sc.uniforms(2.0)
@@ -323,7 +323,7 @@ priv fn rec_run_hud_motion_grid(
             let q0 = sh.core.fb.quads.len()
             let s0 = sh.core.fb.strokes.len()
             let t0 = sh.core.fb.tris.len()
-            draw_hud_pill_ex(mut sh.core.fb, scopes[k], style, pal, tx + cw * 0.5, ty + ch * 0.43 + pose.dy * 1.18, 1.18, pose, 2.0, tile, false, 0.0)
+            draw_hud_pill_live(mut sh.core.fb, scopes[k], style, pal, tx + cw * 0.5, ty + ch * 0.43 + pose.dy * 1.18, 1.18, pose, 2.0, tile)
             scope_clip_emitted(mut sh.core.fb, q0, s0, t0, tile)
             let tag = if k == 0 { "glass-sonar · UI: Caustic" }
             else if k == 1 { "glass-melt · UI: Zip" }
@@ -367,7 +367,7 @@ priv fn rec_run_hud_heights(
             rec_step_scope_120(mut scopes[k], dt, mode, lvl)
             let cx = col_w * (k.to_f32() + 0.5)
             let pose = scopes[k].motion_pose()
-            draw_hud_pill_ex(mut sh.core.fb, scopes[k], style, pal, cx, h * 0.45 + pose.dy * 1.38, 1.38, pose, 2.0, full, false, 0.0)
+            draw_hud_pill_live(mut sh.core.fb, scopes[k], style, pal, cx, h * 0.45 + pose.dy * 1.38, 1.38, pose, 2.0, full)
             push_text(mut sh.core.fb, mut tb, ui.Rect.new(cx - 80.0, h - 30.0, 160.0, 14.0), full, labels[k], 8.8, ui.FACE_TABULAR_MONO, TEXT_ALIGN_CENTER, lbl_pal.ink_muted)
         }
         if !rec_save_frame(mut sh, tb.view_of(), dir, i) { return false }
@@ -375,9 +375,15 @@ priv fn rec_run_hud_heights(
     true
 }
 
+@derive(Copy, Eq)
+priv struct RecHudWordsStyle {
+    light: bool
+    shader_ready: bool
+}
+
 priv fn rec_run_hud_words(
     mut sh: ui.Window, dir: str, scene: str, frames: u64, dt: f32,
-    w: f32, h: f32, light: bool, shader_ready: bool,
+    w: f32, h: f32, style: RecHudWordsStyle,
 ) -> bool needs { ui.WindowHost, std.sys.Stdio } {
     let pal = Palette.dark()
     let full = ui.Rect.new(0.0, 0.0, w, h)
@@ -450,7 +456,7 @@ priv fn rec_run_hud_words(
         orb.step_words(dt, sc.input_level, cap.words.len() > 0 && !tucking)
         if tucking {
             let moving = tuck_w.step(LIVE_CAP_H, APPEARANCE_TUCK_OMEGA, dt)
-            cap.capsule_w = hex_dsp.f32_clamp(tuck_w.x, LIVE_CAP_H, max_cap_w)
+            cap.capsule_w = hex.dsp.f32_clamp(tuck_w.x, LIVE_CAP_H, max_cap_w)
             if !moving || cap.capsule_w <= LIVE_CAP_H + 0.25 {
                 tucking = false
                 cap.clear()
@@ -499,15 +505,15 @@ priv fn rec_run_hud_words(
         sh.core.fb.clear()
         tb.clear()
         let (gc, ga) = if mode is .Processing { (pal.agent_glow, 0.09f32) } else { (pal.pill_rim, 0.10f32) }
-        rec_hud_backdrop(mut sh.core.fb, w, h, light, gc, ga)
+        rec_hud_backdrop(mut sh.core.fb, w, h, style.light, gc, ga)
         if pill_a > 0.004 {
             sh.core.fb.quads.push(ui.engine.quad(uni, full, ui.engine.QUAD_RECT, ui.engine.QUAD_SQUIRCLE, uni.h * 0.5, 0.0, color_with_alpha(pal.pill_fill, 0.88), ui.Color.clear(), 12.0, 4.0, 0.42, pill_a))
-            if shader_ready {
+            if style.shader_ready {
                 let (raw_body, onset, ang) = orb.glass_terms(base, optic_v, optic_p)
                 let body = if mode is .Processing {
                     let ramp = smoothstep_f32(0.0, 0.14, sc.elapsed_s)
                     let breath = (0.22 + 0.18 * (0.5 + 0.5 * std.f32.sin(sc.elapsed_s * 5.0))) * ramp
-                    hex_dsp.f32_max(raw_body, breath)
+                    hex.dsp.f32_max(raw_body, breath)
                 } else {
                     raw_body
                 }
@@ -519,7 +525,7 @@ priv fn rec_run_hud_words(
             }
             if cap.words.len() > 0 {
                 let (cap_a, cphase) = if tucking {
-                    let span = hex_dsp.f32_max(tuck_from_w - LIVE_CAP_H, 1.0)
+                    let span = hex.dsp.f32_max(tuck_from_w - LIVE_CAP_H, 1.0)
                     let k = ui.clamp01((uni.w - LIVE_CAP_H) / span)
                     (k * k * pill_a, CaptionPhase.Finishing)
                 } else if mode is .Processing || mode is .Hidden {
@@ -533,7 +539,7 @@ priv fn rec_run_hud_words(
                 }
             }
             if controls.reveal.x > 0.005 {
-                draw_hud_pill_controls(mut sh.core.fb, mut tb, controls, full, pal, true, shader_ready)
+                draw_hud_pill_controls(mut sh.core.fb, mut tb, controls, full, pal, HudControlsSurface { word_glass: true, shader_ready: style.shader_ready })
             }
         }
         if is_ctrl { rec_draw_cursor(mut sh.core.fb, full, px, py, pdown, palpha) }
@@ -551,7 +557,7 @@ priv fn cmd_headless_record(
     model_path: str,
     hotkey: HotkeyBinding,
     demo: CompanionDemo,
-) -> u8 needs { ui.WindowHost, hex_host.AsrHost, std.sys.Stdio, std.sys.Fs, hex_host.PasteHost, hex_host.StatusHost } {
+) -> u8 needs { ui.WindowHost, hex.host.AsrHost, std.sys.Stdio, std.sys.Fs, hex.host.PasteHost, hex.host.StatusHost } {
     if scene == "list" {
         for s in rec_scene_list() { println(s) }
         return 0u8
@@ -592,7 +598,7 @@ priv fn cmd_headless_record(
         } else if scene == "hud-heights" {
             rec_run_hud_heights(mut sh, out_dir, frames, dt, w.to_f32(), h.to_f32(), style, demo.light)
         } else if scene.starts_with("hud-words-") {
-            rec_run_hud_words(mut sh, out_dir, scene, frames, dt, w.to_f32(), h.to_f32(), demo.light, shader_ready)
+            rec_run_hud_words(mut sh, out_dir, scene, frames, dt, w.to_f32(), h.to_f32(), RecHudWordsStyle { light: demo.light, shader_ready })
         } else {
             rec_run_hud_pill(mut sh, out_dir, scene, frames, dt, w.to_f32(), h.to_f32(), style, demo.light)
         }

@@ -3,13 +3,6 @@
 /// (+ `shortcut_mode` / `double_tap_lock` / `double_tap_only`), and `paste_last_hotkey`.
 namespace hex
 
-priv const HIMP_BIT_DICTATION_PROCESSING: u32 = 65536u32
-priv const HIMP_BIT_DICTATION_HOTKEY: u32 = 131072u32
-priv const HIMP_BIT_SHORTCUT_MODE: u32 = 262144u32
-priv const HIMP_BIT_DOUBLE_TAP_LOCK: u32 = 524288u32
-priv const HIMP_BIT_DOUBLE_TAP_ONLY: u32 = 1048576u32
-priv const HIMP_BIT_PASTE_LAST_HOTKEY: u32 = 2097152u32
-
 priv const HIMP_MAX_MODE_NAME_BYTES: u64 = 128
 priv const HIMP_MAX_SKIPPED_ITEMS: u64 = 32
 priv const HIMP_MAX_SKIPPED_NOTE: u64 = 6
@@ -48,7 +41,7 @@ priv fn himp_collect_str_array(val: std.json.Cursor, mut out: Vec<str>) fails { 
     }
 }
 
-priv fn himp_parse_vocab_entry(val: std.json.Cursor, mut out: Vec<Replacement>) fails { std.json.Bad } {
+priv fn himp_parse_vocab_entry(val: std.json.Cursor, mut out: Vec<hex.core.Replacement>) fails { std.json.Bad } {
     let cur = val
     let saw_term = false
     let term: Option<str> = .None
@@ -79,7 +72,7 @@ priv fn himp_parse_vocab_entry(val: std.json.Cursor, mut out: Vec<Replacement>) 
 }
 
 /// Parses modern Hex `"vocabulary": [ "OpenCode", "Dax", { "term": "...", "sounds_like": [...] } ]`.
-priv fn himp_parse_vocab_array(val: std.json.Cursor, mut out: Vec<Replacement>) fails { std.json.Bad } {
+priv fn himp_parse_vocab_array(val: std.json.Cursor, mut out: Vec<hex.core.Replacement>) fails { std.json.Bad } {
     if !(val.kind()? is .Array) { return }
     let cur = val
     loop {
@@ -98,7 +91,7 @@ priv fn himp_parse_vocab_array(val: std.json.Cursor, mut out: Vec<Replacement>) 
 priv fn himp_mode_id(name: str) -> str {
     let low = std.text.lower(name)
     let bytes: [u8] = low
-    let h = fnv1a_update_bytes(HIMP_FNV1A_OFFSET, bytes)
+    let h = hex.core.fnv1a_update_bytes(HIMP_FNV1A_OFFSET, bytes)
     let digits = "0123456789abcdef"
     let out = "hex3-"
     for i in 0..16u64 {
@@ -110,17 +103,17 @@ priv fn himp_mode_id(name: str) -> str {
 }
 
 /// Appends a unique replacement rule while preserving empty-output deletion rules (e.g. `"um" -> ""`).
-priv fn himp_push_replacement_rule(mut out: Vec<Replacement>, find: str, repl: str) {
+priv fn himp_push_replacement_rule(mut out: Vec<hex.core.Replacement>, find: str, repl: str) {
     let f = find.trim()
     let r = repl.trim()
     if f.len() == 0 { return }
     for ex in out {
         if std.text.eq_fold(ex.find, f) { return }
     }
-    out.push(Replacement { find: f.clone(), replace: r.clone(), whole_word: true })
+    out.push(hex.core.Replacement { find: f.clone(), replace: r.clone(), whole_word: true })
 }
 
-priv fn himp_parse_replacements_array(val: std.json.Cursor, mut out: Vec<Replacement>) fails { std.json.Bad } {
+priv fn himp_parse_replacements_array(val: std.json.Cursor, mut out: Vec<hex.core.Replacement>) fails { std.json.Bad } {
     if !(val.kind()? is .Array) { return }
     let cur = val
     loop {
@@ -176,16 +169,26 @@ priv fn himp_parse_hosts_array(val: std.json.Cursor, mut out: Vec<str>, mut reas
         let cand = if t.starts_with("*.") { t.strip_prefix("*") ?? "" } else { t }
         let host = canonicalize_url_host(cand)
         if host.len() == 0 || host == "." {
-            himp_push_skipped(mut reasons, "site '${format_single_line(t, 48)}'")
+            himp_push_skipped(mut reasons, "site '${hex.core.format_single_line(t, 48)}'")
             continue
         }
         if !out.contains(host) { out.push(host) }
     }
 }
 
-/// Imports built-in Hex 3 transformations (`lowercase`, `spongebob-case`,
-/// `no-trailing-punctuation`). Custom script IDs are skipped and reported because
-/// `hex.config.ts` is not copied during import.
+/// True for a valid built-in or custom `hex.config.ts` transformation ID (`[a-zA-Z0-9._-]`,
+/// 1..=64 bytes, excluding the `none`/`off` sentinel values).
+priv fn himp_is_valid_transform_id(id: str) -> bool {
+    if id.len() == 0 || id.len() > 64 || id == "none" || id == "off" { return false }
+    for i in 0..id.len() {
+        if !scr_valid_id_char(id.byte(i)) { return false }
+    }
+    true
+}
+
+/// Imports built-in and valid custom `hex.config.ts` transformation IDs (Blood Hex reads the
+/// shared `~/.config/hex/hex.config.ts` directly and only executes custom transforms when the
+/// config is active, with its SHA-256 trust gate enforced). Invalid IDs are skipped and reported.
 priv fn himp_parse_transformations(val: std.json.Cursor, mut reasons: Vec<str>) -> str fails { std.json.Bad } {
     if !(val.kind()? is .Array) { return "" }
     let kept: Vec<str> = []
@@ -195,10 +198,10 @@ priv fn himp_parse_transformations(val: std.json.Cursor, mut reasons: Vec<str>) 
         let .Some(raw) = himp_as_str(elem) else { continue }
         let id = raw.trim()
         if id.len() == 0 { continue }
-        if is_builtin_transformation(id) {
+        if himp_is_valid_transform_id(id) {
             if !kept.contains(id) && kept.len() < SCRIPT_MAX_CHAIN { kept.push(id.clone()) }
         } else {
-            himp_push_skipped(mut reasons, "transformation '${format_single_line(id, 48)}'")
+            himp_push_skipped(mut reasons, "transformation '${hex.core.format_single_line(id, 48)}'")
         }
     }
     if kept.len() == 0 { return "" }
@@ -237,7 +240,7 @@ priv fn himp_parse_default_mode(val: std.json.Cursor, mut p: HexImportPreview, m
         if f.key_eq("replacements") {
             himp_parse_replacements_array(f.value, mut p.replacements)?
         } else if f.key_eq("vocabulary") {
-            himp_parse_vocab_array(f.value, mut st.vocab_reps)?
+            himp_parse_vocab_terms(f.value, mut st.vocab_terms)?
         } else if f.key_eq("transformations") {
             let tx = himp_parse_transformations(f.value, mut reasons)?
             if tx.len() > 0 { p.default_transform = .Some(tx) }
@@ -256,15 +259,15 @@ priv fn himp_parse_mode_obj(val: std.json.Cursor, mut p: HexImportPreview) fails
     let name = ""
     let apps: Vec<str> = []
     let hosts: Vec<str> = []
-    let reps: Vec<Replacement> = []
-    let vocab_reps: Vec<Replacement> = []
+    let reps: Vec<hex.core.Replacement> = []
+    let vocab_reps: Vec<hex.core.Replacement> = []
     let transform = ""
     let reasons: Vec<str> = []
     let cur = val
     loop {
         let .Some(f) = cur.next_field()? else { break }
         if f.key_eq("name") {
-            if himp_as_str(f.value) is .Some(s) { name = format_single_line(s.trim(), HIMP_MAX_MODE_NAME_BYTES) }
+            if himp_as_str(f.value) is .Some(s) { name = hex.core.format_single_line(s.trim(), HIMP_MAX_MODE_NAME_BYTES) }
         } else if f.key_eq("applications") {
             himp_parse_apps_array(f.value, mut apps)?
         } else if f.key_eq("browser_hosts") {
@@ -339,6 +342,7 @@ priv fn himp_key_code_from_label(label: str) -> Option<u16> {
     let low = std.text.lower(t)
     let special: Option<u16> = match low {
         "mic" | "microphone" => .Some(KEY_MICROPHONE)
+        "printscreen" | "print screen" | "prtsc" | "print" => .Some(KEY_PRINT_SCREEN)
         "enter" | "return" => .Some(36u16)
         "backspace" => .Some(KEY_BACKSPACE)
         "delete" | "forwarddelete" | "forward delete" => .Some(117u16)
@@ -556,6 +560,8 @@ priv fn himp_handle_modes_hotkey_field(key: str, val: std.json.Cursor, mut p: He
                 .None => himp_push_skipped(mut p.skipped, "dictation_hotkey")
             }
         }
+    } else if key == "extra_dictation_hotkeys" {
+        if himp_take_bit(mut st, HIMP_BIT_EXTRA_DICTATION_HOTKEYS) { himp_parse_extra_dictation_hotkeys(val, mut p)? }
     } else if key == "paste_last_hotkey" {
         if himp_take_bit(mut st, HIMP_BIT_PASTE_LAST_HOTKEY) {
             if val.kind()? is .Null {
@@ -624,9 +630,20 @@ priv fn himp_apply_modes_and_hotkeys(preview: HexImportPreview, mut db: bsqlite.
             }
             .None => default_dictation_modes()
         }
+        let modes_changed = false
         for nm in preview.modes {
-            let seen = for ex in cur {
-                if ex.id == nm.id || std.text.eq_fold(ex.name, nm.name) { break true }
+            let seen = for i in 0..cur.len() {
+                if cur[i].id == nm.id || std.text.eq_fold(cur[i].name, nm.name) {
+                    // Backfill a previously imported Hex 3 mode whose custom transforms were
+                    // skipped on an earlier beta (never touches user-created mode IDs).
+                    if cur[i].id == nm.id && (cur[i].transform.len() == 0 || cur[i].transform == "none")
+                        && nm.transform.len() > 0 && nm.transform != "none"
+                    {
+                        cur[i].transform = nm.transform.clone()
+                        modes_changed = true
+                    }
+                    break true
+                }
             } else { false }
             if seen { continue }
             if cur.len() >= dmd_max_modes {
@@ -635,8 +652,9 @@ priv fn himp_apply_modes_and_hotkeys(preview: HexImportPreview, mut db: bsqlite.
             }
             cur.push(nm.clone())
             res.modes_added += 1
+            modes_changed = true
         }
-        if res.modes_added > 0 {
+        if modes_changed {
             let enc = serialize_dictation_modes(cur.view_of())
             history_set_setting(mut db, "dictation_modes", enc)?
             res.merged_modes = parse_dictation_modes(enc)
@@ -677,17 +695,18 @@ priv fn himp_apply_modes_and_hotkeys(preview: HexImportPreview, mut db: bsqlite.
             }
         }
     }
+    himp_apply_extra_hotkeys(preview, mut db, mut res)?
 }
 
 priv fn himp_sync_live_modes_and_hotkeys(mut app: LiveRuntime, preview: HexImportPreview, applied: HexImportApplied) {
-    if applied.modes_added > 0 {
-        app.paste_picker.modes = []
+    if applied.merged_modes.len() > 0 {
+        app.modes.modes = []
         app.history.modes.modes = []
         for i in 0..applied.merged_modes.len() {
-            app.paste_picker.modes.push(applied.merged_modes[i].clone())
+            app.modes.modes.push(applied.merged_modes[i].clone())
             app.history.modes.modes.push(applied.merged_modes[i].clone())
         }
-        app.paste_picker.custom_modes = true
+        app.modes.custom_modes = true
     }
     if preview.default_transform is .Some(tx) { app.settings.dictation_transform = tx.clone() }
     if applied.hotkey is .Some(b) {
@@ -696,7 +715,7 @@ priv fn himp_sync_live_modes_and_hotkeys(mut app: LiveRuntime, preview: HexImpor
         app.settings.shortcut_key_down = false
         app.settings.binding = b
         app.settings.matcher = HotkeyMatcher.synced(b, active)
-        app.settings.matcher.cancel_any_mode = app.settings.labs.cancel_any_mode
+        sync_matcher_flags(mut app.settings)
     }
     match preview.paste_last_hotkey {
         .Absent => ()
@@ -707,4 +726,5 @@ priv fn himp_sync_live_modes_and_hotkeys(mut app: LiveRuntime, preview: HexImpor
             }
         }
     }
+    himp_sync_live_extra_hotkeys(mut app, applied)
 }

@@ -3,12 +3,13 @@
 /// string slicing or silently replies `"ok"` to unsupported commands.
 namespace hex
 
-priv const CTL_HELP_ERR: str = "err unknown command (state|mode|level|scope|settings|appearance|window|onboarding|preview|screenshot|transcribe|history|delete|clear-history|start|stop|toggle|cancel|reload-shaders|shader-status|quit)\n"
+priv const CTL_HELP_ERR: str = "err unknown command (state|permissions|mode|level|scope|settings|appearance|window|onboarding|preview|screenshot|transcribe|history|delete|clear-history|start|stop|toggle|cancel|reload-shaders|shader-status|quit)\n"
 
 priv enum CtlCommand {
     Quit
     State
     StateJson
+    Permissions
     SettingsJson
     GetSetting { key: str }
     SetSetting { key: str, val: str }
@@ -51,6 +52,8 @@ priv enum CtlCommand {
     MeetingStatus { json: bool }
     MeetingStart { title: Option<str> }
     MeetingStop { expected_id: Option<str> }
+    MeetingCopyLast
+    MeetingSync
     MeetingList { json: bool }
     MeetingShow { target: str, json: bool }
     MeetingSearch { query: str, json: bool }
@@ -85,7 +88,7 @@ priv fn hud_mode_name(m: HudMode) -> str {
 /// Overflow-safe decimal `i64` parser (rejects values outside `[i64::MIN, i64::MAX]`).
 @budget(max_heap_allocs: 0)
 priv fn parse_i64_checked(s: str) -> Option<i64> {
-    let t = s.trim()
+    let t = std.text.trim_view(s)
     if t.len() == 0 { return .None }
     let neg = t.byte(0) == '-'
     let start: u64 = if neg { 1 } else { 0 }
@@ -114,7 +117,7 @@ priv fn parse_i64_checked(s: str) -> Option<i64> {
 /// Strict finite decimal `f32` parser.
 @budget(max_heap_allocs: 0)
 priv fn parse_f32_checked(s: str) -> Option<f32> {
-    let t = s.trim()
+    let t = std.text.trim_view(s)
     if t.len() == 0 { return .None }
     let neg = t.byte(0) == '-'
     let start: u64 = if neg { 1 } else { 0 }
@@ -143,7 +146,7 @@ priv fn parse_f32_checked(s: str) -> Option<f32> {
     }
     if digits == 0 { return .None }
     let val = (if neg { -(int_part + frac_part / frac_div) } else { int_part + frac_part / frac_div }).to_f32()
-    if hex_dsp.f32_is_finite(val) { .Some(val) } else { .None }
+    if hex.dsp.f32_is_finite(val) { .Some(val) } else { .None }
 }
 
 /// Parses a companion window tab slug strictly (returns `.None` on unrecognized strings).
@@ -202,6 +205,7 @@ priv fn parse_ctl_command(raw: str) -> CtlCommand {
     if req == "quit" { return .Quit }
     if req == "state" || req == "inspect" { return .State }
     if req == "state --json" || req == "state json" { return .StateJson }
+    if req == "permissions" { return .Permissions }
     if req == "settings --json" || req == "settings json" { return .SettingsJson }
     if req.starts_with("get ") {
         let k = req[4..req.len()].trim()
@@ -256,6 +260,8 @@ priv fn parse_ctl_command(raw: str) -> CtlCommand {
         let id = req[13..req.len()].trim()
         return .MeetingStop { expected_id: if id.len() > 0 { .Some(id.clone()) } else { .None } }
     }
+    if req == "meeting copy-last" { return .MeetingCopyLast }
+    if req == "meeting sync" { return .MeetingSync }
     if req == "meeting list" { return .MeetingList { json: false } }
     if req == "meeting list --json" { return .MeetingList { json: true } }
     if req == "meeting show" { return .MeetingShow { target: "latest", json: false } }
@@ -357,7 +363,7 @@ priv fn parse_ctl_command(raw: str) -> CtlCommand {
     }
     if req.starts_with("level ") {
         return match parse_f32_checked(req[6..req.len()]) {
-            .Some(v) => .SetLevel { level: hex_dsp.f32_clamp(v, 0.0, 1.0) }
+            .Some(v) => .SetLevel { level: hex.dsp.f32_clamp(v, 0.0, 1.0) }
             .None => .Invalid { message: "err invalid level (expected float 0.0..1.0)\n" }
         }
     }

@@ -5,7 +5,7 @@ namespace hex
 priv const BT_QUIT_NS: u64 = 2_500_000_000
 
 /// Brings the headset in step with the settings and what is recording, before the microphone opens.
-priv fn step_live_bluetooth(mut app: LiveRuntime, capturing: bool, now_ns: u64) needs { hex_host.HfpHost, hex_host.AudioHost } {
+priv fn step_live_bluetooth(mut app: LiveRuntime, capturing: bool, now_ns: u64) needs { hex.host.HfpHost, hex.host.AudioHost } {
     let held = app.media.applied_volume >= 0.0 || app.media.did_mute
     let on_screen = app.history_open && app.history.tab is .General
     provide { LiveHfpHw, LiveAudioDevIo } {
@@ -20,7 +20,7 @@ priv fn step_live_bluetooth(mut app: LiveRuntime, capturing: bool, now_ns: u64) 
 }
 
 /// A queued start gets its headset ready before the start itself opens the microphone.
-priv fn prepare_live_bluetooth_start(mut app: LiveRuntime, events: [Event], now_ns: u64) needs { hex_host.HfpHost, hex_host.AudioHost } {
+priv fn prepare_live_bluetooth_start(mut app: LiveRuntime, events: [Event], now_ns: u64) needs { hex.host.HfpHost, hex.host.AudioHost } {
     if !bt_manages_mic(app.bt) { return }
     for ev in events {
         if ev is Event.StartRequested {
@@ -39,7 +39,7 @@ priv fn clamp_bluetooth_wait_ms(app: LiveRuntime, wait_ms: u64, now_ns: u64) -> 
 }
 
 /// Quitting: closes the stream and lets every headset go, for at most `BT_QUIT_NS`.
-priv fn close_live_bluetooth(mut app: LiveRuntime) needs { hex_host.HfpHost, hex_host.AudioHost, hex_host.AsrHost } {
+priv fn close_live_bluetooth(mut app: LiveRuntime) needs { hex.host.HfpHost, hex.host.AudioHost, hex.host.AsrHost } {
     if !app.bt.armed { return }
     audio_close_idle(mut app.audio)
     let deadline = host_now_ns() + BT_QUIT_NS

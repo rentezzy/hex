@@ -1,0 +1,469 @@
+/// Pure-Blood unit tests for persisting the Recording HUD settings
+/// (`record_kind`, `record_camera`, `record_camera_frame`, `show_clicks`, `show_shortcuts`)
+/// and seeding live Recording HUD runtime state from SQLite.
+namespace hex
+
+test "capture settings: recording HUD fields default, persist under SQLite keys, and normalize" {
+    let def = CaptureSettings {}
+    assert def.record_kind == RecordKind.Area
+    assert def.record_camera == "default"
+    assert def.record_camera_frame == RecordCameraFrame.Circle
+    assert def.show_clicks && def.show_shortcuts
+
+    assert RecordKind.Area.slug() == "area" && RecordKind.Window.slug() == "window" && RecordKind.Screen.slug() == "screen"
+    assert RecordKind.from_code(1) == RecordKind.Window && RecordKind.from_code(9) == RecordKind.Area
+    assert RecordCameraFrame.Circle.slug() == "circle" && RecordCameraFrame.Square.slug() == "square" && RecordCameraFrame.Portrait.slug() == "portrait"
+    assert RecordCameraFrame.from_code(2) == RecordCameraFrame.Portrait && RecordCameraFrame.from_code(7) == RecordCameraFrame.Circle
+    assert cap_normalize_record_camera("  Camera-2 ") == "Camera-2"
+    assert cap_normalize_record_camera("DEFAULT") == "default"
+    assert cap_normalize_record_camera("none") == "default"
+    assert cap_record_camera_uid("default") == ""
+    assert cap_record_camera_uid("cam-7") == "cam-7"
+    assert cap_record_camera_from_uid("") == "default"
+    assert cap_record_camera_from_uid("cam-7") == "cam-7"
+
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let loaded = load_capture_settings(mut db)
+        assert loaded.record_kind == RecordKind.Area
+        assert loaded.record_camera == "default"
+        assert loaded.record_camera_frame == RecordCameraFrame.Circle
+        assert loaded.show_clicks && loaded.show_shortcuts
+
+        let saved = CaptureSettings {
+            record_kind: .Window,
+            record_camera: " Camera-Studio ",
+            record_camera_frame: .Portrait,
+            show_clicks: false,
+            show_shortcuts: false,
+        }
+        save_capture_settings(mut db, saved)?
+        assert history_get_setting(mut db, "capture_record_kind")? == .Some("window")
+        assert history_get_setting(mut db, "capture_record_camera")? == .Some("Camera-Studio")
+        assert history_get_setting(mut db, "capture_record_camera_frame")? == .Some("portrait")
+        assert history_get_setting(mut db, "capture_show_clicks")? == .Some("0")
+        assert history_get_setting(mut db, "capture_show_shortcuts")? == .Some("0")
+
+        let round = load_capture_settings(mut db)
+        assert round.record_kind == RecordKind.Window
+        assert round.record_camera == "Camera-Studio"
+        assert round.record_camera_frame == RecordCameraFrame.Portrait
+        assert !round.show_clicks && !round.show_shortcuts
+
+        // Stale or malformed rows normalize safely on load.
+        history_set_setting(mut db, "capture_record_kind", "bogus")?
+        history_set_setting(mut db, "capture_record_camera", "off")?
+        history_set_setting(mut db, "capture_record_camera_frame", "round")?
+        history_set_setting(mut db, "capture_show_clicks", "maybe")?
+        let norm = load_capture_settings(mut db)
+        assert norm.record_kind == RecordKind.Area
+        assert norm.record_camera == "default"
+        assert norm.record_camera_frame == RecordCameraFrame.Circle
+        assert norm.show_clicks
+        assert !norm.show_shortcuts
+
+        // Switching back to defaults saves the canonical slugs and flags.
+        save_capture_settings(mut db, CaptureSettings {})?
+        assert history_get_setting(mut db, "capture_record_kind")? == .Some("area")
+        assert history_get_setting(mut db, "capture_record_camera")? == .Some("default")
+        assert history_get_setting(mut db, "capture_record_camera_frame")? == .Some("circle")
+        assert history_get_setting(mut db, "capture_show_clicks")? == .Some("1")
+        assert history_get_setting(mut db, "capture_show_shortcuts")? == .Some("1")
+    }
+}
+
+test "capture settings: destination, 1x, copy-only, open-editor, export size and folder persist and normalize" {
+    assert ScreenshotDestination.Off.slug() == "none"
+    assert ScreenshotDestination.Markup.slug() == "markup"
+    assert ScreenshotDestination.Pin.slug() == "pin"
+    assert ScreenshotDestination.Markup.code() == 1 && ScreenshotDestination.from_code(2) == ScreenshotDestination.Pin
+    assert ScreenshotDestination.from_slug(" PIN ") == ScreenshotDestination.Pin
+    assert ScreenshotDestination.try_from_slug("editor") is .None
+    assert ScreenshotDestination.from_slug("editor") == ScreenshotDestination.Off
+
+    assert ExportSize.Original.slug() == "original"
+    assert ExportSize.P1080.slug() == "1080p"
+    assert ExportSize.P720.slug() == "720p"
+    assert ExportSize.P720.code() == 2 && ExportSize.from_code(1) == ExportSize.P1080
+    assert ExportSize.from_slug("720p") == ExportSize.P720
+    assert ExportSize.try_from_slug("4k") is .None
+    assert ExportSize.from_slug("bogus") == ExportSize.Original
+
+    let def = CaptureSettings {}
+    assert !def.copy_only && !def.image_1x && !def.record_open_editor
+    assert def.destination == ScreenshotDestination.Off
+    assert def.export_size == ExportSize.Original
+    assert def.export_folder == ""
+
+    // Legacy copy_only forces still delivery to clipboard only, independent of saved outputs.
+    let legacy = CaptureSettings { copy_only: true, save_file: true, copy_file: false, quick_access: true, destination: ScreenshotDestination.Pin }
+    assert !cap_still_save_file(legacy)
+    assert cap_still_copy_file(legacy)
+    assert !cap_still_quick_access(legacy)
+    assert cap_still_destination(legacy) == ScreenshotDestination.Off
+    let normal = CaptureSettings { save_file: true, copy_file: false, quick_access: true, destination: ScreenshotDestination.Markup }
+    assert cap_still_save_file(normal) && !cap_still_copy_file(normal) && cap_still_quick_access(normal)
+    assert cap_still_destination(normal) == ScreenshotDestination.Markup
+
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let loaded = load_capture_settings(mut db)
+        assert !loaded.copy_only && !loaded.image_1x && !loaded.record_open_editor
+        assert loaded.destination == ScreenshotDestination.Off
+        assert loaded.export_size == ExportSize.Original
+        assert loaded.export_folder == ""
+
+        let saved = CaptureSettings {
+            copy_only: true,
+            image_1x: true,
+            destination: ScreenshotDestination.Pin,
+            record_open_editor: true,
+            export_size: ExportSize.P1080,
+            export_folder: "/tmp/hex-export///",
+        }
+        save_capture_settings(mut db, saved)?
+        assert history_get_setting(mut db, "capture_copy_only")? == .Some("1")
+        assert history_get_setting(mut db, "capture_image_1x")? == .Some("1")
+        assert history_get_setting(mut db, "capture_destination")? == .Some("pin")
+        assert history_get_setting(mut db, "capture_record_open_editor")? == .Some("1")
+        assert history_get_setting(mut db, "capture_export_size")? == .Some("1080p")
+        assert history_get_setting(mut db, "capture_export_folder")? == .Some("/tmp/hex-export")
+
+        let round = load_capture_settings(mut db)
+        assert round.copy_only && round.image_1x && round.record_open_editor
+        assert round.destination == ScreenshotDestination.Pin
+        assert round.export_size == ExportSize.P1080
+        assert round.export_folder == "/tmp/hex-export"
+
+        // Stale or malformed rows normalize safely on load.
+        history_set_setting(mut db, "capture_destination", "editor")?
+        history_set_setting(mut db, "capture_export_size", "4k")?
+        history_set_setting(mut db, "capture_export_folder", "relative/dir")?
+        history_set_setting(mut db, "capture_image_1x", "maybe")?
+        history_set_setting(mut db, "capture_copy_only", "maybe")?
+        history_set_setting(mut db, "capture_record_open_editor", "maybe")?
+        let norm = load_capture_settings(mut db)
+        assert norm.destination == ScreenshotDestination.Off
+        assert norm.export_size == ExportSize.Original
+        assert norm.export_folder == ""
+        assert !norm.image_1x && !norm.copy_only && !norm.record_open_editor
+
+        // Defaults save canonical slugs and flags.
+        save_capture_settings(mut db, CaptureSettings {})?
+        assert history_get_setting(mut db, "capture_copy_only")? == .Some("0")
+        assert history_get_setting(mut db, "capture_image_1x")? == .Some("0")
+        assert history_get_setting(mut db, "capture_destination")? == .Some("none")
+        assert history_get_setting(mut db, "capture_record_open_editor")? == .Some("0")
+        assert history_get_setting(mut db, "capture_export_size")? == .Some("original")
+        assert history_get_setting(mut db, "capture_export_folder")? == .Some("")
+    }
+}
+
+test "capture settings: init_live_capture seeds Recording HUD runtime from persisted settings" {
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        save_capture_settings(mut db, CaptureSettings {
+            record_kind: .Screen,
+            record_camera: "cam-9",
+            record_camera_frame: .Square,
+            show_clicks: false,
+            show_shortcuts: false,
+        })?
+
+        let rt = init_live_capture_for(mut db, "/tmp/base/history.sqlite", false)
+        assert rt.settings.record_kind == RecordKind.Screen
+        assert rt.settings.record_camera == "cam-9"
+        assert rt.settings.record_camera_frame == RecordCameraFrame.Square
+        assert !rt.settings.show_clicks && !rt.settings.show_shortcuts
+        assert rt.rec_hud_mode == RH_MODE_SCREEN
+        assert rt.rec_hud_cam_frame == 1
+        assert rt.rec_hud.cam_uid == "cam-9"
+
+        save_capture_settings(mut db, CaptureSettings {})?
+        let defaults = init_live_capture_for(mut db, "/tmp/base/history.sqlite", false)
+        assert defaults.rec_hud_mode == RH_MODE_AREA
+        assert defaults.rec_hud_cam_frame == 0
+        assert defaults.rec_hud.cam_uid == ""
+    }
+}
+
+test "rec hud: mode, camera, camera frame, and tile visibility toggles persist" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-rh-persist-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.audio.device_uid = "dict-mic"
+        let io = RecHudIo {
+            in_memory: true,
+            disp_id: 4,
+            disp_w: 1440.0,
+            disp_h: 900.0,
+            fake_mic_uids: ["uid-a"],
+            fake_mic_names: ["Mic A"],
+            fake_cam_tsv: "cam-a\tCam A\n",
+        }
+
+        // Entering RecSetup persists the chosen recording kind and restores camera/frame.
+        let _ = cap_handle_picked_record_with(mut app, 4, 10.0, 20.0, 300.0, 200.0, 1u64, false, 1_000, mut io)
+        assert app.capture.settings.record_kind == RecordKind.Area
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SET_MODE, RH_MODE_SCREEN, 1_100, mut io)
+        assert app.capture.settings.record_kind == RecordKind.Screen
+        assert app.capture.settings_dirty
+
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SET_CAM_FRAME, 2, 1_200, mut io)
+        assert app.capture.settings.record_camera_frame == RecordCameraFrame.Portrait
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SELECT_CAM, 1, 1_300, mut io)
+        assert app.capture.settings.record_camera == "cam-a"
+        assert app.capture.rec_hud.cam_uid == "cam-a"
+
+        // Toggling an effect on from a hidden tile also saves showing that tile.
+        app.capture.settings.show_clicks = false
+        app.capture.settings.show_shortcuts = false
+        let hidden_flags = cap_rec_hud_flags(app.capture)
+        assert (hidden_flags & RH_FLAG_SHOW_KEYS_TILE) == 0
+        app.capture.rec_hud_clicks_on = true
+        app.capture.rec_hud_keys_on = true
+        assert cap_rec_effects_flags(app.capture) == 0
+        assert (cap_rec_hud_flags(app.capture) & RH_FLAG_CLICKS_ON) == 0
+        assert (cap_rec_hud_flags(app.capture) & RH_FLAG_KEYS_ON) == 0
+        app.capture.rec_hud_clicks_on = false
+        app.capture.rec_hud_keys_on = false
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_TOGGLE_CLICKS, 0, 1_400, mut io)
+        assert app.capture.settings.show_clicks && app.capture.rec_hud_clicks_on
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_TOGGLE_KEYS, 0, 1_500, mut io)
+        assert app.capture.settings.show_shortcuts && app.capture.rec_hud_keys_on
+        assert (cap_rec_hud_flags(app.capture) & RH_FLAG_SHOW_KEYS_TILE) != 0
+
+        assert persist_live_capture_settings(mut app, mut db)
+        let reloaded = load_capture_settings(mut db)
+        assert reloaded.record_kind == RecordKind.Screen
+        assert reloaded.record_camera == "cam-a"
+        assert reloaded.record_camera_frame == RecordCameraFrame.Portrait
+        assert reloaded.show_clicks && reloaded.show_shortcuts
+
+        // Reset controls restores the saved camera/frame rather than dropping them.
+        cap_reset_rec_controls_with(mut app.capture, mut io)
+        assert app.capture.rec_hud_cam_frame == 2
+        assert app.capture.rec_hud.cam_uid == "cam-a"
+        assert io.last_cam_uid == "cam-a"
+
+        // Explicitly selecting the default camera persists the Rust-compatible "default" value.
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SELECT_CAM, 0, 1_600, mut io)
+        assert app.capture.settings.record_camera == "default"
+        assert app.capture.rec_hud.cam_uid == ""
+        assert persist_live_capture_settings(mut app, mut db)
+        assert load_capture_settings(mut db).record_camera == "default"
+    }
+}
+
+test "capture settings: recording mic device and name default, persist, and normalize" {
+    let def = CaptureSettings {}
+    assert def.record_mic_device == "" && def.record_mic_name == ""
+    assert cap_normalize_record_mic_device("  uid-a ") == "uid-a"
+    assert cap_normalize_record_mic_device("DEFAULT") == ""
+    assert cap_normalize_record_mic_name("  Mic A ") == "Mic A"
+
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        // Databases written before the device keys existed keep their on/off flag.
+        history_set_setting(mut db, "capture_record_mic", "0")?
+        let legacy = load_capture_settings(mut db)
+        assert !legacy.record_mic
+        assert legacy.record_mic_device == "" && legacy.record_mic_name == ""
+
+        save_capture_settings(mut db, CaptureSettings { record_mic: false, record_mic_device: " uid-a ", record_mic_name: " Mic A " })?
+        assert history_get_setting(mut db, "capture_record_mic")? == .Some("0")
+        assert history_get_setting(mut db, "capture_record_mic_device")? == .Some("uid-a")
+        assert history_get_setting(mut db, "capture_record_mic_name")? == .Some("Mic A")
+        let round = load_capture_settings(mut db)
+        assert !round.record_mic
+        assert round.record_mic_device == "uid-a" && round.record_mic_name == "Mic A"
+
+        let rt = init_live_capture_for(mut db, "/tmp/base/history.sqlite", false)
+        assert rt.rec_hud.mic_uid == "uid-a"
+
+        history_set_setting(mut db, "capture_record_mic_device", "bad\nuid")?
+        let long_name = std.text.repeat("m", 257)
+        history_set_setting(mut db, "capture_record_mic_name", long_name)?
+        let norm = load_capture_settings(mut db)
+        assert norm.record_mic_device == "" && norm.record_mic_name == ""
+
+        save_capture_settings(mut db, CaptureSettings {})?
+        assert history_get_setting(mut db, "capture_record_mic")? == .Some("1")
+        assert history_get_setting(mut db, "capture_record_mic_device")? == .Some("")
+        assert history_get_setting(mut db, "capture_record_mic_name")? == .Some("")
+    }
+}
+
+/// Exhaustive ordinal map so adding a `CaptureSetting` variant forces updating
+/// the test alongside `CAPTURE_SETTINGS_ALL`.
+priv fn cap_test_setting_ordinal(setting: CaptureSetting) -> u64 {
+    match setting {
+        .ToolbarHotkey => 0
+        .RecordHotkey => 1
+        .TextHotkey => 2
+        .AreaHotkey => 3
+        .WindowHotkey => 4
+        .ScreenHotkey => 5
+        .HistoryHotkey => 6
+        .Folder => 7
+        .Format => 8
+        .JpegQuality => 9
+        .FreezeScreen => 10
+        .TimerSeconds => 11
+        .Scale1x => 12
+        .SaveFile => 13
+        .CopyFile => 14
+        .QuickAccess => 15
+        .CopyCloses => 16
+        .StackCorner => 17
+        .StackOrder => 18
+        .AutoClose => 19
+        .ConfirmDelete => 20
+        .DismissHintShown => 21
+        .IntroSeen => 22
+        .CursorInfo => 23
+        .HideDesktopIcons => 24
+        .ToolbarPosition => 25
+        .WindowWallpaper => 26
+        .WindowPadding => 27
+        .WindowShadow => 28
+        .MaxResolution => 29
+        .FrameRate => 30
+        .RecordQuality => 31
+        .RecordCodec => 32
+        .RecordKind => 33
+        .RecordMic => 34
+        .RecordCamera => 35
+        .RecordCameraFrame => 36
+        .RecordSysAudio => 37
+        .RecordSaveFile => 38
+        .RecordQuickAccess => 39
+        .RecordCopyFile => 40
+        .RecordOpenEditor => 41
+        .Destination => 42
+        .Image1x => 43
+        .CopyOnly => 44
+        .ExportSize => 45
+        .ExportFolder => 46
+        .ShowClicks => 47
+        .ShowShortcuts => 48
+        .HistoryEnabled => 49
+        .HistoryShowRail => 50
+        .HistoryShowInspector => 51
+        .HistoryRememberPanes => 52
+        .HistorySaveOcr => 53
+        .HistoryOcrMode => 54
+        .HistoryDays => 55
+        .RecordMicDevice => 56
+        .ShowOverlaysInRecordings => 57
+        .Enabled => 58
+        .RecordMicName => 59
+        .RepeatAreaHotkey => 60
+        .AnnotateHotkey => 61
+    }
+}
+
+test "capture settings: descriptor table has unique keys, round-trips, and matches defaults and SQLite" {
+    assert CAPTURE_SETTINGS_ALL.len() == CAPTURE_SETTING_COUNT
+    let seen_ord: Vec<bool> = Vec.filled(CAPTURE_SETTING_COUNT, false)
+    let seen_keys: Vec<str> = []
+    let alias_count: u64 = 0
+    let listed_count: u64 = 0
+
+    for i in 0..CAPTURE_SETTINGS_ALL.len() {
+        let setting = CAPTURE_SETTINGS_ALL[i]
+        let ord = cap_test_setting_ordinal(setting)
+        assert ord == i
+        assert !seen_ord[ord]
+        seen_ord[ord] = true
+
+        let spec = setting.spec()
+        assert !spec.db_key.is_empty()
+        assert setting.key() == spec.db_key
+        assert setting.kind() == spec.kind
+        assert !seen_keys.contains(spec.db_key)
+        seen_keys.push(spec.db_key.clone())
+
+        assert CaptureSetting.from_key(spec.db_key) == .Some(setting)
+        assert CaptureSetting.from_key(" ${spec.db_key} ") == .Some(setting)
+        assert capture_setting_db_key(spec.db_key) == .Some(spec.db_key.clone())
+
+        if !spec.alias.is_empty() {
+            alias_count += 1
+            assert !seen_keys.contains(spec.alias)
+            seen_keys.push(spec.alias.clone())
+            assert CaptureSetting.from_key(spec.alias) == .Some(setting)
+            assert CaptureSetting.from_key(" ${spec.alias} ") == .Some(setting)
+            assert capture_setting_db_key(spec.alias) == .Some(spec.db_key.clone())
+        }
+        if spec.json is .Listed {
+            listed_count += 1
+            assert spec.alias.starts_with("screenshots.")
+        }
+
+        // Every default is already valid and canonical.
+        let def_val = setting.default_value()
+        assert capture_validate_setting_kv(spec.db_key, def_val) == .Some(.Ok(def_val.clone()))
+    }
+
+    assert alias_count == 58
+    assert listed_count == 56
+    assert CaptureSetting.from_key("") is .None
+    assert CaptureSetting.from_key("   ") is .None
+    assert CaptureSetting.from_key("capture_nonexistent") is .None
+    assert CaptureSetting.from_key("screenshots.nonexistent") is .None
+
+    // JSON fragment is valid JSON and lists the 56 `screenshots.*` keys in table order.
+    let frag = capture_format_json_fragment(CaptureSettings {}, false)
+    let wrapped = "{\"lead\":0${frag}}"
+    let _ = std.json.decode<std.json.Value>(wrapped)?
+    let cursor: u64 = 0
+    for setting in CAPTURE_SETTINGS_ALL {
+        let spec = setting.spec()
+        if spec.json is .Listed {
+            let needle = "\"${spec.alias}\":"
+            let pos = frag.find_from(needle, cursor)?
+            cursor = pos + needle.len()
+        } else if !spec.alias.is_empty() {
+            assert !frag.contains("\"${spec.alias}\":")
+        }
+    }
+
+    // Empty-DB load and save/load round-trip match every `CaptureSettings`-owned default;
+    // `ConfirmDelete` stays owned by `LabsSettings` and is not written by `save_capture_settings`.
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let empty_loaded = load_capture_settings(mut db)
+        for setting in CAPTURE_SETTINGS_ALL {
+            if setting == .ConfirmDelete {
+                assert cap_format_stored_setting(empty_loaded, setting) is .None
+            } else {
+                assert cap_format_stored_setting(empty_loaded, setting) == .Some(setting.default_value())
+            }
+        }
+
+        save_capture_settings(mut db, CaptureSettings {})?
+        let reloaded = load_capture_settings(mut db)
+        for setting in CAPTURE_SETTINGS_ALL {
+            if setting == .ConfirmDelete {
+                assert history_get_setting(mut db, setting.key())? is .None
+            } else {
+                let def_val = setting.default_value()
+                assert history_get_setting(mut db, setting.key())? == .Some(def_val.clone())
+                assert cap_format_stored_setting(reloaded, setting) == .Some(def_val)
+            }
+        }
+    }
+}

@@ -1,0 +1,694 @@
+/// Stateful pure-Blood INT8 (`std.simd.i8x16.sdot`) RNN-T & TDT greedy decoder.
+///
+/// Owns a 3-slot cached quantized-weight pool (so interleaved streaming models never
+/// re-quantize every 80 ms), a 2-way set-associative layer-0 `Wx[0] @ embed[tok] + b[0]`
+/// cache (128 sets x 2 ways), an offline start-of-sequence predictor cache, streaming
+/// trailing-blank predictor reuse (verified by exact bitwise state equality), and 4-frame
+/// speculative joint lookahead for RNN-T. Steady-state decoding is `@budget(max_heap_allocs: 0)`.
+namespace hex.dsp
+
+priv const WX0_CACHE_SETS: u64 = 128
+priv const WX0_CACHE_WAYS: u64 = 2
+priv const WX0_CACHE_SLOTS: u64 = 256
+priv const RNNT_I8_SLOTS: u64 = 3
+
+priv struct RnntI8Slot {
+    model_key: u64
+    ready: bool
+    cfg: RnntConfig
+    wxh_elems: u64
+    // Layer 0 stores Wx[0] [4H, H] then Wh[0] [4H, H]; layers 1..L-1 store [Wx | Wh] [4H, 2H].
+    flat_wxh_i8: Vec<i8>
+    flat_wxh_i8_s: Vec<f32>
+    wh0_i8_s: Vec<f32>
+    lstm_b: Vec<f32>
+    pred_w_i8: Vec<i8>
+    pred_w_i8_s: Vec<f32>
+    pred_b: Vec<f32>
+    has_pred_b: bool
+    out_w_i8: Vec<i8>
+    out_w_i8_s: Vec<f32>
+    out_b: Vec<f32>
+    has_out_b: bool
+    // Double-buffered LSTM states (flipped via `cur_second` on emit, zero per-token copy).
+    h0: Vec<f32>
+    c0: Vec<f32>
+    h1: Vec<f32>
+    c1: Vec<f32>
+    predictor_ready: bool
+    current_second: bool
+    predictor_token: i32
+    // Reusable per-step scratch.
+    pred_proj: Vec<f32>
+    gates: Vec<f32>
+    joint_hid: Vec<f32>
+    logits: Vec<f32>
+    probs: Vec<f32>
+    xh: Vec<f32>
+    xh_i8: Vec<i8>
+    hid_i8: Vec<i8>
+    // Lazy 2-way set-associative cache for `Wx[0] @ embed[tok] + b[0]`.
+    use_wx0_cache: bool
+    wx0_cache: Vec<f32>
+    wx0_tags: Vec<i32>
+    wx0_lru: Vec<u8>
+    wx0_tmp: Vec<f32>
+    // Cached offline SOS (last_token < 0, h == 0, c == 0) predictor output.
+    sos_ready: bool
+    sos_h: Vec<f32>
+    sos_c: Vec<f32>
+    sos_pred: Vec<f32>
+}
+
+priv fn RnntI8Slot.new() -> RnntI8Slot {
+    RnntI8Slot {
+        model_key: 0, ready: false, cfg: RnntConfig.parakeet_tdt_en(), wxh_elems: 0,
+        flat_wxh_i8: [], flat_wxh_i8_s: [], wh0_i8_s: [], lstm_b: [],
+        pred_w_i8: [], pred_w_i8_s: [], pred_b: [], has_pred_b: false,
+        out_w_i8: [], out_w_i8_s: [], out_b: [], has_out_b: false,
+        h0: [], c0: [], h1: [], c1: [],
+        predictor_ready: false, current_second: false, predictor_token: -1i32,
+        pred_proj: [], gates: [], joint_hid: [], logits: [], probs: [],
+        xh: [], xh_i8: [], hid_i8: [],
+        use_wx0_cache: false, wx0_cache: [], wx0_tags: [], wx0_lru: [], wx0_tmp: [],
+        sos_ready: false, sos_h: [], sos_c: [], sos_pred: [],
+    }
+}
+
+priv fn RnntI8Slot.reset_caches(mut s: RnntI8Slot) {
+    for i in 0..s.wx0_tags.len() { s.wx0_tags[i] = -1i32 }
+    for i in 0..s.wx0_lru.len() { s.wx0_lru[i] = 0u8 }
+    s.sos_ready = false
+    s.predictor_ready = false
+    s.current_second = false
+    s.predictor_token = -1i32
+}
+
+priv fn ensure_vec_f32(mut v: Vec<f32>, need: u64) {
+    if v.len() < need { v = Vec.filled(need, 0.0f32) }
+}
+
+priv fn ensure_vec_i8(mut v: Vec<i8>, need: u64) {
+    if v.len() < need { v = Vec.filled(need, 0i8) }
+}
+
+/// Bounded 3-slot INT8 Parakeet/RNN-T/TDT decoder pool.
+pub struct RnntI8Decoder {
+    priv slots: Vec<RnntI8Slot>
+}
+
+pub fn RnntI8Decoder.new() -> RnntI8Decoder {
+    let slots: Vec<RnntI8Slot> = Vec.with_capacity(RNNT_I8_SLOTS)
+    for _ in 0..RNNT_I8_SLOTS {
+        slots.push(RnntI8Slot.new())
+    }
+    RnntI8Decoder { slots }
+}
+
+/// Drops all cached quantized weights and scratch buffers (call on model unload so a
+/// recycled embedding address cannot alias stale weights).
+pub fn RnntI8Decoder.reset(mut d: RnntI8Decoder) {
+    for i in 0..d.slots.len() {
+        d.slots[i] = RnntI8Slot.new()
+    }
+}
+
+priv fn RnntI8Decoder.find_slot(d: RnntI8Decoder, model_key: u64) -> u64 {
+    let free_idx: u64 = 0
+    let has_free = false
+    for i in 0..d.slots.len() {
+        let k = d.slots[i].model_key
+        if k == model_key { return i }
+        if k == 0 {
+            free_idx = i
+            has_free = true
+        }
+    }
+    if has_free { free_idx } else { 0 }
+}
+
+priv fn RnntI8Slot.ensure_for(mut s: RnntI8Slot, cfg: RnntConfig) {
+    let l_cnt = cfg.pred_n_layers.to_u64()
+    let h = cfg.pred_hidden.to_u64()
+    let four_h = 4 * h
+    let lh = l_cnt * h
+    let jh = cfg.joint_h.to_u64()
+    let jn = cfg.joint_n.to_u64()
+    let pv = cfg.pred_vocab.to_u64()
+    let wxh_total = l_cnt * four_h * (2 * h)
+    let k_batch: u64 = if cfg.head_kind == RNNT_HEAD_TDT { 1 } else { 4 }
+
+    ensure_vec_i8(mut s.flat_wxh_i8, wxh_total)
+    ensure_vec_f32(mut s.flat_wxh_i8_s, l_cnt * four_h)
+    ensure_vec_f32(mut s.wh0_i8_s, four_h)
+    ensure_vec_f32(mut s.lstm_b, l_cnt * four_h)
+    ensure_vec_i8(mut s.pred_w_i8, jh * h)
+    ensure_vec_f32(mut s.pred_w_i8_s, jh)
+    ensure_vec_f32(mut s.pred_b, jh)
+    ensure_vec_i8(mut s.out_w_i8, jn * jh)
+    ensure_vec_f32(mut s.out_w_i8_s, jn)
+    ensure_vec_f32(mut s.out_b, jn)
+
+    ensure_vec_f32(mut s.h0, lh)
+    ensure_vec_f32(mut s.c0, lh)
+    ensure_vec_f32(mut s.h1, lh)
+    ensure_vec_f32(mut s.c1, lh)
+    ensure_vec_f32(mut s.pred_proj, jh)
+    ensure_vec_f32(mut s.gates, four_h)
+    ensure_vec_f32(mut s.joint_hid, k_batch * jh)
+    ensure_vec_f32(mut s.logits, k_batch * jn)
+    ensure_vec_f32(mut s.probs, pv)
+    ensure_vec_f32(mut s.xh, 2 * h)
+    ensure_vec_i8(mut s.xh_i8, 2 * h)
+    ensure_vec_i8(mut s.hid_i8, k_batch * jh)
+    ensure_vec_f32(mut s.sos_h, lh)
+    ensure_vec_f32(mut s.sos_c, lh)
+    ensure_vec_f32(mut s.sos_pred, jh)
+
+    let use_cache = h >= 16 && h <= 4096 && pv > 1
+    s.use_wx0_cache = use_cache
+    if use_cache {
+        ensure_vec_f32(mut s.wx0_cache, WX0_CACHE_SLOTS * four_h)
+        if s.wx0_tags.len() < WX0_CACHE_SLOTS { s.wx0_tags = Vec.filled(WX0_CACHE_SLOTS, -1i32) }
+        if s.wx0_lru.len() < WX0_CACHE_SETS { s.wx0_lru = Vec.filled(WX0_CACHE_SETS, 0u8) }
+    } else {
+        ensure_vec_f32(mut s.wx0_tmp, four_h)
+    }
+    s.wxh_elems = wxh_total
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn rnnt_i8_dims_ok(cfg: RnntConfig) -> bool {
+    let l_cnt = cfg.pred_n_layers.to_u64()
+    let h = cfg.pred_hidden.to_u64()
+    let pv = cfg.pred_vocab.to_u64()
+    let d_enc = cfg.d_enc.to_u64()
+    let jh = cfg.joint_h.to_u64()
+    let jn = cfg.joint_n.to_u64()
+    let n_dur = cfg.n_durations.to_u64()
+    l_cnt <= 32 && h <= 65_536 && pv <= 1_048_576 && d_enc <= 65_536
+        && jh <= 65_536 && jn <= 1_048_576 && n_dur <= 1_048_576
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn rnnt_i8_shape_eq(a: RnntConfig, b: RnntConfig) -> bool {
+    a.head_kind == b.head_kind
+        && a.d_enc == b.d_enc
+        && a.pred_hidden == b.pred_hidden
+        && a.pred_n_layers == b.pred_n_layers
+        && a.pred_vocab == b.pred_vocab
+        && a.joint_h == b.joint_h
+        && a.joint_n == b.joint_n
+        && a.blank_id == b.blank_id
+        && a.n_durations == b.n_durations
+}
+
+/// Checks whether `(model_key, config)` is already quantized in a slot.
+/// Returns `1` on cache hit, `0` on miss (slot allocated; caller must populate
+/// `set_layer` for `0..pred_n_layers` and `set_joint`), or `-3` on invalid input.
+pub fn RnntI8Decoder.prepare(mut d: RnntI8Decoder, model_key: u64, config: RnntConfig) -> i32 {
+    if model_key == 0 || !config.is_valid() || !rnnt_i8_dims_ok(config) { return RNNT_ERR_INPUT.to_i32() }
+    let idx = d.find_slot(model_key)
+    let l_cnt = config.pred_n_layers.to_u64()
+    let h = config.pred_hidden.to_u64()
+    let wxh_total = l_cnt * (4 * h) * (2 * h)
+    let s = d.slots.replace(idx, RnntI8Slot.new()) ?? RnntI8Slot.new()
+    if s.ready && s.model_key == model_key && s.wxh_elems == wxh_total
+        && s.cfg.pred_hidden == config.pred_hidden && s.cfg.pred_n_layers == config.pred_n_layers
+        && s.cfg.joint_h == config.joint_h && s.cfg.joint_n == config.joint_n
+        && s.cfg.pred_vocab == config.pred_vocab && s.cfg.head_kind == config.head_kind {
+        s.cfg = config
+        d.slots[idx] = move s
+        return 1i32
+    }
+    s.ready = false
+    s.model_key = model_key
+    s.cfg = config
+    s.ensure_for(config)
+    s.reset_caches()
+    d.slots[idx] = move s
+    0i32
+}
+
+/// Quantizes one LSTM layer `(wx, wh, b)` into the slot prepared for `model_key`.
+pub fn RnntI8Decoder.set_layer(
+    mut d: RnntI8Decoder, model_key: u64, layer: u64, wx: [f32], wh: [f32], b: [f32],
+) -> bool {
+    if model_key == 0 { return false }
+    let idx = d.find_slot(model_key)
+    if d.slots[idx].model_key != model_key { return false }
+    let s = d.slots.replace(idx, RnntI8Slot.new()) ?? RnntI8Slot.new()
+    let l_cnt = s.cfg.pred_n_layers.to_u64()
+    let h = s.cfg.pred_hidden.to_u64()
+    let four_h = 4 * h
+    let half = four_h * h
+    let layer_elems = half * 2
+    let ok = layer < l_cnt && wx.len() >= half && wh.len() >= half && b.len() >= four_h
+    if ok {
+        let empty: [f32] = wx[0..0]
+        if layer == 0 {
+            let dq_x = std.buf.slice_mut<i8>(mut s.flat_wxh_i8.items, 0, half)
+            let ds_x = std.buf.slice_mut<f32>(mut s.flat_wxh_i8_s.items, 0, four_h)
+            let okx = quantize_matrix_i8(wx, empty, mut dq_x, mut ds_x, four_h, h, false)
+            let dq_h = std.buf.slice_mut<i8>(mut s.flat_wxh_i8.items, half, half * 2)
+            let ds_h = std.buf.slice_mut<f32>(mut s.wh0_i8_s.items, 0, four_h)
+            let okh = quantize_matrix_i8(wh, empty, mut dq_h, mut ds_h, four_h, h, false)
+            ok = okx && okh
+        } else {
+            let dq = std.buf.slice_mut<i8>(mut s.flat_wxh_i8.items, layer * layer_elems, (layer + 1) * layer_elems)
+            let ds = std.buf.slice_mut<f32>(mut s.flat_wxh_i8_s.items, layer * four_h, (layer + 1) * four_h)
+            ok = quantize_matrix_i8(wx, wh, mut dq, mut ds, four_h, h, false)
+        }
+        let db = std.buf.slice_mut<f32>(mut s.lstm_b.items, layer * four_h, (layer + 1) * four_h)
+        copy_slice_f32(b, mut db, four_h)
+    }
+    d.slots[idx] = move s
+    ok
+}
+
+/// Quantizes `joint_pred_w` and `joint_out_w` (plus optional biases) and marks the slot ready.
+pub fn RnntI8Decoder.set_joint(
+    mut d: RnntI8Decoder, model_key: u64,
+    pred_w: [f32], pred_b: [f32], out_w: [f32], out_b: [f32],
+) -> bool {
+    if model_key == 0 { return false }
+    let idx = d.find_slot(model_key)
+    if d.slots[idx].model_key != model_key { return false }
+    let s = d.slots.replace(idx, RnntI8Slot.new()) ?? RnntI8Slot.new()
+    let h = s.cfg.pred_hidden.to_u64()
+    let jh = s.cfg.joint_h.to_u64()
+    let jn = s.cfg.joint_n.to_u64()
+    let pred_b_ok = pred_b.is_empty() || pred_b.len() >= jh
+    let out_b_ok = out_b.is_empty() || out_b.len() >= jn
+    let ok = pred_w.len() >= jh * h && out_w.len() >= jn * jh && pred_b_ok && out_b_ok
+    if ok {
+        let empty: [f32] = pred_w[0..0]
+        let pq = std.buf.slice_mut<i8>(mut s.pred_w_i8.items, 0, jh * h)
+        let ps = std.buf.slice_mut<f32>(mut s.pred_w_i8_s.items, 0, jh)
+        let okp = quantize_matrix_i8(pred_w, empty, mut pq, mut ps, jh, h, false)
+        let oq = std.buf.slice_mut<i8>(mut s.out_w_i8.items, 0, jn * jh)
+        let os = std.buf.slice_mut<f32>(mut s.out_w_i8_s.items, 0, jn)
+        let oko = quantize_matrix_i8(out_w, empty, mut oq, mut os, jn, jh, false)
+        s.has_pred_b = pred_b.len() >= jh
+        if s.has_pred_b {
+            let pb = std.buf.slice_mut<f32>(mut s.pred_b.items, 0, jh)
+            copy_slice_f32(pred_b, mut pb, jh)
+        }
+        s.has_out_b = out_b.len() >= jn
+        if s.has_out_b {
+            let ob = std.buf.slice_mut<f32>(mut s.out_b.items, 0, jn)
+            copy_slice_f32(out_b, mut ob, jn)
+        }
+        ok = okp && oko
+        s.ready = ok
+    }
+    d.slots[idx] = move s
+    ok
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn f32_slices_bit_eq(a: [f32], b: [f32], n: u64) -> bool {
+    for i in 0..n {
+        if a[i].to_bits() != b[i].to_bits() { return false }
+    }
+    true
+}
+
+/// Active double-buffered LSTM state bank inside `RnntI8Slot`.
+@derive(Copy, Eq)
+priv enum StateBank {
+    First
+    Second
+}
+
+/// Whether a predictor step is the cacheable offline start-of-sequence (`h == 0, c == 0`).
+@derive(Copy, Eq)
+priv enum PredictorStart {
+    Normal
+    OfflineSos
+}
+
+@budget(max_heap_allocs: 0)
+priv fn run_layer0_i8(
+    mut s: RnntI8Slot, embed_w: [f32], bank: StateBank, last_token: i32, start: PredictorStart,
+) -> bool {
+    let h = s.cfg.pred_hidden.to_u64()
+    let pv = s.cfg.pred_vocab.to_u64()
+    let four_h = 4 * h
+    let half = four_h * h
+    let h_prev = if bank is .Second { s.h1.view_of()[0..h] } else { s.h0.view_of()[0..h] }
+    let wxh_i8 = s.flat_wxh_i8.view_of()[0..s.wxh_elems]
+    let wxh_s = s.flat_wxh_i8_s.view_of()[0..four_h]
+    let wh0_s = s.wh0_i8_s.view_of()[0..four_h]
+    let b0 = s.lstm_b.view_of()[0..four_h]
+    let xh_i8 = std.buf.slice_mut<i8>(mut s.xh_i8.items, 0, 2 * h)
+    let gates = std.buf.slice_mut<f32>(mut s.gates.items, 0, four_h)
+    let wh0_q = wxh_i8[half..half * 2]
+    let hs = if start is .OfflineSos { 0.0f32 } else { quantize_vec_i8(h_prev, mut xh_i8[h..2 * h], h) }
+    if last_token >= 0i32 && last_token.to_u64() < pv {
+        let tok = last_token.to_u64()
+        let x_in = embed_w[tok * h..(tok + 1) * h]
+        let wx0_q = wxh_i8[0..half]
+        let wx0_s = wxh_s[0..four_h]
+        if s.use_wx0_cache {
+            let wc_len = s.wx0_cache.len()
+            let wt_len = s.wx0_tags.len()
+            let wl_len = s.wx0_lru.len()
+            let wx0_cache = std.buf.slice_mut<f32>(mut s.wx0_cache.items, 0, wc_len)
+            let wx0_tags = std.buf.slice_mut<i32>(mut s.wx0_tags.items, 0, wt_len)
+            let wx0_lru = std.buf.slice_mut<u8>(mut s.wx0_lru.items, 0, wl_len)
+            let set = tok & (WX0_CACHE_SETS - 1)
+            let s0 = set * WX0_CACHE_WAYS
+            let slot_idx: u64 = s0
+            let hit = false
+            if wx0_tags[s0] == last_token {
+                slot_idx = s0
+                wx0_lru[set] = 1u8
+                hit = true
+            } else if wx0_tags[s0 + 1] == last_token {
+                slot_idx = s0 + 1
+                wx0_lru[set] = 0u8
+                hit = true
+            } else {
+                let way: u64 = if wx0_tags[s0] < 0i32 {
+                    0
+                } else if wx0_tags[s0 + 1] < 0i32 {
+                    1
+                } else {
+                    wx0_lru[set].to_u64()
+                }
+                slot_idx = s0 + way
+                wx0_tags[slot_idx] = last_token
+                wx0_lru[set] = (way ^ 1).to_u8()
+            }
+            let c_off = slot_idx * four_h
+            if !hit {
+                let es = quantize_vec_i8(x_in, mut xh_i8[0..h], h)
+                if !matvec_i8_sdot(wx0_q, wx0_s, xh_i8[0..h], es, b0, mut wx0_cache[c_off..c_off + four_h], four_h, h) {
+                    return false
+                }
+            }
+            return matvec_i8_sdot(wh0_q, wh0_s, xh_i8[h..2 * h], hs, wx0_cache[c_off..c_off + four_h], mut gates, four_h, h)
+        }
+        let wx0_tmp = std.buf.slice_mut<f32>(mut s.wx0_tmp.items, 0, four_h)
+        let es = quantize_vec_i8(x_in, mut xh_i8[0..h], h)
+        if !matvec_i8_sdot(wx0_q, wx0_s, xh_i8[0..h], es, b0, mut wx0_tmp[0..four_h], four_h, h) {
+            return false
+        }
+        return matvec_i8_sdot(wh0_q, wh0_s, xh_i8[h..2 * h], hs, wx0_tmp[0..four_h], mut gates, four_h, h)
+    }
+    matvec_i8_sdot(wh0_q, wh0_s, xh_i8[h..2 * h], hs, b0, mut gates, four_h, h)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn predictor_step_i8(
+    mut s: RnntI8Slot, embed_w: [f32], bank: StateBank, last_token: i32, start: PredictorStart,
+) -> bool {
+    let l_cnt = s.cfg.pred_n_layers.to_u64()
+    let h = s.cfg.pred_hidden.to_u64()
+    let jh = s.cfg.joint_h.to_u64()
+    let four_h = 4 * h
+    let layer_elems = four_h * (2 * h)
+    for l in 0..l_cnt {
+        let s_off = l * h
+        if l == 0 {
+            if !run_layer0_i8(mut s, embed_w, bank, last_token, start) { return false }
+        } else {
+            let prev_off = (l - 1) * h
+            let hp = if bank is .Second { s.h1.view_of()[s_off..s_off + h] } else { s.h0.view_of()[s_off..s_off + h] }
+            let nh_prev = if bank is .Second { s.h0.view_of()[prev_off..prev_off + h] } else { s.h1.view_of()[prev_off..prev_off + h] }
+            let xh = std.buf.slice_mut<f32>(mut s.xh.items, 0, 2 * h)
+            let xh_i8 = std.buf.slice_mut<i8>(mut s.xh_i8.items, 0, 2 * h)
+            copy_slice_f32(nh_prev, mut xh[0..h], h)
+            copy_slice_f32(hp, mut xh[h..2 * h], h)
+            let xs = quantize_vec_i8(xh[0..2 * h], mut xh_i8[0..2 * h], 2 * h)
+            let w_l = s.flat_wxh_i8.view_of()[l * layer_elems..(l + 1) * layer_elems]
+            let ws_l = s.flat_wxh_i8_s.view_of()[l * four_h..(l + 1) * four_h]
+            let b_l = s.lstm_b.view_of()[l * four_h..(l + 1) * four_h]
+            let gates = std.buf.slice_mut<f32>(mut s.gates.items, 0, four_h)
+            if !matvec_i8_sdot(w_l, ws_l, xh_i8[0..2 * h], xs, b_l, mut gates, four_h, 2 * h) {
+                return false
+            }
+        }
+        let gates_ro = s.gates.view_of()[0..four_h]
+        let ok = if bank is .Second {
+            let cp = s.c1.view_of()[s_off..s_off + h]
+            let nh = std.buf.slice_mut<f32>(mut s.h0.items, s_off, s_off + h)
+            let nc = std.buf.slice_mut<f32>(mut s.c0.items, s_off, s_off + h)
+            lstm_gates_step_f32(gates_ro, cp, h, mut nh, mut nc)
+        } else {
+            let cp = s.c0.view_of()[s_off..s_off + h]
+            let nh = std.buf.slice_mut<f32>(mut s.h1.items, s_off, s_off + h)
+            let nc = std.buf.slice_mut<f32>(mut s.c1.items, s_off, s_off + h)
+            lstm_gates_step_f32(gates_ro, cp, h, mut nh, mut nc)
+        }
+        if !ok { return false }
+    }
+    let top_off = (l_cnt - 1) * h
+    let top_h = if bank is .Second { s.h0.view_of()[top_off..top_off + h] } else { s.h1.view_of()[top_off..top_off + h] }
+    let xh_i8 = std.buf.slice_mut<i8>(mut s.xh_i8.items, 0, h)
+    let xs = quantize_vec_i8(top_h, mut xh_i8, h)
+    let pw_q = s.pred_w_i8.view_of()[0..jh * h]
+    let pw_s = s.pred_w_i8_s.view_of()[0..jh]
+    let pb_len = if s.has_pred_b { jh } else { 0 }
+    let pb = s.pred_b.view_of()[0..pb_len]
+    let pp = std.buf.slice_mut<f32>(mut s.pred_proj.items, 0, jh)
+    matvec_i8_sdot(pw_q, pw_s, xh_i8, xs, pb, mut pp, jh, h)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn run_predictor_on_slot(
+    mut s: RnntI8Slot, embed_w: [f32], bank: StateBank, last_token: i32, start: PredictorStart,
+) -> bool {
+    let ok = predictor_step_i8(mut s, embed_w, bank, last_token, start)
+    if ok && start is .OfflineSos {
+        let lh = s.cfg.pred_n_layers.to_u64() * s.cfg.pred_hidden.to_u64()
+        let jh = s.cfg.joint_h.to_u64()
+        let sh = std.buf.slice_mut<f32>(mut s.sos_h.items, 0, lh)
+        let sc = std.buf.slice_mut<f32>(mut s.sos_c.items, 0, lh)
+        let sp = std.buf.slice_mut<f32>(mut s.sos_pred.items, 0, jh)
+        if bank is .Second {
+            copy_slice_f32(s.h0.view_of()[0..lh], mut sh, lh)
+            copy_slice_f32(s.c0.view_of()[0..lh], mut sc, lh)
+        } else {
+            copy_slice_f32(s.h1.view_of()[0..lh], mut sh, lh)
+            copy_slice_f32(s.c1.view_of()[0..lh], mut sc, lh)
+        }
+        copy_slice_f32(s.pred_proj.view_of()[0..jh], mut sp, jh)
+        s.sos_ready = true
+    }
+    ok
+}
+
+@budget(max_heap_allocs: 0)
+priv fn run_joint_batch_i8(
+    mut s: RnntI8Slot, enc_proj: [f32], step: u64, nb: u64, activation: u32,
+) -> bool {
+    let jh = s.cfg.joint_h.to_u64()
+    let jn = s.cfg.joint_n.to_u64()
+    let pp = s.pred_proj.view_of()[0..jh]
+    let jhid = std.buf.slice_mut<f32>(mut s.joint_hid.items, 0, nb * jh)
+    let hi8 = std.buf.slice_mut<i8>(mut s.hid_i8.items, 0, nb * jh)
+    let hs: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    for b in 0..nb {
+        let e_off = (step + b) * jh
+        let b_off = b * jh
+        if !joint_activate_add_f32(enc_proj[e_off..e_off + jh], pp, jh, activation, mut jhid[b_off..b_off + jh]) {
+            return false
+        }
+        hs[b] = quantize_vec_i8(jhid[b_off..b_off + jh], mut hi8[b_off..b_off + jh], jh)
+    }
+    let ow_q = s.out_w_i8.view_of()[0..jn * jh]
+    let ow_s = s.out_w_i8_s.view_of()[0..jn]
+    let ob_len = if s.has_out_b { jn } else { 0 }
+    let ob = s.out_b.view_of()[0..ob_len]
+    let lg = std.buf.slice_mut<f32>(mut s.logits.items, 0, nb * jn)
+    gemm_i8_sdot_batch4(ow_q, ow_s, hi8, hs[0..nb], ob, mut lg, nb, jn, jh)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rnnt_i8_decode_core(
+    mut s: RnntI8Slot, cfg: RnntConfig, input: RnntI8Input, options: RnntI8Options,
+    mut io_h: [f32], mut io_c: [f32], mut io_last_token: [i32],
+    mut out_tokens: [RnntToken],
+) -> i64 {
+    let embed_w = input.embed_w
+    let tdt_durations = input.tdt_durations
+    let enc_proj = input.enc_proj
+    let t_enc = input.t_enc
+    let streaming = options.streaming
+    let compute_conf = options.compute_conf
+    let frame_offset = options.frame_offset
+    let l_cnt = cfg.pred_n_layers.to_u64()
+    let h = cfg.pred_hidden.to_u64()
+    let lh = l_cnt * h
+    let jh = cfg.joint_h.to_u64()
+    let jn = cfg.joint_n.to_u64()
+    let pv = cfg.pred_vocab.to_u64()
+    let n_dur = cfg.n_durations.to_u64()
+    let is_tdt = cfg.head_kind == RNNT_HEAD_TDT
+    let k_batch: u64 = if is_tdt { 1 } else { 4 }
+
+    let reuse = streaming && s.predictor_ready && s.predictor_token == io_last_token[0]
+    s.predictor_ready = false
+    let cur_second = reuse && s.current_second
+    if reuse {
+        let ch = if cur_second { s.h1.view_of()[0..lh] } else { s.h0.view_of()[0..lh] }
+        let cc = if cur_second { s.c1.view_of()[0..lh] } else { s.c0.view_of()[0..lh] }
+        reuse = f32_slices_bit_eq(ch, io_h, lh) && f32_slices_bit_eq(cc, io_c, lh)
+    }
+    if streaming && !reuse {
+        cur_second = false
+        let dh = std.buf.slice_mut<f32>(mut s.h0.items, 0, lh)
+        let dc = std.buf.slice_mut<f32>(mut s.c0.items, 0, lh)
+        copy_slice_f32(io_h, mut dh, lh)
+        copy_slice_f32(io_c, mut dc, lh)
+    } else if !streaming {
+        cur_second = false
+        let dh = std.buf.slice_mut<f32>(mut s.h0.items, 0, lh)
+        let dc = std.buf.slice_mut<f32>(mut s.c0.items, 0, lh)
+        zero_slice_f32(mut dh, lh)
+        zero_slice_f32(mut dc, lh)
+    }
+
+    let last_token: i32 = if streaming { io_last_token[0] } else { -1i32 }
+    let predictor_dirty = !reuse
+    if !streaming && s.sos_ready {
+        let nh = std.buf.slice_mut<f32>(mut s.h1.items, 0, lh)
+        let nc = std.buf.slice_mut<f32>(mut s.c1.items, 0, lh)
+        let pp = std.buf.slice_mut<f32>(mut s.pred_proj.items, 0, jh)
+        copy_slice_f32(s.sos_h.view_of()[0..lh], mut nh, lh)
+        copy_slice_f32(s.sos_c.view_of()[0..lh], mut nc, lh)
+        copy_slice_f32(s.sos_pred.view_of()[0..jh], mut pp, jh)
+        predictor_dirty = false
+    }
+
+    let cur = rnnt_cursor_new(cfg, t_enc)
+    let emitted: u64 = 0
+    let batch_base: u64 = 0
+    let batch_len: u64 = 0
+
+    while rnnt_cursor_next(mut cur) {
+        if predictor_dirty {
+            let bank: StateBank = if cur_second { .Second } else { .First }
+            let start: PredictorStart = if !streaming && emitted == 0 && last_token < 0i32 { .OfflineSos } else { .Normal }
+            if !run_predictor_on_slot(mut s, embed_w, bank, last_token, start) {
+                return RNNT_ERR_INPUT
+            }
+            predictor_dirty = false
+            batch_len = 0
+        }
+        if batch_len == 0 || cur.step < batch_base || cur.step >= batch_base + batch_len {
+            let rem = t_enc - cur.step
+            let nb = if rem < k_batch { rem } else { k_batch }
+            if !run_joint_batch_i8(mut s, enc_proj, cur.step, nb, cfg.activation) {
+                return RNNT_ERR_INPUT
+            }
+            batch_base = cur.step
+            batch_len = nb
+        }
+
+        let l_off = (cur.step - batch_base) * jn
+        let cur_logits = s.logits.view_of()[l_off..l_off + jn]
+        let tok_res = argmax_f32(cur_logits[0..pv])
+        if tok_res.valid == 0u32 { return RNNT_ERR_INPUT }
+        let pred_token = tok_res.index
+        let is_blank = pred_token == cfg.blank_id
+
+        let dur_i32: i32 = 1i32
+        if is_tdt {
+            let dur_res = argmax_f32(cur_logits[pv..pv + n_dur])
+            if dur_res.valid == 0u32 { return RNNT_ERR_INPUT }
+            dur_i32 = tdt_durations[dur_res.index.to_u64()]
+            if dur_i32 < 0i32 { return RNNT_ERR_INPUT }
+        }
+
+        if !is_blank {
+            if emitted >= out_tokens.len() { return RNNT_ERR_BUFFER }
+            let conf = if compute_conf {
+                let pr = std.buf.slice_mut<f32>(mut s.probs.items, 0, pv)
+                token_confidence_f32(s.logits.view_of()[l_off..l_off + pv], tok_res.value, mut pr)
+            } else {
+                1.0f32
+            }
+            out_tokens[emitted] = RnntToken {
+                id: pred_token.to_i32(),
+                step_at_emit: frame_offset + cur.step.to_i32(),
+                duration_frames: dur_i32,
+                p: conf,
+            }
+            emitted += 1
+            last_token = pred_token.to_i32()
+            cur_second = !cur_second
+            predictor_dirty = true
+        }
+
+        rnnt_cursor_advance(mut cur, is_blank, dur_i32.to_u64())
+    }
+
+    if rnnt_cursor_exhausted(cur) { return RNNT_ERR_INPUT }
+    if streaming {
+        let ch = if cur_second { s.h1.view_of()[0..lh] } else { s.h0.view_of()[0..lh] }
+        let cc = if cur_second { s.c1.view_of()[0..lh] } else { s.c0.view_of()[0..lh] }
+        copy_slice_f32(ch, mut io_h, lh)
+        copy_slice_f32(cc, mut io_c, lh)
+        io_last_token[0] = last_token
+        s.predictor_token = last_token
+        s.current_second = cur_second
+        s.predictor_ready = !predictor_dirty
+    }
+    emitted.to_i64()
+}
+
+/// Borrowed per-call input slices for `RnntI8Decoder.decode_from_enc_proj`.
+@derive(Copy)
+pub struct RnntI8Input {
+    pub embed_w: [f32]
+    pub tdt_durations: [i32]
+    pub enc_proj: [f32]
+    pub t_enc: u64
+}
+
+/// Per-call mode flags for `RnntI8Decoder.decode_from_enc_proj`.
+@derive(Copy, Eq, Show)
+pub struct RnntI8Options {
+    pub streaming: bool
+    pub compute_conf: bool
+    pub frame_offset: i32
+}
+
+/// Runs greedy TDT/RNN-T INT8 decoding from precomputed `enc_proj[t_enc, joint_h]`
+/// (for example from host `cblas_sgemm` + `enc_b`). Returns emitted token count (`>= 0`),
+/// `-2` (`ERR_BUFFER`), or `-3` (`ERR_INPUT`).
+pub fn RnntI8Decoder.decode_from_enc_proj(
+    mut d: RnntI8Decoder, model_key: u64, config: RnntConfig,
+    input: RnntI8Input, options: RnntI8Options,
+    mut io_h: [f32], mut io_c: [f32], mut io_last_token: [i32],
+    mut out_tokens: [RnntToken],
+) -> i64 {
+    if model_key == 0 || !rnnt_config_and_offset_ok(config, options.frame_offset) || !rnnt_i8_dims_ok(config) || input.t_enc == 0 || out_tokens.is_empty() { return RNNT_ERR_INPUT }
+    let h = config.pred_hidden.to_u64()
+    let lh = config.pred_n_layers.to_u64() * h
+    let jh = config.joint_h.to_u64()
+    let pv = config.pred_vocab.to_u64()
+    if input.t_enc > input.enc_proj.len() / jh || pv > input.embed_w.len() / h { return RNNT_ERR_INPUT }
+    if config.head_kind == RNNT_HEAD_TDT && input.tdt_durations.len() < config.n_durations.to_u64() {
+        return RNNT_ERR_INPUT
+    }
+    if options.streaming && (io_h.len() < lh || io_c.len() < lh || io_last_token.is_empty()) {
+        return RNNT_ERR_INPUT
+    }
+    let idx = d.find_slot(model_key)
+    if !d.slots[idx].ready || d.slots[idx].model_key != model_key { return RNNT_ERR_INPUT }
+    if !rnnt_i8_shape_eq(d.slots[idx].cfg, config) { return RNNT_ERR_INPUT }
+    let s = d.slots.replace(idx, RnntI8Slot.new()) ?? RnntI8Slot.new()
+    let res = rnnt_i8_decode_core(
+        mut s, config, input, options,
+        mut io_h, mut io_c, mut io_last_token, mut out_tokens,
+    )
+    d.slots[idx] = move s
+    res
+}

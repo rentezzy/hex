@@ -84,7 +84,7 @@ test "the settings default off, validate, persist, and round-trip through ctl" {
     assert validate_setting_kv("keep_bluetooth_mic_warm", "maybe") is .Err
     assert validate_setting_kv("bluetooth_warm_timeout_minutes", "Never") == .Ok("0")
     assert validate_setting_kv("bluetooth_warm_timeout_minutes", "7") is .Err
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-bt-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?

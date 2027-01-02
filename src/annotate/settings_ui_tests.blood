@@ -69,7 +69,7 @@ test "clipboard template: one settings line holds any text" {
 }
 
 test "clipboard template: ctl get and set persist, live-apply and leave a draft alone" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-annot-clip-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?

@@ -1,6 +1,4 @@
-/// Runtime coordinator for the floating Paste Last picker (hold >=200ms vs tap),
-/// Dictation Modes/Style, Vocabulary v2 (CSV / .hexwords v1 / sounds-like), and safe
-/// personal text commands.
+/// Runtime coordinator for the floating Paste Last picker (hold >=200ms vs tap).
 namespace hex
 
 /// Short settle after closing the picker panel so the target app's key window
@@ -12,7 +10,7 @@ priv const PPA_FOCUS_TIMEOUT_NS: u64 = 300_000_000
 priv const PPA_ANNOT_PART_GAP_NS: u64 = 160_000_000
 
 priv struct PendingPickerPaste {
-    kind: u64
+    kind: PasteRowKind
     text: str
     path: str
     preview_path: str
@@ -22,7 +20,7 @@ priv struct PendingPickerPaste {
 }
 
 priv struct ResolvedPickerRow {
-    kind: u64
+    kind: PasteRowKind
     text: str
     raw_text: str
     path: str
@@ -40,83 +38,14 @@ priv struct LivePastePickerRuntime {
     target_bundle: str = ""
     last_dictation_ms: i64 = 0
     pending_item: Option<PendingPickerPaste> = .None
-    modes: Vec<DictationMode> = []
-    custom_modes: bool = false
-    commands: Vec<PersonalTextCommand> = []
 }
 
-priv fn ppa_unescape(s: str) -> str {
-    if s.len() == 0 { return "" }
-    let out = std.text.with_capacity(s.len())
-    let start: u64 = 0
-    let i: u64 = 0
-    while i < s.len() {
-        if s.byte(i) == '\\' && i + 1 < s.len() {
-            let n = s.byte(i + 1)
-            if n == 't' || n == 'r' || n == 'n' || n == '\\' {
-                if i > start { out.push(s[start..i]) }
-                if n == 't' { out.push("\t") }
-                else if n == 'r' { out.push("\r") }
-                else if n == 'n' { out.push("\n") }
-                else { out.push("\\") }
-                i += 2
-                start = i
-                continue
-            }
-        }
-        i += 1
-    }
-    if start < s.len() { out.push(s[start..s.len()]) }
-    out
-}
-
-priv fn ppa_parse_commands(raw: str) -> Vec<PersonalTextCommand> {
-    let out: Vec<PersonalTextCommand> = []
-    for line in raw.lines() {
-        if line.len() == 0 { continue }
-        let cols = line.split("\t")
-        if cols.len() != 4 { continue }
-        out.push(PersonalTextCommand {
-            id: ppa_unescape(cols[0]),
-            trigger: ppa_unescape(cols[1]),
-            replacement: ppa_unescape(cols[2]),
-            enabled: cols[3] != "0",
-        })
-    }
-    out
-}
-
-priv fn ppa_serialize_commands(cmds: [PersonalTextCommand]) -> str {
-    let out = ""
-    for i in 0..cmds.len() {
-        let c = cmds[i]
-        let en = if c.enabled { "1" } else { "0" }
-        out.push("${ppk_escape_field(c.id)}\t${ppk_escape_field(c.trigger)}\t${ppk_escape_field(c.replacement)}\t${en}\n")
-    }
-    out
-}
-
-priv fn ppa_load_modes(mut db: bsqlite.Database) -> (Vec<DictationMode>, bool) needs { std.sys.Fs } {
-    match load_text_setting(mut db, "dictation_modes") {
-        .Some(raw) => {
-            let parsed = parse_dictation_modes(raw)
-            if parsed.len() > 0 { (parsed, true) } else { (default_dictation_modes(), false) }
-        }
-        .None => (default_dictation_modes(), false)
-    }
-}
-
-priv fn init_live_paste_picker(mut db: bsqlite.Database) -> LivePastePickerRuntime needs { std.sys.Fs, std.sys.Env } {
-    let (modes, custom) = ppa_load_modes(mut db)
-    let commands = match load_text_setting(mut db, "personal_commands") {
-        .Some(raw) => ppa_parse_commands(raw)
-        .None => []
-    }
+priv fn init_live_paste_picker() -> LivePastePickerRuntime needs { std.sys.Env } {
     let use_blood_ui = std.os.linux() || env_or("BLOOD_HEX_BLOOD_PASTE_PICKER", "") == "1"
-    LivePastePickerRuntime { use_blood_ui, modes, custom_modes: custom, commands }
+    LivePastePickerRuntime { use_blood_ui }
 }
 
-priv fn close_live_paste_picker(mut rt: LivePastePickerRuntime) needs { ui.WindowHost, hex_host.StatusHost } {
+priv fn close_live_paste_picker(mut rt: LivePastePickerRuntime) needs { ui.WindowHost, hex.host.StatusHost } {
     rt.gesture.cancel()
     let prev_win = std.mem.replace(mut rt.win, .None)
     let had_blood = if prev_win is .Some(w) {
@@ -131,88 +60,15 @@ priv fn close_live_paste_picker(mut rt: LivePastePickerRuntime) needs { ui.Windo
     rt.annot_dirs = []
 }
 
-@derive(Copy)
-priv struct LiveModeEntry {
-    matched: bool = false
-    cleanup_enabled: bool = true
-    auto_submit: bool = false
-    style: DictationStyle = DictationStyle.Polished
-}
-
-/// Reads the frontmost app's display name for mode matching when it still matches `target_bundle`.
-priv fn live_target_app_name(app: LiveRuntime, target_bundle: str) -> str needs { hex_host.PasteHost } {
-    if !app.settings.app_modes_enabled || !app.paste_picker.custom_modes { return "" }
-    if target_bundle.len() == 0 || host_frontmost_bundle() == target_bundle {
-        return host_frontmost_app_name()
-    }
-    ""
-}
-
-/// Resolves the active app/URL mode once, including its `DictationStyle`.
-priv fn live_dictation_mode_info(rt: LivePastePickerRuntime, app_bundle: str, app_name: str, page_url: str, app_modes_enabled: bool) -> LiveModeEntry {
-    if !app_modes_enabled || !rt.custom_modes { return LiveModeEntry {} }
-    if match_dictation_mode_with_name(rt.modes.view_of(), app_bundle, app_name, page_url) is .Some(idx) && idx < rt.modes.len() {
-        let m = rt.modes[idx]
-        return LiveModeEntry { matched: true, cleanup_enabled: m.cleanup_enabled, auto_submit: m.auto_submit, style: m.style }
-    }
-    LiveModeEntry {}
-}
-
-/// Returns the active app/URL mode's optional transform spec (empty when unset, `"none"` when cleared).
-priv fn live_dictation_mode_transform(rt: LivePastePickerRuntime, app_bundle: str, app_name: str, page_url: str, app_modes_enabled: bool) -> str {
-    if !app_modes_enabled || !rt.custom_modes { return "" }
-    if match_dictation_mode_with_name(rt.modes.view_of(), app_bundle, app_name, page_url) is .Some(idx) && idx < rt.modes.len() {
-        return rt.modes[idx].transform.clone()
-    }
-    ""
-}
-
-/// Returns `(matched, cleanup_enabled, auto_submit)` for the active app/URL mode.
-priv fn live_dictation_mode_flags(rt: LivePastePickerRuntime, app_bundle: str, app_name: str, page_url: str, app_modes_enabled: bool) -> (bool, bool, bool) {
-    let mi = live_dictation_mode_info(rt, app_bundle, app_name, page_url, app_modes_enabled)
-    (mi.matched, mi.cleanup_enabled, mi.auto_submit)
-}
-
-priv struct DictationModeTarget {
-    bundle: str = ""
-    name: str = ""
-    url: str = ""
-}
-
-@derive(Copy)
-priv struct DictationModeGate {
-    modes: bool = true
-    commands: bool = true
-}
-
-priv fn apply_live_dictation_mode_gated(rt: LivePastePickerRuntime, text: str, target: DictationModeTarget, gate: DictationModeGate) -> str {
-    let use_modes = gate.modes && rt.custom_modes
-    let use_cmds = gate.commands && rt.commands.len() > 0
-    if !use_modes && !use_cmds { return text.clone() }
-    let has_lead_space = text.len() > 0 && text.byte(0) == ' '
-    let core = if has_lead_space { text[1..text.len()].clone() } else { text.clone() }
-    let styled = core.clone()
-    if use_modes {
-        if match_dictation_mode_with_name(rt.modes.view_of(), target.bundle, target.name, target.url) is .Some(idx) && idx < rt.modes.len() {
-            let m = rt.modes[idx]
-            if m.replacements.len() > 0 {
-                let replaced = apply_replacements(styled, m.replacements.view_of())
-                if replaced != styled { styled = normalize_whitespace(replaced) }
-            }
-            styled = apply_dictation_style(styled, m.style, m.cjk_spacing)
+priv fn ppa_native_kind(row: PastePickerRow) -> PasteItemKind {
+    match row.kind {
+        .Transcript => .Dictation
+        .Annotation => .Annotation
+        .Capture => {
+            let low = std.text.lower(row.preview_path)
+            if low.ends_with(".mp4") || low.ends_with(".mov") { .Video } else { .Shot }
         }
     }
-    if use_cmds {
-        styled = personal_commands_apply(styled, rt.commands.view_of())
-    }
-    if has_lead_space && styled.len() > 0 { " ${styled}" } else { styled }
-}
-
-priv fn ppa_native_kind(row: PastePickerRow) -> u64 {
-    if row.kind == 0 { return 0u64 }
-    if row.kind == 2 { return 3u64 }
-    let low = std.text.lower(row.preview_path)
-    if low.ends_with(".mp4") || low.ends_with(".mov") { 2u64 } else { 1u64 }
 }
 
 priv fn ppa_lookup_annot_dir_in(annot_ids: [str], annot_dirs: [str], id: str) -> str {
@@ -235,7 +91,7 @@ priv fn ppa_resolve_picked_row(
     if orig_idx >= rows.len() { return .None }
     let r = rows[orig_idx]
     let preview = r.preview_path.clone()
-    let path = if r.kind == 2 {
+    let path = if r.kind is .Annotation {
         ppa_lookup_annot_dir_in(annot_ids, annot_dirs, r.id)
     } else {
         preview.clone()
@@ -249,7 +105,7 @@ priv fn ppa_resolve_picked_row(
     })
 }
 
-priv fn ppa_preserve_clipboard_snapshot(mut app: LiveRuntime) needs { hex_host.PasteHost } {
+priv fn ppa_preserve_clipboard_snapshot(mut app: LiveRuntime) needs { hex.host.PasteHost } {
     let pre_cc = host_paste_change_count()
     if app.pending_snap != 0 && app.paste_gate.should_keep_snapshot(pre_cc) {
         host_paste_drop(app.hud.pre_snap)
@@ -281,7 +137,19 @@ priv fn ppa_enqueue_text(mut app: LiveRuntime, text: str, target_bundle: str, du
     enqueue_pending_paste(mut app.pending_paste, mut app.pending_paste_queue, move queued)
 }
 
-priv fn ppa_paste_file(mut app: LiveRuntime, path: str, now_ns: u64) -> bool needs { hex_host.PasteHost } {
+priv fn ppa_defer_item_paste(mut app: LiveRuntime, item: ResolvedPickerRow, target_bundle: str, due_ns: u64) {
+    app.paste_picker.pending_item = .Some(PendingPickerPaste {
+        kind: item.kind,
+        text: item.text.clone(),
+        path: item.path.clone(),
+        preview_path: item.preview_path.clone(),
+        target_bundle: target_bundle.clone(),
+        due_ns,
+        deadline_ns: due_ns + PPA_FOCUS_TIMEOUT_NS,
+    })
+}
+
+priv fn ppa_paste_file(mut app: LiveRuntime, path: str, now_ns: u64) -> bool needs { hex.host.PasteHost } {
     if path.len() == 0 { return false }
     if !host_paste_ax_trusted() { return host_pb_write_file(path) }
     ppa_preserve_clipboard_snapshot(mut app)
@@ -300,41 +168,55 @@ priv fn ppa_execute_item_paste(
     item: ResolvedPickerRow,
     target_bundle: str,
     now_ns: u64,
-) -> bool needs { hex_host.PasteHost, std.sys.Fs } {
-    if item.kind == 0 {
-        if item.text.len() == 0 { return false }
-        let wait = app.paste_gate.wait_ns(now_ns)
-        ppa_enqueue_text(mut app, item.text, target_bundle, now_ns + wait, now_ns)
-        return true
-    }
-    if item.kind == 2 {
-        let payload = resolve_annotation_paste_payload(item.path, item.preview_path, item.text)
-        if payload.summary.len() == 0 && payload.sheet_path.len() == 0 { return false }
-        let tgt = if target_bundle.len() > 0 { target_bundle.clone() } else { host_frontmost_bundle() }
-        if is_terminal_app_bundle(tgt) {
-            let term_text = format_annotation_terminal_text(payload)
+) -> bool needs { hex.host.PasteHost, std.sys.Fs } {
+    match item.kind {
+        .Transcript => {
+            if item.text.len() == 0 { return false }
             let wait = app.paste_gate.wait_ns(now_ns)
-            ppa_enqueue_text(mut app, term_text, tgt, now_ns + wait, now_ns)
-            return true
+            ppa_enqueue_text(mut app, item.text, target_bundle, now_ns + wait, now_ns)
+            true
         }
-        if !host_paste_ax_trusted() {
-            if payload.summary.len() > 0 { return host_paste_copy_user(payload.summary) }
-            return host_pb_write_file(payload.sheet_path)
-        }
-        if payload.sheet_path.len() > 0 && ppa_paste_file(mut app, payload.sheet_path, now_ns) {
-            if payload.summary.len() > 0 {
-                ppa_enqueue_text(mut app, payload.summary, tgt, now_ns + PPA_ANNOT_PART_GAP_NS, now_ns)
+        .Annotation => {
+            let payload = resolve_annotation_paste_payload(item.path, item.preview_path, item.text)
+            if payload.summary.len() == 0 && payload.sheet_path.len() == 0 { return false }
+            let tgt = if target_bundle.len() > 0 { target_bundle.clone() } else { host_frontmost_bundle() }
+            if is_terminal_app_bundle(tgt) {
+                let term_text = format_annotation_terminal_text(payload)
+                let wait = app.paste_gate.wait_ns(now_ns)
+                ppa_enqueue_text(mut app, term_text, tgt, now_ns + wait, now_ns)
+                return true
             }
-            return true
-        }
-        if payload.summary.len() > 0 {
             let wait = app.paste_gate.wait_ns(now_ns)
-            ppa_enqueue_text(mut app, payload.summary, tgt, now_ns + wait, now_ns)
-            return true
+            if payload.sheet_path.len() > 0 && wait > 0 {
+                ppa_defer_item_paste(mut app, item, tgt, now_ns + wait)
+                return true
+            }
+            if !host_paste_ax_trusted() {
+                if payload.summary.len() > 0 { return host_paste_copy_user(payload.summary) }
+                return host_pb_write_file(payload.sheet_path)
+            }
+            if payload.sheet_path.len() > 0 && ppa_paste_file(mut app, payload.sheet_path, now_ns) {
+                if payload.summary.len() > 0 {
+                    ppa_enqueue_text(mut app, payload.summary, tgt, now_ns + PPA_ANNOT_PART_GAP_NS, now_ns)
+                }
+                return true
+            }
+            if payload.summary.len() > 0 {
+                ppa_enqueue_text(mut app, payload.summary, tgt, now_ns + wait, now_ns)
+                return true
+            }
+            false
         }
-        return false
+        .Capture => {
+            if item.path.len() == 0 { return false }
+            let wait = app.paste_gate.wait_ns(now_ns)
+            if wait > 0 {
+                ppa_defer_item_paste(mut app, item, target_bundle, now_ns + wait)
+                return true
+            }
+            ppa_paste_file(mut app, item.path, now_ns)
+        }
     }
-    ppa_paste_file(mut app, item.path, now_ns)
 }
 
 /// Pastes the newest item across saved/in-memory dictations, capture files, and
@@ -345,7 +227,7 @@ priv fn paste_live_latest_recent(
     app_bundle: str,
     now_ns: u64,
     now_ms: i64,
-) -> bool needs { hex_host.PasteHost, std.sys.Fs } {
+) -> bool needs { hex.host.PasteHost, std.sys.Fs } {
     let transcripts: Vec<TranscriptEntry> = (try history_recent(mut db, 32i64)).ok() ?? []
     let root = capture_root_dir(app.capture)
     let _ = capture_disk_cache_sync(mut app.capture.disk_cache, root)
@@ -362,7 +244,7 @@ priv fn paste_live_latest_recent(
     ) else {
         return false
     }
-    let path = if row.kind == 2 {
+    let path = if row.kind is .Annotation {
         let found = ""
         for a in annots {
             if a.id == row.id {
@@ -385,7 +267,7 @@ priv fn paste_live_latest_recent(
 }
 
 priv fn open_live_paste_picker(mut app: LiveRuntime, mut db: bsqlite.Database, now_ms: i64) -> bool
-    needs { ui.WindowHost, hex_host.StatusHost, std.sys.Fs }
+    needs { ui.WindowHost, hex.host.StatusHost, std.sys.Fs }
 {
     if !paste_picker_supported() { return false }
     let transcripts: Vec<TranscriptEntry> = (try history_recent(mut db, 32i64)).ok() ?? []
@@ -413,17 +295,7 @@ priv fn open_live_paste_picker(mut app: LiveRuntime, mut db: bsqlite.Database, n
         }
         app.paste_picker.win = .Some(move w)
     } else {
-        let native_rows: Vec<PastePickerRow> = []
-        for r in rows {
-            native_rows.push(PastePickerRow {
-                kind: ppa_native_kind(r), id: r.id.clone(), title: r.title.clone(),
-                subtitle: r.subtitle.clone(), preview_path: r.preview_path.clone(),
-                full_text: r.full_text.clone(), day_label: r.day_label.clone(),
-                raw_text: r.raw_text.clone(), app_name: r.app_name.clone(),
-                stats: r.stats.clone(), at_ms: r.at_ms,
-            })
-        }
-        let tsv = serialize_paste_picker_rows_tsv(native_rows.view_of())
+        let tsv = serialize_paste_picker_rows_tsv(rows.view_of())
         if !host_paste_picker_open(tsv, 0u64) { return false }
     }
     app.paste_picker.rows = rows
@@ -434,12 +306,13 @@ priv fn open_live_paste_picker(mut app: LiveRuntime, mut db: bsqlite.Database, n
 }
 
 priv fn step_live_paste_picker(mut app: LiveRuntime, mut db: bsqlite.Database, now_ns: u64, now_ms: i64)
-    needs { ui.WindowHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+    needs { ui.WindowHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
     if app.paste_picker.pending_item is .Some(pi) && now_ns >= pi.due_ns {
-        let ready = pi.target_bundle.len() == 0
+        let settled = (pi.kind is .Transcript) || app.paste_gate.wait_ns(now_ns) == 0
+        let ready = settled && (pi.target_bundle.len() == 0
             || now_ns >= pi.deadline_ns
-            || host_frontmost_bundle() == pi.target_bundle
+            || host_frontmost_bundle() == pi.target_bundle)
         if ready {
             let item = ResolvedPickerRow {
                 kind: pi.kind,
@@ -461,21 +334,22 @@ priv fn step_live_paste_picker(mut app: LiveRuntime, mut db: bsqlite.Database, n
             }
         }
     }
-    let (act, idx) = if app.paste_picker.win is .Some {
+    let action = if app.paste_picker.win is .Some {
         let taken = std.mem.replace(mut app.paste_picker.win, .None)
         let .Some(w) = taken else { return }
         let res = ppw_poll(mut w, now_ns, companion_ui_theme(app.history), companion_palette(app.history))
         let alive = ppw_is_alive(w)
         app.paste_picker.win = .Some(move w)
-        if res.0 == 0 {
+        if res is .Noop {
             if !alive { close_live_paste_picker(mut app.paste_picker) }
             return
         }
         res
     } else {
         if !app.paste_picker.open && !host_paste_picker_is_open() { return }
-        let res = host_paste_picker_poll()
-        if res.0 == 0 {
+        let raw = host_paste_picker_poll()
+        let res = PastePickerAction.from_code(raw.0, raw.1)
+        if res is .Noop {
             if app.paste_picker.open && !host_paste_picker_is_open() {
                 close_live_paste_picker(mut app.paste_picker)
             }
@@ -483,265 +357,54 @@ priv fn step_live_paste_picker(mut app: LiveRuntime, mut db: bsqlite.Database, n
         }
         res
     }
-    let keep_open = act == 2 || act == 6
     let target_bundle = app.paste_picker.target_bundle.clone()
-    let picked: Option<ResolvedPickerRow> = if act != 4 {
-        ppa_resolve_picked_row(
+    let picked: Option<ResolvedPickerRow> = match action {
+        .Paste { orig_idx, .. } | .Copy { orig_idx, .. } | .Open { orig_idx } => ppa_resolve_picked_row(
             app.paste_picker.rows.view_of(),
             app.paste_picker.annot_ids.view_of(),
             app.paste_picker.annot_dirs.view_of(),
-            idx,
+            orig_idx,
         )
-    } else {
-        .None
+        .Dismiss | .Noop => .None
     }
-    if !keep_open {
+    if !(action is .Copy) {
         close_live_paste_picker(mut app.paste_picker)
     }
     let .Some(row) = picked else { return }
-    let chosen_text: str = if (act == 5 || act == 6) && row.raw_text.len() > 0 {
-        row.raw_text.clone()
-    } else {
-        row.text.clone()
-    }
-    if act == 1 || act == 5 {
-        app.paste_picker.pending_item = .Some(PendingPickerPaste {
-            kind: row.kind,
-            text: chosen_text,
-            path: row.path,
-            preview_path: row.preview_path,
-            target_bundle,
-            due_ns: now_ns + PPA_FOCUS_SETTLE_NS,
-            deadline_ns: now_ns + PPA_FOCUS_TIMEOUT_NS,
-        })
-    } else if act == 2 || act == 6 {
-        if row.kind == 0 {
-            let _ = host_paste_copy_user(chosen_text)
-        } else if row.kind == 2 {
-            let payload = resolve_annotation_paste_payload(row.path, row.preview_path, chosen_text)
-            if payload.summary.len() > 0 {
-                let _ = host_paste_copy_user(payload.summary)
-            } else if payload.sheet_path.len() > 0 {
-                let _ = host_pb_write_file(payload.sheet_path)
-            }
-        } else if row.path.len() > 0 {
-            let _ = host_pb_write_file(row.path)
+    match action {
+        .Paste { raw, .. } => {
+            let chosen_text = if raw && row.raw_text.len() > 0 { row.raw_text.clone() } else { row.text.clone() }
+            app.paste_picker.pending_item = .Some(PendingPickerPaste {
+                kind: row.kind,
+                text: chosen_text,
+                path: row.path,
+                preview_path: row.preview_path,
+                target_bundle,
+                due_ns: now_ns + PPA_FOCUS_SETTLE_NS,
+                deadline_ns: now_ns + PPA_FOCUS_TIMEOUT_NS,
+            })
         }
-    } else if act == 3 {
-        let reveal = if row.path.len() > 0 { row.path } else { row.preview_path }
-        if reveal.len() > 0 { let _ = host_reveal_path(reveal, true) }
-    }
-}
-
-priv fn ppa_load_vocab_terms(mut db: bsqlite.Database) -> Result<Vec<VocabTerm>, str> needs { std.sys.Fs } {
-    let opt = try { history_get_setting(mut db, "vocab_v2_hexwords")? } catch { e => return .Err("could not read vocabulary setting: ${bsqlite.error_text(e)}") }
-    match opt {
-        .Some(raw) => hexwords_v1_parse(raw)
-        .None => .Ok([])
-    }
-}
-
-priv fn ppa_save_vocab_terms(mut db: bsqlite.Database, terms: [VocabTerm]) -> bool needs { std.sys.Fs } {
-    let serialized = hexwords_v1_serialize(terms)
-    let reps = vocab_to_replacements(terms)
-    let begun: bool = history_try_exec(mut db, "BEGIN IMMEDIATE")
-    if !begun { return false }
-    let old_terms = match ppa_load_vocab_terms(mut db) {
-        .Ok(v) => v
-        .Err(_) => {
-            let _ = history_try_exec(mut db, "ROLLBACK")
-            return false
-        }
-    }
-    let old_reps = vocab_to_replacements(old_terms.view_of())
-    let raw_existing = history_load_replacements(mut db)
-    let existing: Vec<Replacement> = []
-    for e in raw_existing {
-        let was_managed = for o in old_reps {
-            if std.text.eq_fold(o.find, e.find) && o.replace == e.replace { break true }
-        } else {
-            false
-        }
-        if !was_managed { existing.push(e.clone()) }
-    }
-    for r in reps {
-        let conflict = for i in 0..existing.len() {
-            if std.text.eq_fold(existing[i].find, r.find) { break true }
-        } else {
-            false
-        }
-        if !conflict { existing.push(r.clone()) }
-    }
-    match (try {
-        history_set_setting(mut db, "vocab_v2_hexwords", serialized)?
-        history_save_replacements(mut db, existing.view_of())?
-        let _ = db.exec("COMMIT")?
-    }) {
-        .Ok(_) => true
-        .Err(_) => {
-            let _ = history_try_exec(mut db, "ROLLBACK")
-            false
-        }
-    }
-}
-
-priv fn ppa_save_modes(mut db: bsqlite.Database, modes: [DictationMode]) -> bool needs { std.sys.Fs } {
-    try_set_setting(mut db, "dictation_modes", serialize_dictation_modes(modes))
-}
-
-priv fn ppa_save_commands(mut db: bsqlite.Database, cmds: [PersonalTextCommand]) -> bool needs { std.sys.Fs } {
-    try_set_setting(mut db, "personal_commands", ppa_serialize_commands(cmds))
-}
-
-priv fn cmd_vocab_modes_cli(args: [str], db_path: str, is_modes: bool) -> u8
-    needs { std.sys.Fs, std.sys.Stdio }
-{
-    let sub = if args.len() > 0 { args[0] } else { "list" }
-    let db = try { history_open(db_path)? } catch {
-        e => {
-            std.sys.Stdio.eprintln("error: cannot open db (${bsqlite.error_text(e)})")
-            return 1u8
-        }
-    }
-    defer { bsqlite.Database.close(move db) }
-    if !is_modes {
-        if sub == "export-csv" || sub == "export-hexwords" {
-            let terms = match ppa_load_vocab_terms(mut db) {
-                .Ok(v) => v
-                .Err(e) => {
-                    std.sys.Stdio.eprintln("error: ${e}")
-                    return 1u8
-                }
-            }
-            if sub == "export-csv" { println(vocab_export_csv(terms.view_of())) } else { println(hexwords_v1_serialize(terms.view_of())) }
-            return 0u8
-        }
-        if sub == "import-csv" || sub == "import-hexwords" {
-            if args.len() < 2 {
-                std.sys.Stdio.eprintln("error: expected <file>")
-                return 2u8
-            }
-            let raw = try { std.sys.Fs.read_text(args[1])? } catch { std.sys.IoError { .. } => return 1u8, std.Malformed { .. } => return 1u8 }
-            let incoming: Vec<VocabTerm> = if sub == "import-csv" {
-                vocab_import_csv(raw)
-            } else {
-                match hexwords_v1_parse(raw) {
-                    .Ok(v) => v
-                    .Err(e) => {
-                        std.sys.Stdio.eprintln("error: ${e}")
-                        return 1u8
+        .Copy { raw, .. } => {
+            let chosen_text = if raw && row.raw_text.len() > 0 { row.raw_text.clone() } else { row.text.clone() }
+            match row.kind {
+                .Transcript => { let _ = host_paste_copy_user(chosen_text) }
+                .Annotation => {
+                    let payload = resolve_annotation_paste_payload(row.path, row.preview_path, chosen_text)
+                    if payload.summary.len() > 0 {
+                        let _ = host_paste_copy_user(payload.summary)
+                    } else if payload.sheet_path.len() > 0 {
+                        let _ = host_pb_write_file(payload.sheet_path)
                     }
                 }
-            }
-            let base = match ppa_load_vocab_terms(mut db) {
-                .Ok(v) => v
-                .Err(e) => {
-                    std.sys.Stdio.eprintln("error: ${e}")
-                    return 1u8
-                }
-            }
-            let merged = vocab_merge_terms(base.view_of(), incoming.view_of())
-            if !ppa_save_vocab_terms(mut db, merged.view_of()) {
-                std.sys.Stdio.eprintln("error: failed to save vocabulary")
-                return 1u8
-            }
-            println("imported=${incoming.len()} total=${merged.len()}")
-            return 0u8
-        }
-        if sub == "add" {
-            if args.len() < 2 {
-                std.sys.Stdio.eprintln("error: expected <term> [sounds_like...]")
-                return 2u8
-            }
-            let term = vocab_normalize_term(args[1])
-            if term.len() == 0 { return 2u8 }
-            let sl: Vec<str> = []
-            let k: u64 = 2
-            while k < args.len() {
-                sl.push(args[k].clone())
-                k += 1
-            }
-            let incoming: Vec<VocabTerm> = [VocabTerm { term, sounds_like: sl }]
-            let base = match ppa_load_vocab_terms(mut db) {
-                .Ok(v) => v
-                .Err(e) => {
-                    std.sys.Stdio.eprintln("error: ${e}")
-                    return 1u8
-                }
-            }
-            let merged = vocab_merge_terms(base.view_of(), incoming.view_of())
-            if !ppa_save_vocab_terms(mut db, merged.view_of()) {
-                std.sys.Stdio.eprintln("error: failed to save vocabulary")
-                return 1u8
-            }
-            println("total=${merged.len()}")
-            return 0u8
-        }
-        if sub == "add-cmd" {
-            if args.len() < 4 {
-                std.sys.Stdio.eprintln("error: expected <id> <trigger> <replacement>")
-                return 2u8
-            }
-            let raw = load_text_setting(mut db, "personal_commands") ?? ""
-            let cmds = ppa_parse_commands(raw)
-            cmds.push(PersonalTextCommand { id: args[1].clone(), trigger: args[2].clone(), replacement: args[3].clone(), enabled: true })
-            let saved: bool = ppa_save_commands(mut db, cmds.view_of())
-            if !saved {
-                std.sys.Stdio.eprintln("error: failed to save personal commands")
-                return 1u8
-            }
-            println("commands=${cmds.len()}")
-            return 0u8
-        }
-        std.sys.Stdio.eprintln("usage: blood-hex vocab <export-csv|import-csv|export-hexwords|import-hexwords|add|add-cmd>")
-        return 2u8
-    }
-    let (modes, _) = ppa_load_modes(mut db)
-    if sub == "list" {
-        for m in modes { println("${m.id}\t${m.name}\t${m.style.slug()}\t${m.style.label()}\tglobal=${m.is_global}") }
-        return 0u8
-    }
-    if sub == "match" {
-        let app_s = if args.len() >= 2 { args[1] } else { "" }
-        let url_s = if args.len() >= 3 { args[2] } else { "" }
-        let host = canonicalize_url_host(url_s)
-        match match_dictation_mode(modes.view_of(), app_s, url_s) {
-            .Some(idx) => println("${modes[idx].id}\t${modes[idx].style.slug()}\thost=${host}")
-            .None => println("none\thost=${host}")
-        }
-        return 0u8
-    }
-    if sub == "set-style" || sub == "cycle-style" {
-        if modes.len() == 0 { modes = default_dictation_modes() }
-        if sub == "cycle-style" {
-            modes[0].style = modes[0].style.next()
-        } else {
-            if args.len() < 2 { return 2u8 }
-            match DictationStyle.from_slug(args[1]) {
-                .Some(st) => modes[0].style = st
-                .None => {
-                    std.sys.Stdio.eprintln("error: invalid style (verbatim|polished|casual|notes)")
-                    return 2u8
+                .Capture => {
+                    if row.path.len() > 0 { let _ = host_pb_write_file(row.path) }
                 }
             }
         }
-        let saved: bool = ppa_save_modes(mut db, modes.view_of())
-        if !saved {
-            std.sys.Stdio.eprintln("error: failed to save dictation modes")
-            return 1u8
+        .Open { .. } => {
+            let reveal = if row.path.len() > 0 { row.path } else { row.preview_path }
+            if reveal.len() > 0 { let _ = host_reveal_path(reveal, true) }
         }
-        println("${modes[0].style.slug()}")
-        return 0u8
+        .Dismiss | .Noop => {}
     }
-    if sub == "preview" {
-        if args.len() < 3 {
-            std.sys.Stdio.eprintln("error: expected <style> <text>")
-            return 2u8
-        }
-        let .Some(st) = DictationStyle.from_slug(args[1]) else { return 2u8 }
-        println(apply_dictation_style(args[2], st, true))
-        return 0u8
-    }
-    std.sys.Stdio.eprintln("usage: blood-hex modes <list|match|set-style|cycle-style|preview>")
-    2u8
 }

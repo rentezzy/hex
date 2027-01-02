@@ -99,23 +99,37 @@ priv fn refresh_history_state(mut st: HistoryUiState, mut db: bsqlite.Database, 
     }
 }
 
-priv fn prune_history(mut db: bsqlite.Database, r: HistoryRetention, recordings_dir: str) needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
-    let _pruned: i64 = try { history_prune_before_audio(mut db, r.cutoff_ms(host_epoch_ms()), recordings_dir)? } catch {
+priv fn prune_history(mut db: bsqlite.Database, r: HistoryRetention, recordings_dir: str) -> Option<str> needs { hex.host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+    try {
+        let _ = history_prune_before_audio(mut db, r.cutoff_ms(host_epoch_ms()), recordings_dir)?
+        .None
+    } catch {
         err => {
-            std.sys.Stdio.eprintln("warning: history prune failed: ${bsqlite.error_text(err)}")
-            0
+            let msg = bsqlite.error_text(err)
+            std.sys.Stdio.eprintln("warning: history prune failed: ${msg}")
+            .Some(msg)
         }
     }
 }
 
-priv fn companion_snap(hs: LiveHudState, ls: LiveSettings, asr: u64, now_ns: u64) -> SettingsSnap needs { hex_host.AsrHost } {
+priv fn companion_model_state(models: WarmModelPool) -> AsrReadyState needs { hex.host.AsrHost } {
+    if models.active_handle == 0 && models.is_warming() {
+        AsrReadyState.Loading
+    } else {
+        host_asr_ready_state(models.active_handle)
+    }
+}
+
+priv fn companion_snap(hs: LiveHudState, ls: LiveSettings, models: WarmModelPool, now_ns: u64) -> SettingsSnap needs { hex.host.AsrHost } {
     SettingsSnap {
         scope: hs.scope_style,
         hotkey: ls.binding,
+        extra_hotkeys: ls.extra_hotkeys.bindings(),
         anchor: normalize_anchor_for_os(hs.anchor_pref),
         preview_active: now_ns < hs.preview_until_ns,
         perms: ls.perms,
-        model_state: host_asr_ready_state(asr),
+        model_state: companion_model_state(models),
+        model_unloaded_idle: models.is_idle_unloaded(),
         cleanup_available: ls.cleanup_available,
         download: ls.download,
         app_name: ls.app_name.clone(),
@@ -129,6 +143,7 @@ priv fn companion_snap(hs: LiveHudState, ls: LiveSettings, asr: u64, now_ns: u64
         recording_slot: ls.recording_slot,
         paste_last_hotkey: ls.paste_last_binding,
         cancel_hotkey: ls.cancel_binding,
+        cancel_uses_escape: ls.cancel_uses_escape,
         commands_enabled: ls.commands_enabled,
         spoken_symbols_enabled: ls.spoken_symbols_enabled,
         stop_phrase_enabled: ls.stop_phrase_enabled,
@@ -148,7 +163,7 @@ priv fn companion_snap(hs: LiveHudState, ls: LiveSettings, asr: u64, now_ns: u64
         motion_preset: hs.motion_preset,
         hud_height_pt: hs.pill_height_pt,
         live_words_max_width: hs.live_words_max_width,
-        live_words_rim: ls.live_words_rim,
+        live_words_rim: hs.live_words_rim,
         sfx_preset: ls.sfx.preset,
         media_policy: ls.media_policy,
         compute_device: ls.compute_device,
@@ -161,23 +176,24 @@ priv fn companion_snap(hs: LiveHudState, ls: LiveSettings, asr: u64, now_ns: u64
         live_preview: ls.live_preview,
         hud_visible: ls.hud_visible,
         live_words_available: ls.live_words_available,
+        live_words_note: ls.live_words_note,
         hex_import_available: ls.hex_import_available,
     }
 }
 
 /// Re-reads privacy grants (1.5 s while missing, 15 s once all are granted); returns `true` on change.
-priv fn refresh_perms(mut ls: LiveSettings, now_ns: u64) -> bool needs { hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost } {
+priv fn refresh_perms(mut ls: LiveSettings, now_ns: u64) -> bool needs { hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost } {
     let gap: u64 = if ls.perms.mic_ok && ls.perms.ax_ok && ls.perms.input_ok { 15_000_000_000 } else { 1_500_000_000 }
     if ls.perms_checked_ns != 0 && now_ns < ls.perms_checked_ns + gap { return false }
     ls.perms_checked_ns = now_ns
-    let next = PermissionsSnap { mic_ok: host_mic_auth() is .Authorized, ax_ok: host_paste_ax_trusted(), input_ok: host_hotkey_trusted() }
+    let next = PermissionsSnap { mic_ok: host_mic_auth() is .Authorized, ax_ok: host_paste_ax_trusted(), input_ok: host_hotkey_trusted() && !ls.hk_missing_keys }
     let changed = next != ls.perms
     ls.perms = next
     changed
 }
 
 /// Refreshes global and Captures privacy grants on the idle poll cadence.
-priv fn refresh_companion_perms(mut app: LiveRuntime, now_ns: u64) -> bool needs { hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost } {
+priv fn refresh_companion_perms(mut app: LiveRuntime, now_ns: u64) -> bool needs { hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost } {
     let prev_ts = app.settings.perms_checked_ns
     let changed = refresh_perms(mut app.settings, now_ns)
     if app.settings.perms_checked_ns != prev_ts && (app.history.tab is .Captures) {
@@ -187,14 +203,44 @@ priv fn refresh_companion_perms(mut app: LiveRuntime, now_ns: u64) -> bool needs
             changed = true
         }
     }
+    if changed { sync_captures_panel_extra(mut app) }
     changed
 }
 
+/// Mirrors primary/backup microphone selection, active input UID, and live silence state into UI state.
+priv fn sync_companion_mic_state(mut st: HistoryUiState, audio: AudioPipeline) {
+    let active = audio_active_mic_uid(audio)
+    let silent = audio_backup_primary_silent(audio)
+    let changed = st.mic_uid != audio.device_uid
+        || st.mic_name != audio.backup.primary_name
+        || st.active_mic_uid != active
+        || st.backup_mic_uid != audio.backup.uid
+        || st.backup_mic_name != audio.backup.name
+        || st.mic_primary_silent != silent
+    if !changed { return }
+    st.mic_uid = audio.device_uid.clone()
+    st.mic_name = audio.backup.primary_name.clone()
+    st.active_mic_uid = active
+    st.backup_mic_uid = audio.backup.uid.clone()
+    st.backup_mic_name = audio.backup.name.clone()
+    st.mic_primary_silent = silent
+    if !mic_backup_footer_visible(st.mic_uid, st.backup_mic_uid, st.mics.view_of()) {
+        st.backup_menu.close()
+    }
+    st.dirty = true
+}
+
 /// Rescans local models and CoreAudio inputs for the inline pickers.
-priv fn refresh_devices(mut hist_st: HistoryUiState, ls: LiveSettings, audio: AudioPipeline) needs { hex_host.AudioHost, std.sys.Fs } {
+priv fn refresh_devices(mut hist_st: HistoryUiState, ls: LiveSettings, mut audio: AudioPipeline, pool: WarmModelPool, mut db: bsqlite.Database) needs { hex.host.AudioHost, std.sys.Fs } {
     hist_st.models = discover_models_in(ls.model_path, live_hex_models_dir(ls), ls.blood_hex_home)
+    sync_installed_model_deletable(mut hist_st, ls, pool)
     hist_st.mics = host_audio_list_inputs()
-    hist_st.mic_uid = audio.device_uid.clone()
+    refresh_live_mic_meta(mut audio, hist_st.mics.view_of(), mut db)
+    sync_companion_mic_state(mut hist_st, audio)
+    if !mic_backup_footer_visible(hist_st.mic_uid, hist_st.backup_mic_uid, hist_st.mics.view_of()) {
+        hist_st.backup_menu.close()
+    }
+    hist_st.model_lang = ls.model_lang.clone()
     hist_st.dirty = true
 }
 
@@ -218,21 +264,21 @@ priv fn fit_single_line_measured(handle: u64, raw: str, max_w: f32) -> str needs
 }
 
 priv fn fit_measured_at(handle: u64, raw: str, max_w: f32, size: f32) -> str needs { ui.WindowHost } {
-    let flat = flatten_single_line(raw)
+    let flat = hex.core.flatten_single_line(raw)
     if flat.len() == 0 || handle == 0u64 || max_w <= 12.0 { return flat }
     if host_measure_line(handle, flat, size) <= max_w { return flat }
     let lo: u64 = 0
     let hi: u64 = flat.len()
     while lo + 1 < hi {
         let mid = lo + (hi - lo) / 2
-        let cand = truncate_utf8_ellipsis(flat, mid)
+        let cand = hex.core.truncate_utf8_ellipsis(flat, mid)
         if host_measure_line(handle, cand, size) <= max_w {
             lo = mid
         } else {
             hi = mid
         }
     }
-    truncate_utf8_ellipsis(flat, lo)
+    hex.core.truncate_utf8_ellipsis(flat, lo)
 }
 
 /// Populates cached CoreText proportional text metrics for the companion window (used by both
@@ -245,7 +291,7 @@ priv fn sync_companion_text_metrics(mut st: HistoryUiState, handle: u64, snap: S
     if handle == 0u64 { return }
     if st.tab is .General {
         let mv = model_row_display_label_for(snap, model_label, st.models.view_of())
-        let micv = selected_mic_label(st.mic_uid, st.mics.view_of())
+        let micv = selected_mic_label_ex(st.mic_uid, st.mic_name, st.active_mic_uid, st.mics.view_of())
         if mv != st.model_value_label || st.model_value_w <= 0.0 {
             st.model_value_w = host_measure_body(handle, mv)
             st.model_value_label = mv
@@ -265,7 +311,7 @@ priv fn sync_companion_text_metrics(mut st: HistoryUiState, handle: u64, snap: S
         }
         if n == 0 { return }
         let vh = list_viewport_h(st)
-        let first_f = std.f32.floor(hex_dsp.f32_max(st.scroll_y, 0.0) / DS_TALL_ROW_H)
+        let first_f = std.f32.floor(hex.dsp.f32_max(st.scroll_y, 0.0) / DS_TALL_ROW_H)
         let first = first_f.to_u64()
         let vis = std.f32.ceil(vh / DS_TALL_ROW_H).to_u64() + 3u64
         let last = first + vis
@@ -279,10 +325,11 @@ priv fn sync_companion_text_metrics(mut st: HistoryUiState, handle: u64, snap: S
     }
 }
 
-priv fn load_appearance(mut st: HistoryUiState, status: u64, mut db: bsqlite.Database) needs { hex_host.StatusHost, std.sys.Fs } {
+priv fn load_appearance(mut st: HistoryUiState, status: u64, mut db: bsqlite.Database) needs { hex.host.StatusHost, std.sys.Fs } {
     st.blood_theme = load_text_setting(mut db, "theme") == .Some("blood")
     st.theme_mode = ThemeMode.from_slug(load_text_setting(mut db, "appearance") ?? "dark") ?? ThemeMode.Dark
     st.system_dark = host_system_is_dark()
+    if std.os.windows() { st.opaque_sidebar = companion_uses_opaque_sidebar(SidebarBackdrop { is_windows: true, has_backdrop: host_system_has_backdrop() }, 0.0) }
     st.app_icon = app_icon_index(load_text_setting(mut db, "app_icon") ?? "")
     let _ = host_apply_app_icon(status, app_icon_slug(st.app_icon))
 }
@@ -290,7 +337,7 @@ priv fn load_appearance(mut st: HistoryUiState, status: u64, mut db: bsqlite.Dat
 /// Action to take on the companion window when `ui.EV_REOPEN` arrives.
 @derive(Copy, Eq, Show)
 priv enum ReopenAction {
-    None
+    Noop
     Open
     Focus
 }
@@ -305,23 +352,60 @@ priv fn has_reopen_event(evs: [ui.engine.HostEvent], n: u64) -> bool {
 }
 
 /// Decides whether an app reopen opens Settings, focuses the open companion window, or is ignored.
-priv fn companion_reopen_action(reopen: bool, running: bool, companion_open: bool) -> ReopenAction {
-    if !reopen || !running { return .None }
-    if companion_open { .Focus } else { .Open }
+priv fn companion_reopen_action(state: CompanionReopenState) -> ReopenAction {
+    if !state.reopen || !state.running { return .Noop }
+    if state.companion_open { .Focus } else { .Open }
 }
 
-priv fn open_companion_window(mut app: LiveRuntime, tab: WindowTab, mut db: bsqlite.Database) needs { ui.WindowHost, hex_host.StatusHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, std.sys.Fs, std.sys.Stdio } {
+/// Minimum Windows display backing scale (150% / 144 DPI) that keeps the live DWM Mica sidebar.
+/// `pkg/ui`'s D3D12 ClearType gate has no DPI cutoff of its own and requires an opaque fill
+/// (`alpha >= 0.9985`), so below 150% (144 / 96 = 1.5 exact in f32) sidebar text falls back to
+/// thin grayscale AA over clear Mica.
+priv const WIN_MICA_MIN_SCALE: f32 = 1.5
+
+/// Returns true when a live companion window must paint the opaque sidebar/titlebar stand-in
+/// because DWM Mica is unavailable (Windows 10, pre-22621, transparency off, or high contrast)
+/// or the window sits below 150% DPI where sidebar text needs an opaque fill for ClearType.
+/// Non-Windows hosts already paint the stand-in and keep `opaque_sidebar` for headless renders.
+@budget(max_heap_allocs: 0)
+priv fn companion_uses_opaque_sidebar(backdrop: SidebarBackdrop, scale: f32) -> bool {
+    backdrop.is_windows && (!backdrop.has_backdrop || scale < WIN_MICA_MIN_SCALE)
+}
+
+/// Live backing scale of the monitor holding `sh`, or `0.0` when closed, headless, or unavailable.
+@budget(max_heap_allocs: 0)
+priv fn companion_display_scale(sh: ui.Window) -> f32 needs { ui.WindowHost } {
+    if sh.window_display() is .Some(dm) { dm.scale } else { 0.0 }
+}
+
+/// Refreshes companion monitor DPI scale, OS reduced-motion preference (for smooth wheel
+/// scrolling), and `app.history.opaque_sidebar` from the live Windows backdrop state.
+priv fn sync_companion_opaque_sidebar(mut app: LiveRuntime) needs { ui.WindowHost, hex.host.StatusHost } {
+    let scale = if app.history_open { companion_display_scale(app.companion) } else { 0.0 }
+    if std.f32.is_finite(scale) && scale > 0.0 { app.history.wheel.scale = scale }
+    app.history.wheel.reduce_motion = host_system_reduce_motion()
+    if !std.os.windows() { return }
+    let has_backdrop = scale >= WIN_MICA_MIN_SCALE && host_system_has_backdrop()
+    let op = companion_uses_opaque_sidebar(SidebarBackdrop { is_windows: true, has_backdrop }, scale)
+    if op != app.history.opaque_sidebar {
+        app.history.opaque_sidebar = op
+        app.history.dirty = true
+    }
+}
+
+priv fn open_companion_window(mut app: LiveRuntime, tab: WindowTab, mut db: bsqlite.Database) needs { ui.WindowHost, hex.host.StatusHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, std.sys.Fs, std.sys.Stdio } {
     let _ = set_tab(mut app.history, tab)
     let win_title = app.settings.app_name.clone()
     app.history.app_name = win_title.clone()
     app.history.app_version = host_app_version()
     app.history.window_active = true
     app.history.fields_dirty = true
-    if app.history.theme_mode is .System { app.history.system_dark = host_system_is_dark() }
+    app.history.system_dark = host_system_is_dark()
     let theme = companion_ui_theme(app.history)
     // Switch to Regular before opening or raising so AppKit activates and focuses the window.
     set_live_dock_icon_visible(mut app, true)
     if !app.history_open {
+        captures_reset_thumbs_untracked(mut app.history.captures)
         app.companion = ui.Window.open(
             app.history.width,
             app.history.height,
@@ -332,6 +416,9 @@ priv fn open_companion_window(mut app: LiveRuntime, tab: WindowTab, mut db: bsql
         app.history_open = app.companion.is_open()
         app.companion.core.sidebar_w = 0.0
         if app.history_open {
+            if app.settings.ui_scale_milli != UI_SCALE_DEFAULT_MILLI {
+                let _ = app.companion.set_ui_scale(app.settings.ui_scale_milli)
+            }
             app.history.companion_shader_ready = false
             app.history.companion_shader_pending = load_companion_shader(mut app.companion, host_bundle_resources_dir() ?? "")
             prepare_app_icons(mut app.history, mut app.companion)
@@ -348,19 +435,21 @@ priv fn open_companion_window(mut app: LiveRuntime, tab: WindowTab, mut db: bsql
         let _ = host_file_drop_attach(win_title)
     }
     if app.history_open {
+        sync_companion_opaque_sidebar(mut app)
         app.history.status_note = ""
         app.history.anim.seeded = false
         app.history.appearance.seeded = false
         app.history.gallery = IconGallery {}
         app.history.dirty = true
         refresh_history_state(mut app.history, mut db, app.settings.typing_wpm)
-        refresh_devices(mut app.history, app.settings, app.audio)
+        refresh_devices(mut app.history, app.settings, mut app.audio, app.models, mut db)
         app.settings.hex_import_available = hex_import_source_exists(live_hex_data_dir(app.settings))
         app.history.hex_import_available = app.settings.hex_import_available
+        app.history.updater_enabled = app.settings.updater.enabled
         if tab is .General && app.history.models.len() == 0 { app.history.picker = .Model }
         app.history.rules = history_load_replacements(mut db)
         app.history.snippets = match load_text_setting(mut db, "snippets") {
-            .Some(raw) => parse_snippets_setting(raw)
+            .Some(raw) => hex.core.parse_snippets_setting(raw)
             .None => []
         }
         app.settings.login_available = host_login_item_available()

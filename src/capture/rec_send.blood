@@ -1,0 +1,577 @@
+/// Recording Editor "Send to OpenCode" coordinator (#4177, #4241).
+/// Reuses the existing loopback router discovery, session parser/ranker, TSV formatter,
+/// and async `hex.net.LoopbackHttp` service; keeps `src/` strictly `.Net`-free.
+namespace hex
+
+priv const REC_SEND_STATE_LOADING: u64 = 1
+priv const REC_SEND_STATE_READY: u64 = 2
+priv const REC_SEND_STATE_FAILED: u64 = 3
+
+priv const REC_SEND_STATUS_SENDING: u64 = 1
+priv const REC_SEND_STATUS_SENT: u64 = 2
+priv const REC_SEND_STATUS_FAILED: u64 = 3
+
+priv const REC_SEND_MAX_INLINE_B64: u64 = 12_582_912
+
+priv struct RecEditorSendRuntime {
+    probe_tok: u64 = 0
+    fetch_tok: u64 = 0
+    send_tok: u64 = 0
+    send_title: str = ""
+    send_video_path: str = ""
+    sessions: Vec<OpenCodeSession> = []
+}
+
+priv enum RecEditorEvent {
+    Refresh
+    Send {
+        session_id: str
+        duration_ms: u64
+        video_path: str
+        sheet_path: str
+    }
+    ExportPref {
+        size_cap: u64
+        folder: str
+    }
+    Renamed {
+        old_path: str
+        new_path: str
+    }
+    Exported {
+        path: str
+    }
+    Trash {
+        path: str
+    }
+}
+
+priv struct RecSendPrepared {
+    host: str
+    port: u64
+    auth: str
+    api_path: str
+    payload: str
+}
+
+priv fn rec_send_is_busy(rt: RecEditorSendRuntime) -> bool {
+    rt.probe_tok != 0 || rt.fetch_tok != 0 || rt.send_tok != 0
+}
+
+/// Formats a clip duration in milliseconds as `M:SS` (rounding up to whole seconds, matching Hex 3).
+priv fn rec_send_duration_label(duration_ms: u64) -> str {
+    let secs = if duration_ms == 0 {
+        0u64
+    } else if duration_ms > std.u64.MAX - 999u64 {
+        duration_ms / 1000u64
+    } else {
+        (duration_ms + 999u64) / 1000u64
+    }
+    let mins = secs / 60u64
+    let rem = secs % 60u64
+    let pad = if rem < 10u64 { "0" } else { "" }
+    "${mins}:${pad}${rem}"
+}
+
+/// Formats the `POST /api/session/{id}/prompt` JSON body for a screen recording,
+/// embedding an optional inline contact-sheet image alongside the MP4 path.
+priv fn rec_send_format_prompt_body(
+    video_path: str,
+    duration_ms: u64,
+    sheet_b64: str,
+    sheet_mime: str,
+    queue: bool,
+) -> str {
+    let text = if duration_ms > 0 {
+        "Screen recording (${rec_send_duration_label(duration_ms)}): ${video_path}"
+    } else {
+        "Screen recording: ${video_path}"
+    }
+    let has_sheet = sheet_b64.len() > 0 && sheet_b64.len() <= REC_SEND_MAX_INLINE_B64
+    let out: str = "{\"text\":\"${json_escape_str(text)}\",\"files\":["
+    if has_sheet {
+        let raw_mime = sheet_mime.trim()
+        let mime = if raw_mime.len() > 0 { raw_mime.clone() } else { "image/png" }
+        let mime_esc = json_escape_str(mime)
+        out.push("{\"uri\":\"data:${mime_esc};base64,${sheet_b64}\",\"name\":\"contact-sheet.png\",\"mime\":\"${mime_esc}\",\"description\":\"Hex recording contact sheet: keyframes in order\"}")
+    }
+    let delivery: str = if queue { "queue" } else { "steer" }
+    out.push("],\"delivery\":\"${delivery}\"}")
+    out
+}
+
+/// Formats ranked OpenCode sessions using Annotate's TSV serializer (`id\ttitle\tdirectory\t0\t\n`).
+priv fn rec_send_format_sessions_tsv(sessions: [OpenCodeSession]) -> str {
+    annot_format_capsule_sessions_tsv(sessions, "", RouterMatchReason.Unmatched, "")
+}
+
+priv fn rec_send_find_session_title(sessions: [OpenCodeSession], session_id: str) -> str {
+    let want = session_id.trim()
+    if want.len() == 0 { return "" }
+    for i in 0..sessions.len() {
+        if sessions[i].id.trim() == want {
+            let t = sessions[i].title.trim()
+            return if t.len() > 0 { t.clone() } else { want.clone() }
+        }
+    }
+    ""
+}
+
+priv fn rec_send_split_tabs(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = raw.len()
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if raw.byte(i) == '\t' {
+            out.push(raw[start..i].clone())
+            start = i + 1
+        }
+        i += 1
+    }
+    out.push(raw[start..n].clone())
+    out
+}
+
+/// Parses one UTF-8 event returned by `host_rec_editor_poll()`.
+priv fn rec_send_parse_event(raw: str) -> Option<RecEditorEvent> {
+    if raw.len() == 0 { return .None }
+    if raw == "refresh" { return .Some(RecEditorEvent.Refresh) }
+    if raw.starts_with("renamed\t") {
+        let cols = rec_send_split_tabs(raw)
+        if cols.len() != 3 { return .None }
+        let old_path = cols[1].clone()
+        let new_path = cols[2].clone()
+        if old_path.len() == 0 || new_path.len() == 0 { return .None }
+        if old_path.contains("\n") || old_path.contains("\r") { return .None }
+        if new_path.contains("\n") || new_path.contains("\r") { return .None }
+        return .Some(RecEditorEvent.Renamed { old_path, new_path })
+    }
+    if raw.starts_with("exported\t") {
+        let cols = rec_send_split_tabs(raw)
+        if cols.len() != 2 { return .None }
+        let out_path = cols[1].clone()
+        if out_path.len() == 0 || out_path.contains("\n") || out_path.contains("\r") { return .None }
+        return .Some(RecEditorEvent.Exported { path: out_path })
+    }
+    if raw.starts_with("trash\t") {
+        let cols = rec_send_split_tabs(raw)
+        if cols.len() != 2 { return .None }
+        let trash_path = cols[1].clone()
+        if trash_path.len() == 0 || trash_path.contains("\n") || trash_path.contains("\r") { return .None }
+        return .Some(RecEditorEvent.Trash { path: trash_path })
+    }
+    if raw.starts_with("pref\t") {
+        let cols = rec_send_split_tabs(raw)
+        if cols.len() != 3 { return .None }
+        let cap: u64 = try {
+            std.num.parse_u64(cols[1].trim())?
+        } catch {
+            std.Malformed { .. } => return .None,
+            std.Overflow {} => return .None,
+        }
+        if ExportSize.from_size_cap(cap) is .None { return .None }
+        let raw_folder = cols[2].trim()
+        let folder = if raw_folder.len() == 0 { "" } else {
+            if raw_folder.contains("\n") || raw_folder.contains("\r") { return .None }
+            match capture_validate_folder(raw_folder) {
+                .Some(clean) => clean
+                .None => return .None
+            }
+        }
+        return .Some(RecEditorEvent.ExportPref { size_cap: cap, folder })
+    }
+    if !raw.starts_with("send\t") { return .None }
+    let cols = rec_send_split_tabs(raw)
+    if cols.len() < 4 || cols.len() > 5 { return .None }
+    let sid = cols[1].trim().clone()
+    if !ract_is_safe_session_id(sid) { return .None }
+    let dur_ms: u64 = try {
+        std.num.parse_u64(cols[2])?
+    } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow {} => return .None,
+    }
+    let vpath = cols[3].clone()
+    if vpath.len() == 0 || vpath.contains("\n") || vpath.contains("\r") { return .None }
+    let spath = if cols.len() == 5 { cols[4].clone() } else { "" }
+    if spath.contains("\n") || spath.contains("\r") { return .None }
+    .Some(RecEditorEvent.Send {
+        session_id: sid,
+        duration_ms: dur_ms,
+        video_path: vpath,
+        sheet_path: spath,
+    })
+}
+
+priv fn rec_send_is_temp_sheet_path(path: str) -> bool {
+    if path.len() == 0 { return false }
+    let base = path_basename(path)
+    base.starts_with("hex-rec-sheet-") && base.ends_with(".png")
+}
+
+priv fn rec_send_remove_temp_sheet(sheet_path: str) needs { std.sys.Fs } {
+    if !rec_send_is_temp_sheet_path(sheet_path) { return }
+    if rst_is_symlink(sheet_path) { return }
+    let _ = try {
+        std.sys.Fs.remove(sheet_path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// True only for an MP4 directly inside a `hex-rec-send-<id>` temp directory created by
+/// `re_send_temp_mp4_url`; user recordings are never matched.
+priv fn rec_send_is_temp_video_path(path: str) -> bool {
+    if path.len() == 0 || path.len() > 4096 { return false }
+    if path.contains("\n") || path.contains("\r") { return false }
+    let dir = path_dirname(path)
+    if dir.len() == 0 || path_is_root(dir) { return false }
+    let dir_name = path_basename(dir)
+    if !dir_name.starts_with("hex-rec-send-") { return false }
+    if dir_name.len() <= 13 { return false }
+    let base = path_basename(path)
+    base.ends_with(".mp4") && base.len() > 4
+}
+
+/// Removes a failed/rejected send's temp MP4 and, only when empty, its
+/// `hex-rec-send-<id>` directory. Never called after a successful POST because
+/// OpenCode reads the MP4 from the prompt path.
+priv fn rec_send_remove_temp_video(video_path: str) needs { std.sys.Fs } {
+    if !rec_send_is_temp_video_path(video_path) { return }
+    let dir = path_dirname(video_path)
+    if dir.len() == 0 || path_is_root(dir) || rst_is_symlink(dir) { return }
+    if rst_is_symlink(video_path) { return }
+    let _ = try {
+        std.sys.Fs.remove(video_path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(dir)?
+    } catch {
+        std.sys.IoError { .. } => return
+    }
+    if entries.len() != 0 { return }
+    let _ = try {
+        std.sys.Fs.remove_tree(dir)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Validates endpoint, session ID, and video file, reads any optional contact sheet,
+/// and builds the loopback `POST /api/session/{id}/prompt` request.
+priv fn rec_send_prepare_delivery(
+    ep: RouterEndpoint,
+    session_id: str,
+    duration_ms: u64,
+    video_path: str,
+    sheet_path: str,
+    queue: bool,
+) -> Result<RecSendPrepared, str> needs { hex.host.StatusHost, std.sys.Fs } {
+    defer { rec_send_remove_temp_sheet(sheet_path) }
+    if !router_is_loopback_host(ep.host) || !ract_valid_port(ep.port) {
+        return .Err("Couldn't reach OpenCode")
+    }
+    let sid = session_id.trim()
+    if !ract_is_safe_session_id(sid) {
+        return .Err("Invalid OpenCode session")
+    }
+    if video_path.len() == 0 || rst_is_symlink(video_path) {
+        return .Err("Recording file unavailable")
+    }
+    let .Some(real_video) = host_realpath(video_path) else {
+        return .Err("Recording file unavailable")
+    }
+    let size: u64 = try {
+        let st = std.sys.Fs.stat(real_video)?
+        if st.kind is std.sys.FileKind.File { st.len } else { 0u64 }
+    } catch {
+        std.sys.IoError { .. } => 0u64
+    }
+    if size == 0u64 {
+        return .Err("Recording file unavailable")
+    }
+    let (sheet_b64, sheet_mime) = if sheet_path.len() > 0 && !rst_is_symlink(sheet_path) {
+        router_read_inline_sheet(sheet_path)
+    } else {
+        ("", "")
+    }
+    let payload = rec_send_format_prompt_body(real_video, duration_ms, sheet_b64, sheet_mime, queue)
+    .Ok(RecSendPrepared {
+        host: std.text.lower(ep.host.trim()),
+        port: ep.port,
+        auth: ep.auth.clone(),
+        api_path: "/api/session/${sid}/prompt",
+        payload,
+    })
+}
+
+/// Maps a finished `AsyncHttpPoll` result to `(status_kind, user_note)`.
+priv fn rec_send_outcome_note(res: AsyncHttpPoll, title: str) -> (u64, str) {
+    match res {
+        AsyncHttpPoll.Done { status, .. } => {
+            if status >= 200 && status < 300 {
+                let t = title.trim()
+                let note = if t.len() > 0 { "Sent to ${t}" } else { "Sent" }
+                (REC_SEND_STATUS_SENT, note)
+            } else {
+                (REC_SEND_STATUS_FAILED, "Couldn't send (HTTP ${status})")
+            }
+        }
+        AsyncHttpPoll.Pending | AsyncHttpPoll.Failed => {
+            (REC_SEND_STATUS_FAILED, "Couldn't reach OpenCode")
+        }
+    }
+}
+
+priv fn rec_send_start_refresh(mut rt: RecEditorSendRuntime)
+    needs { hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery }
+{
+    rt.probe_tok = 0
+    rt.fetch_tok = 0
+    let ep = router_discover_endpoint()
+    if !router_is_loopback_host(ep.host) || !ract_valid_port(ep.port) {
+        host_rec_editor_set_sessions(REC_SEND_STATE_FAILED, "")
+        return
+    }
+    let chost = std.text.lower(ep.host.trim())
+    let tok = host_loopback_http_submit("GET", chost, ep.port, "/api/info", ep.auth, "", 1500)
+    if tok == 0 {
+        host_rec_editor_set_sessions(REC_SEND_STATE_FAILED, "")
+        return
+    }
+    rt.probe_tok = tok
+    host_rec_editor_set_sessions(REC_SEND_STATE_LOADING, "")
+}
+
+priv fn rec_send_start_delivery(
+    mut app: LiveRuntime,
+    session_id: str,
+    duration_ms: u64,
+    video_path: str,
+    sheet_path: str,
+) needs { hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs } {
+    if app.rec_send.send_tok != 0 {
+        rec_send_remove_temp_sheet(sheet_path)
+        if app.rec_send.send_video_path.len() == 0 || !path_eq(app.rec_send.send_video_path, video_path) {
+            rec_send_remove_temp_video(video_path)
+        }
+        host_rec_editor_set_send_status(REC_SEND_STATUS_FAILED, "Send already in progress")
+        app.capture.delivery_error_cue = true
+        return
+    }
+    let ep = router_discover_endpoint()
+    let rdir = router_dir_for_root(capture_root_dir(app.capture))
+    let cfg = router_load_config(rdir)
+    let prep = match rec_send_prepare_delivery(ep, session_id, duration_ms, video_path, sheet_path, cfg.delivery is .Queue) {
+        .Ok(p) => p
+        .Err(msg) => {
+            rec_send_remove_temp_video(video_path)
+            host_rec_editor_set_send_status(REC_SEND_STATUS_FAILED, msg)
+            app.capture.delivery_error_cue = true
+            return
+        }
+    }
+    let tok = host_loopback_http_submit("POST", prep.host, prep.port, prep.api_path, prep.auth, prep.payload, 5000)
+    if tok == 0 {
+        rec_send_remove_temp_video(video_path)
+        host_rec_editor_set_send_status(REC_SEND_STATUS_FAILED, "Couldn't reach OpenCode")
+        app.capture.delivery_error_cue = true
+        return
+    }
+    app.rec_send.send_tok = tok
+    app.rec_send.send_title = rec_send_find_session_title(app.rec_send.sessions.view_of(), session_id)
+    app.rec_send.send_video_path = video_path.clone()
+    host_rec_editor_set_send_status(REC_SEND_STATUS_SENDING, "Sending…")
+}
+
+priv fn rec_send_poll_http(mut app: LiveRuntime, open: bool)
+    needs { hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
+{
+    if app.rec_send.probe_tok != 0 {
+        let res = host_loopback_http_poll(app.rec_send.probe_tok)
+        if !(res is AsyncHttpPoll.Pending) {
+            app.rec_send.probe_tok = 0
+            let ok = match res {
+                AsyncHttpPoll.Done { status, body } => status >= 200 && status < 300 && router_parse_opencode_info_ok(body)
+                AsyncHttpPoll.Pending | AsyncHttpPoll.Failed => false
+            }
+            if !ok {
+                if open { host_rec_editor_set_sessions(REC_SEND_STATE_FAILED, "") }
+            } else if open {
+                let ep = router_discover_endpoint()
+                let chost = std.text.lower(ep.host.trim())
+                let ftok = host_loopback_http_submit(
+                    "GET", chost, ep.port,
+                    ROUTER_SESSIONS_QUERY_PATH, ep.auth, "", ROUTER_SESSIONS_TIMEOUT_MS,
+                )
+                if ftok == 0 {
+                    host_rec_editor_set_sessions(REC_SEND_STATE_FAILED, "")
+                } else {
+                    app.rec_send.fetch_tok = ftok
+                }
+            }
+        }
+    }
+    if app.rec_send.fetch_tok != 0 {
+        let res = host_loopback_http_poll(app.rec_send.fetch_tok)
+        if !(res is AsyncHttpPoll.Pending) {
+            app.rec_send.fetch_tok = 0
+            let body_opt: Option<str> = match res {
+                AsyncHttpPoll.Done { status, body } => if status >= 200 && status < 300 { .Some(body) } else { .None }
+                AsyncHttpPoll.Pending | AsyncHttpPoll.Failed => .None
+            }
+            match body_opt {
+                .Some(body) => {
+                    let parsed = router_parse_opencode_sessions_json(body)
+                    let ranked = router_rank_sessions(parsed.view_of(), "", ROUTER_MAX_SESSIONS)
+                    let tsv = rec_send_format_sessions_tsv(ranked.view_of())
+                    app.rec_send.sessions = move ranked
+                    if open { host_rec_editor_set_sessions(REC_SEND_STATE_READY, tsv) }
+                }
+                .None => {
+                    if open { host_rec_editor_set_sessions(REC_SEND_STATE_FAILED, "") }
+                }
+            }
+        }
+    }
+    if app.rec_send.send_tok != 0 {
+        let res = host_loopback_http_poll(app.rec_send.send_tok)
+        if !(res is AsyncHttpPoll.Pending) {
+            let title = app.rec_send.send_title.clone()
+            let pending_video = app.rec_send.send_video_path.clone()
+            app.rec_send.send_tok = 0
+            app.rec_send.send_title = ""
+            app.rec_send.send_video_path = ""
+            let (kind, note) = rec_send_outcome_note(res, title)
+            if open { host_rec_editor_set_send_status(kind, note) }
+            if kind == REC_SEND_STATUS_FAILED {
+                app.capture.delivery_error_cue = true
+                rec_send_remove_temp_video(pending_video)
+            }
+            ract_apply_picker_deliver_note(mut app.history, note)
+        }
+    }
+}
+
+/// Applies a remembered `pref\t<size_cap>\t<folder>` export event to capture settings.
+priv fn rec_send_apply_export_pref(mut app: LiveRuntime, size_cap: u64, folder: str) -> bool
+    needs { hex.host.StatusHost }
+{
+    let .Some(size) = ExportSize.from_size_cap(size_cap) else { return false }
+    let raw = folder.trim()
+    let clean = if raw.len() == 0 { "" } else {
+        if raw.contains("\n") || raw.contains("\r") { return false }
+        match capture_validate_folder(raw) {
+            .Some(c) => c
+            .None => return false
+        }
+    }
+    app.capture.settings.export_size = size
+    app.capture.settings.export_folder = clean
+    app.capture.settings_dirty = true
+    cap_sync_rec_editor_export_defaults(app.capture.settings)
+    sync_captures_panel_mem(mut app)
+    app.history.dirty = true
+    true
+}
+
+/// Applies `renamed\t<old>\t<new>`: refreshes history and moves any open Quick Access
+/// recording hold from the old path to the renamed file.
+priv fn rec_send_apply_renamed(mut app: LiveRuntime, old_path: str, new_path: str)
+    needs { hex.host.StatusHost }
+{
+    app.history.captures.needs_refresh = true
+    let open_rec = app.capture.thumb_open_rec_path.clone()
+    if open_rec.len() == 0 || !path_eq(open_rec, old_path) { return }
+    if new_path.len() == 0 { return }
+    host_thumb_set_editor_open(open_rec, false)
+    app.capture.thumb_open_rec_path = new_path.clone()
+    host_thumb_set_editor_open(new_path, true)
+}
+
+/// Applies `trash\t<path>`: moves a recording, its posters, sidecars, and local hold
+/// to the OS Trash when the path is inside Hex's capture folder.
+priv fn rec_send_apply_trash(mut app: LiveRuntime, path: str)
+    needs { hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
+{
+    let send_path = app.rec_send.send_video_path.clone()
+    if app.rec_send.send_tok != 0 && send_path.len() > 0 && path_eq(send_path, path) {
+        let _ = host_show_error_dialog(
+            "Couldn't move to Trash",
+            "Wait for this recording to finish sending to OpenCode.",
+        )
+        return
+    }
+    let root = capture_root_dir(app.capture)
+    let allowed = !path.is_empty() && capture_can_trash_path(root, app.capture.base_dir, path)
+    if allowed && host_trash_path(path) {
+        if is_editable_video_path(path) {
+            let _ = capture_remove_posters_for(app.capture.base_dir, path)
+            capture_trash_recording_sidecars(root, app.capture.base_dir, path)
+        }
+        let open_rec = app.capture.thumb_open_rec_path.clone()
+        if open_rec.len() > 0 && path_eq(open_rec, path) {
+            host_thumb_set_editor_open(open_rec, false)
+            app.capture.thumb_open_rec_path = ""
+        }
+        app.capture.disk_cache.invalidate()
+        app.history.captures.needs_refresh = true
+        host_thumb_dismiss(path)
+        host_rec_editor_close()
+    } else {
+        let _ = host_show_error_dialog(
+            "Couldn't move to Trash",
+            "This file is outside Hex's capture folder or could not be removed.",
+        )
+    }
+}
+
+/// Polls native Recording Editor Send-to events and advances in-flight OpenCode HTTP jobs.
+priv fn step_live_rec_editor(mut app: LiveRuntime)
+    needs { hex.host.PasteHost, hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
+{
+    let open = host_rec_editor_is_open()
+    if !open {
+        app.rec_send.probe_tok = 0
+        app.rec_send.fetch_tok = 0
+        if app.rec_send.send_tok != 0 {
+            rec_send_poll_http(mut app, false)
+        } else if app.rec_send.sessions.len() > 0 {
+            app.rec_send.sessions = []
+        }
+        return
+    }
+    let iters: u64 = 0
+    while iters < 4 {
+        iters += 1
+        let raw = host_rec_editor_poll()
+        if raw.len() == 0 { break }
+        match rec_send_parse_event(raw) {
+            .Some(RecEditorEvent.Refresh) => rec_send_start_refresh(mut app.rec_send)
+            .Some(RecEditorEvent.Send { session_id, duration_ms, video_path, sheet_path }) => {
+                rec_send_start_delivery(mut app, session_id, duration_ms, video_path, sheet_path)
+            }
+            .Some(RecEditorEvent.ExportPref { size_cap, folder }) => {
+                let _ = rec_send_apply_export_pref(mut app, size_cap, folder)
+            }
+            .Some(RecEditorEvent.Renamed { old_path, new_path }) => {
+                rec_send_apply_renamed(mut app, old_path, new_path)
+            }
+            .Some(RecEditorEvent.Exported { .. }) => {
+                app.history.captures.needs_refresh = true
+            }
+            .Some(RecEditorEvent.Trash { path }) => {
+                rec_send_apply_trash(mut app, path)
+                if !host_rec_editor_is_open() { break }
+            }
+            .None => {}
+        }
+    }
+    rec_send_poll_http(mut app, host_rec_editor_is_open())
+}

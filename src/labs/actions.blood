@@ -3,76 +3,113 @@
 namespace hex
 
 priv const LABS_NS_PER_MIN: u64 = 60_000_000_000
-priv const LABS_CONFIRM_DELETE_MS: u64 = 4_000
 
 priv fn load_labs_settings(mut db: bsqlite.Database) -> (LabsSettings, LabsTexts) needs { std.sys.Fs } {
     let l = LabsSettings {}
     let t = LabsTexts {}
     for spec in labs_key_specs() {
-        let def_val = labs_default_value(spec.key) ?? ""
         let raw = match spec.kind {
-            LabsKeyKind.Bool => labs_bool_str(load_bool_setting(mut db, spec.key, def_val == "1"))
+            LabsKeyKind.Bool => bool_setting_val(load_bool_setting(mut db, spec.key, spec.default_val == "1"))
             LabsKeyKind.U32 | LabsKeyKind.Str => match load_text_setting(mut db, spec.key) {
-                .Some(v) => match labs_validate_extra_kv(spec.key, v) {
+                .Some(v) => match labs_validate_extra_key(spec.id, v) {
                     .Some(res) => match res {
                         .Ok(c) => c
-                        .Err(_) => def_val
+                        .Err(_) => spec.default_val.clone()
                     }
                     .None => v
                 }
-                .None => def_val
+                .None => spec.default_val.clone()
             }
         }
-        let _ = labs_set_setting(mut l, mut t, spec.key, raw)
+        labs_set_key(mut l, mut t, spec.id, raw)
     }
     (l, t)
 }
 
-priv fn labs_sync_runtime(mut app: LiveRuntime) needs { hex_host.StatusHost } {
-    app.settings.matcher.cancel_any_mode = app.settings.labs.cancel_any_mode
+priv fn labs_sync_hud_bottom_gap(mut app: LiveRuntime) {
+    let next_gap = effective_hud_bottom_gap(app.settings.labs.hud_height, app.settings.labs.hud_bottom_gap)
+    if app.hud.bottom_gap_pt != next_gap {
+        app.hud.bottom_gap_pt = next_gap
+        app.hud.screen_follow.request_poll()
+    }
+}
+
+priv fn labs_sync_runtime(mut app: LiveRuntime) needs { hex.host.StatusHost } {
+    sync_matcher_flags(mut app.settings)
     app.machine.cfg.toggle_stop_immediately = app.settings.labs.toggle_stop_immediately
     app.history.labs_ui.sync_from(app.settings.labs_texts)
-    host_thumb_set_auto_close(app.settings.labs.screenshot_auto_close)
+    host_thumb_set_confirm_delete(app.settings.labs.confirm_quick_access_delete)
+    sync_captures_panel_mem(mut app)
     sync_live_status_visibility(mut app)
+    labs_sync_hud_bottom_gap(mut app)
+    app.settings.hk_swallow.valid = false
     app.menu.last_refresh_ns = 0
 }
 
-priv fn labs_set_setting_runtime(mut app: LiveRuntime, key: str, canon: str) -> bool needs { hex_host.StatusHost } {
-    if !labs_set_setting(mut app.settings.labs, mut app.settings.labs_texts, key, canon) {
-        return false
-    }
-    if key == "toggle_stop_immediately"
-        || key == "cancel_any_mode"
-        || key == "hide_meeting_menu_bar_timer"
-        || key == "hide_menu_bar_icon"
-        || key == "screenshot_auto_close"
-    {
-        labs_sync_runtime(mut app)
-    } else if key == "signature_text" || key == "clipboard_phrase_text" {
-        app.history.labs_ui.sync_from(app.settings.labs_texts)
+priv fn labs_set_setting_runtime(mut app: LiveRuntime, key: str, canon: str) -> bool needs { hex.host.StatusHost } {
+    let .Some(id) = LabsKey.from_key(key) else { return false }
+    labs_set_key(mut app.settings.labs, mut app.settings.labs_texts, id, canon)
+    match id {
+        .ToggleStopImmediately | .CancelAnyMode | .HideMeetingMenuBarTimer
+        | .HideMenuBarIcon | .HudHeight | .HudBottomGap
+        | .ShareDictationShortcut | .ConfirmQuickAccessDelete => {
+            labs_sync_runtime(mut app)
+        }
+        .SignatureText | .ClipboardPhraseText => {
+            app.history.labs_ui.sync_from(app.settings.labs_texts)
+        }
+        .KeepOnClipboard | .CopyOnly | .ReturnToApp | .KeepCancelledWords
+        | .UnloadIdle | .UnloadIdleMinutes | .SpokenFormattingEnabled
+        | .FillerWordsEnabled | .TechWordsEnabled | .StripTrailingPeriod
+        | .SignatureEnabled | .SignatureSameLine | .ClipboardPhraseEnabled
+        | .HistoryStatsStrip | .MeetingExcludeDictation | .SinglePassDictation => {}
     }
     true
 }
 
 priv fn la_save_bool(mut db: bsqlite.Database, key: str, val: bool) needs { std.sys.Fs } {
-    save_setting_quiet(mut db, key, labs_bool_str(val))
+    save_setting_quiet(mut db, key, bool_setting_val(val))
 }
 
-/// Persists all 23 `labs_key_specs()` entries plus the 3 `LiveSettings` keys rendered in the
+/// Flips a boolean `LabsSettings` entry by `LabsKey` and persists the new wire value.
+/// Returns the new value, or `false` without writing if `key` is not a boolean key.
+priv fn la_toggle_bool_key(mut l: LabsSettings, mut t: LabsTexts, mut db: bsqlite.Database, key: LabsKey) -> bool needs { std.sys.Fs } {
+    let spec = key.spec()
+    if !(spec.kind is LabsKeyKind.Bool) { return false }
+    let next = labs_get_key(l, t, key) != "1"
+    labs_set_key(mut l, mut t, key, bool_setting_val(next))
+    la_save_bool(mut db, spec.key, next)
+    next
+}
+
+/// Flips a boolean `LabsSettings` entry by canonical key string and persists the new wire value.
+/// Returns the new value, or `false` if `key` is not a boolean `LabsKey`.
+priv fn la_toggle_bool(mut l: LabsSettings, mut t: LabsTexts, mut db: bsqlite.Database, key: str) -> bool needs { std.sys.Fs } {
+    let .Some(id) = LabsKey.from_key(key) else { return false }
+    la_toggle_bool_key(mut l, mut t, mut db, id)
+}
+
+/// The three `LiveSettings` keys rendered in the Labs tab alongside `labs_key_specs()`.
+priv struct LabsLiveExtras {
+    spoken_symbols: bool = false
+    stop_phrase_enabled: bool = false
+    stop_phrase_text: str = ""
+}
+
+/// Persists all 26 `labs_key_specs()` entries plus the 3 `LiveSettings` keys rendered in the
 /// Labs tab (`spoken_symbols_enabled`, `stop_phrase_enabled`, `stop_phrase_text`) atomically so
 /// clicking Reset in the Labs UI restores every control shown on that page.
-priv fn la_persist_all_tx(mut db: bsqlite.Database, l: LabsSettings, t: LabsTexts, spoken_sym: bool, stop_en: bool, stop_txt: str) -> bool needs { std.sys.Fs } {
+priv fn la_persist_all_tx(mut db: bsqlite.Database, l: LabsSettings, t: LabsTexts, extras: LabsLiveExtras) -> bool needs { std.sys.Fs } {
     if !history_try_exec(mut db, "BEGIN IMMEDIATE") {
         return false
     }
     match (try {
         for spec in labs_key_specs() {
-            let val = labs_get_setting(l, t, spec.key) ?? spec.default_val.clone()
-            history_set_setting(mut db, spec.key, val)?
+            history_set_setting(mut db, spec.key, labs_get_key(l, t, spec.id))?
         }
-        history_set_setting(mut db, "spoken_symbols_enabled", labs_bool_str(spoken_sym))?
-        history_set_setting(mut db, "stop_phrase_enabled", labs_bool_str(stop_en))?
-        history_set_setting(mut db, "stop_phrase_text", stop_txt)?
+        history_set_setting(mut db, "spoken_symbols_enabled", bool_setting_val(extras.spoken_symbols))?
+        history_set_setting(mut db, "stop_phrase_enabled", bool_setting_val(extras.stop_phrase_enabled))?
+        history_set_setting(mut db, "stop_phrase_text", extras.stop_phrase_text)?
         let _ = db.exec("COMMIT")?
     }) {
         .Ok(_) => true
@@ -84,48 +121,29 @@ priv fn la_persist_all_tx(mut db: bsqlite.Database, l: LabsSettings, t: LabsText
 }
 
 priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mut db: bsqlite.Database)
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.StatusHost, std.sys.Fs }
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.StatusHost, std.sys.Fs }
 {
     let haptic = true
+    let toggle_key: Option<LabsKey> = .None
     app.history.status_note = ""
+    app.history.labs_ui.reset_confirm = false
     match act {
-        LabsAction.ToggleKeepOnClipboard => {
-            app.settings.labs.keep_on_clipboard = !app.settings.labs.keep_on_clipboard
-            la_save_bool(mut db, "keep_on_clipboard", app.settings.labs.keep_on_clipboard)
-        }
-        LabsAction.ToggleCopyOnly => {
-            app.settings.labs.copy_only = !app.settings.labs.copy_only
-            la_save_bool(mut db, "copy_only", app.settings.labs.copy_only)
-        }
-        LabsAction.ToggleReturnToApp => {
-            app.settings.labs.return_to_app = !app.settings.labs.return_to_app
-            la_save_bool(mut db, "return_to_app", app.settings.labs.return_to_app)
-        }
-        LabsAction.ToggleStopImmediately => {
-            app.settings.labs.toggle_stop_immediately = !app.settings.labs.toggle_stop_immediately
-            la_save_bool(mut db, "toggle_stop_immediately", app.settings.labs.toggle_stop_immediately)
-        }
-        LabsAction.ToggleCancelAnyMode => {
-            app.settings.labs.cancel_any_mode = !app.settings.labs.cancel_any_mode
-            la_save_bool(mut db, "cancel_any_mode", app.settings.labs.cancel_any_mode)
-        }
-        LabsAction.ToggleKeepCancelledWords => {
-            app.settings.labs.keep_cancelled_words = !app.settings.labs.keep_cancelled_words
-            la_save_bool(mut db, "keep_cancelled_words", app.settings.labs.keep_cancelled_words)
-        }
+        LabsAction.ToggleKeepOnClipboard => { toggle_key = .Some(.KeepOnClipboard) }
+        LabsAction.ToggleCopyOnly => { toggle_key = .Some(.CopyOnly) }
+        LabsAction.ToggleReturnToApp => { toggle_key = .Some(.ReturnToApp) }
+        LabsAction.ToggleStopImmediately => { toggle_key = .Some(.ToggleStopImmediately) }
+        LabsAction.ToggleCancelAnyMode => { toggle_key = .Some(.CancelAnyMode) }
+        LabsAction.ToggleKeepCancelledWords => { toggle_key = .Some(.KeepCancelledWords) }
+        LabsAction.ToggleSinglePassDictation => { toggle_key = .Some(.SinglePassDictation) }
         LabsAction.ToggleUnloadIdle => {
-            app.settings.labs.unload_idle = !app.settings.labs.unload_idle
+            let _ = la_toggle_bool_key(mut app.settings.labs, mut app.settings.labs_texts, mut db, .UnloadIdle)
             app.settings.last_activity_ns = now_ns
-            la_save_bool(mut db, "unload_idle", app.settings.labs.unload_idle)
         }
         LabsAction.SetUnloadMinutes { minutes } => {
             app.settings.labs.unload_idle_minutes = minutes
-            save_setting_quiet(mut db, "unload_idle_minutes", "${minutes}")
+            save_setting_quiet(mut db, LabsKey.UnloadIdleMinutes.key(), "${minutes}")
         }
-        LabsAction.ToggleSpokenFormatting => {
-            app.settings.labs.spoken_formatting_enabled = !app.settings.labs.spoken_formatting_enabled
-            la_save_bool(mut db, "spoken_formatting_enabled", app.settings.labs.spoken_formatting_enabled)
-        }
+        LabsAction.ToggleSpokenFormatting => { toggle_key = .Some(.SpokenFormattingEnabled) }
         LabsAction.ToggleSpokenSymbols => {
             app.settings.spoken_symbols_enabled = !app.settings.spoken_symbols_enabled
             la_save_bool(mut db, "spoken_symbols_enabled", app.settings.spoken_symbols_enabled)
@@ -142,44 +160,30 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
             app.settings.stop_detector.reset()
             save_setting_quiet(mut db, "stop_phrase_text", next)
         }
-        LabsAction.ToggleFillerWords => {
-            app.settings.labs.filler_words_enabled = !app.settings.labs.filler_words_enabled
-            la_save_bool(mut db, "filler_words_enabled", app.settings.labs.filler_words_enabled)
-        }
-        LabsAction.ToggleTechWords => {
-            app.settings.labs.tech_words_enabled = !app.settings.labs.tech_words_enabled
-            la_save_bool(mut db, "tech_words_enabled", app.settings.labs.tech_words_enabled)
-        }
-        LabsAction.ToggleStripTrailingPeriod => {
-            app.settings.labs.strip_trailing_period = !app.settings.labs.strip_trailing_period
-            la_save_bool(mut db, "strip_trailing_period", app.settings.labs.strip_trailing_period)
-        }
+        LabsAction.ToggleFillerWords => { toggle_key = .Some(.FillerWordsEnabled) }
+        LabsAction.ToggleTechWords => { toggle_key = .Some(.TechWordsEnabled) }
+        LabsAction.ToggleStripTrailingPeriod => { toggle_key = .Some(.StripTrailingPeriod) }
         LabsAction.ToggleSignature => {
-            app.settings.labs.signature_enabled = !app.settings.labs.signature_enabled
+            let _ = la_toggle_bool_key(mut app.settings.labs, mut app.settings.labs_texts, mut db, .SignatureEnabled)
             app.history.labs_ui.sync_from(app.settings.labs_texts)
-            la_save_bool(mut db, "signature_enabled", app.settings.labs.signature_enabled)
         }
-        LabsAction.ToggleSignatureSameLine => {
-            app.settings.labs.signature_same_line = !app.settings.labs.signature_same_line
-            la_save_bool(mut db, "signature_same_line", app.settings.labs.signature_same_line)
-        }
+        LabsAction.ToggleSignatureSameLine => { toggle_key = .Some(.SignatureSameLine) }
         LabsAction.ToggleClipboardPhrase => {
-            app.settings.labs.clipboard_phrase_enabled = !app.settings.labs.clipboard_phrase_enabled
+            let _ = la_toggle_bool_key(mut app.settings.labs, mut app.settings.labs_texts, mut db, .ClipboardPhraseEnabled)
             app.history.labs_ui.sync_from(app.settings.labs_texts)
-            la_save_bool(mut db, "clipboard_phrase_enabled", app.settings.labs.clipboard_phrase_enabled)
         }
         LabsAction.SaveTexts => {
             haptic = false
-            let sig = labs_validate_signature(app.history.labs_ui.sig_field.value)
+            let sig = hex.core.labs_validate_signature(app.history.labs_ui.sig_field.value)
             if sig != app.settings.labs_texts.signature_text {
                 app.settings.labs_texts.signature_text = sig.clone()
-                save_setting_quiet(mut db, "signature_text", sig)
+                save_setting_quiet(mut db, LabsKey.SignatureText.key(), sig)
             }
             match labs_validate_clip_phrase(app.history.labs_ui.clip_field.value) {
                 .Ok(cp) => {
                     if cp != app.settings.labs_texts.clipboard_phrase_text {
                         app.settings.labs_texts.clipboard_phrase_text = cp.clone()
-                        save_setting_quiet(mut db, "clipboard_phrase_text", cp)
+                        save_setting_quiet(mut db, LabsKey.ClipboardPhraseText.key(), cp)
                     }
                 }
                 .Err(msg) => {
@@ -189,41 +193,47 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
                 }
             }
         }
-        LabsAction.ToggleHistoryStatsStrip => {
-            app.settings.labs.history_stats_strip = !app.settings.labs.history_stats_strip
-            la_save_bool(mut db, "history_stats_strip", app.settings.labs.history_stats_strip)
+        LabsAction.ToggleHistoryStatsStrip => { toggle_key = .Some(.HistoryStatsStrip) }
+        LabsAction.ToggleMeetingExcludeDictation => { toggle_key = .Some(.MeetingExcludeDictation) }
+        LabsAction.ToggleHideMenuBarIcon => { toggle_key = .Some(.HideMenuBarIcon) }
+        LabsAction.ToggleHudHeight => {
+            if !la_toggle_bool_key(mut app.settings.labs, mut app.settings.labs_texts, mut db, .HudHeight) {
+                app.history.labs_ui.dragging_hud_gap = false
+            }
         }
-        LabsAction.ToggleMeetingExcludeDictation => {
-            app.settings.labs.meeting_exclude_dictation = !app.settings.labs.meeting_exclude_dictation
-            la_save_bool(mut db, "meeting_exclude_dictation", app.settings.labs.meeting_exclude_dictation)
+        LabsAction.SetHudBottomGap { gap } => {
+            haptic = !app.history.labs_ui.dragging_hud_gap
+            let clamped = clamp_hud_bottom_gap(gap)
+            if clamped != app.settings.labs.hud_bottom_gap {
+                app.settings.labs.hud_bottom_gap = clamped
+                save_setting_quiet(mut db, LabsKey.HudBottomGap.key(), "${clamped}")
+            }
         }
-        LabsAction.ToggleHideMenuBarIcon => {
-            app.settings.labs.hide_menu_bar_icon = !app.settings.labs.hide_menu_bar_icon
-            la_save_bool(mut db, "hide_menu_bar_icon", app.settings.labs.hide_menu_bar_icon)
+        LabsAction.NudgeHudBottomGap { up } => {
+            let next = labs_nudge_hud_bottom_gap(app.settings.labs.hud_bottom_gap, up)
+            if next != app.settings.labs.hud_bottom_gap {
+                app.settings.labs.hud_bottom_gap = next
+                save_setting_quiet(mut db, LabsKey.HudBottomGap.key(), "${next}")
+            } else {
+                haptic = false
+            }
         }
-        LabsAction.ToggleHideMeetingMenuBarTimer => {
-            app.settings.labs.hide_meeting_menu_bar_timer = !app.settings.labs.hide_meeting_menu_bar_timer
-            la_save_bool(mut db, "hide_meeting_menu_bar_timer", app.settings.labs.hide_meeting_menu_bar_timer)
-        }
-        LabsAction.ToggleScreenshotAutoClose => {
-            app.settings.labs.screenshot_auto_close = !app.settings.labs.screenshot_auto_close
-            la_save_bool(mut db, "screenshot_auto_close", app.settings.labs.screenshot_auto_close)
-        }
-        LabsAction.ToggleConfirmQuickAccessDelete => {
-            app.settings.labs.confirm_quick_access_delete = !app.settings.labs.confirm_quick_access_delete
-            la_save_bool(mut db, "confirm_quick_access_delete", app.settings.labs.confirm_quick_access_delete)
-        }
+        LabsAction.ToggleShareDictationShortcut => { toggle_key = .Some(.ShareDictationShortcut) }
+        LabsAction.ToggleHideMeetingMenuBarTimer => { toggle_key = .Some(.HideMeetingMenuBarTimer) }
+        LabsAction.ToggleConfirmQuickAccessDelete => { toggle_key = .Some(.ConfirmQuickAccessDelete) }
         LabsAction.ResetDefaults => {
             let (def_l, def_t) = labs_default_state()
-            if la_persist_all_tx(mut db, def_l, def_t, false, false, DEFAULT_STOP_PHRASE) {
+            def_l.confirm_quick_access_delete = app.settings.labs.confirm_quick_access_delete
+            if la_persist_all_tx(mut db, def_l, def_t, LabsLiveExtras { stop_phrase_text: hex.core.DEFAULT_STOP_PHRASE }) {
                 app.settings.labs = def_l
                 app.settings.labs_texts = def_t
                 app.settings.spoken_symbols_enabled = false
                 app.settings.stop_phrase_enabled = false
-                app.settings.stop_phrase_text = DEFAULT_STOP_PHRASE.clone()
-                app.history.stop_phrase_text = DEFAULT_STOP_PHRASE.clone()
+                app.settings.stop_phrase_text = hex.core.DEFAULT_STOP_PHRASE.clone()
+                app.history.stop_phrase_text = hex.core.DEFAULT_STOP_PHRASE.clone()
                 app.settings.stop_detector.reset()
                 app.history.labs_ui.focus_slot = 0u8
+                app.history.labs_ui.dragging_hud_gap = false
                 app.history.fields_dirty = true
                 app.history.status_note = "Labs reset to defaults."
             } else {
@@ -231,8 +241,11 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
             }
         }
     }
+    if toggle_key is .Some(tk) {
+        let _ = la_toggle_bool_key(mut app.settings.labs, mut app.settings.labs_texts, mut db, tk)
+    }
     labs_sync_runtime(mut app)
-    let snap = companion_snap(app.hud, app.settings, app.models.active_handle, now_ns)
+    let snap = companion_snap(app.hud, app.settings, app.models, now_ns)
     clamp_scroll_bottom(mut app.history, labs_content_bottom(app.history.width, snap))
     app.history.dirty = true
     if haptic && app.hud.haptics_enabled { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
@@ -240,7 +253,7 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
 
 /// Runs idle-only housekeeping: Cleanup v3 startup polling, optional idle ASR unload, and menu sync.
 priv fn labs_idle_tick(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Database)
-    needs { hex_host.AsrHost, hex_host.StatusHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.CleanupHost, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    needs { hex.host.AsrHost, hex.host.StatusHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.CleanupHost, std.sys.Fs, std.sys.Env, std.sys.Stdio }
 {
     poll_cleanup_startup(mut app)
     reconcile_login_item(mut app.settings, mut app.menu, mut app.history, now_ns)
@@ -252,8 +265,9 @@ priv fn labs_idle_tick(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Databa
     }
     if app.settings.last_activity_ns == 0 { app.settings.last_activity_ns = now_ns }
     if app.settings.labs.unload_idle && app.models.active_handle != 0 && !app.models.is_warming()
-        && app.retranscribe is .None && app.meetings.in_flight is .None
+        && live_asr_idle_for_swap(app)
         && app.meetings.menu_state is .Idle && !drop_has_work(app.drop)
+        && !(app.annot.phase is .Transcribing)
         && app.settings.model_path.len() > 0
     {
         let mins = if app.settings.labs.unload_idle_minutes == 0 { LABS_DEFAULT_UNLOAD_MIN } else { app.settings.labs.unload_idle_minutes }
@@ -263,37 +277,47 @@ priv fn labs_idle_tick(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Databa
             app.models.active_handle = 0
             app.models.unloaded_idle = true
             host_asr_free(dead)
-            if app.models.draft_handle != 0 {
-                host_asr_free(app.models.draft_handle)
-                app.models.draft_handle = 0
-                app.models.draft_ready = false
-            }
+            let dead_draft = app.models.take_draft_handle()
+            if dead_draft != 0 { host_asr_free(dead_draft) }
             app.menu.last_refresh_ns = 0
             app.history.dirty = true
             std.sys.Stdio.eprintln("[blood-hex] model_unloaded_idle mins=${mins}")
         }
     }
     let rec_screen = live_recording_screen(app)
-    sync_live_status_menu(app.status, now_ns, app.hud.mode, app.settings, app.models, app.audio, app.meetings, rec_screen, mut app.menu, mut db)
+    let rec_paused = app.capture.phase is .Paused
+    let rec_can_pause = app.capture.phase is .Recording || app.capture.phase is .Paused
+    sync_live_status_menu(app.status, now_ns, app.hud.mode, app.settings, app.models, app.meetings, app.capture.settings, StatusMenuCaptureFlags { has_last_area: app.capture.last_area is .Some, recording_screen: rec_screen, recording_screen_paused: rec_paused, recording_screen_can_pause: rec_can_pause }, mut app.menu, mut db)
 }
 /// Restarts async model loading ONLY if the model was intentionally unloaded while idle
 /// (so `--no-model` launches never trigger an unexpected load). Returns true if a reload started.
-priv fn labs_ensure_model_loaded(mut app: LiveRuntime, now_ns: u64) -> bool needs { hex_host.AsrHost, std.sys.Fs } {
+priv fn labs_ensure_model_loaded(mut app: LiveRuntime, now_ns: u64) -> bool needs { hex.host.AsrHost, std.sys.Fs } {
     app.settings.last_activity_ns = now_ns
     if !app.models.unloaded_idle || app.models.active_handle != 0 || app.models.is_warming() || app.settings.model_path.len() == 0 { return false }
-    if validate_gguf_model_file(app.settings.model_path) is .Err { return false }
-    let ah = host_asr_load_async(app.settings.model_path, app.settings.compute_device.use_gpu(), 0)
-    if ah == 0 { return false }
-    let _ = host_asr_set_language(ah, app.settings.model_lang)
+    if validate_gguf_model_file(app.settings.model_path) is .Err {
+        app.models.unloaded_idle = false
+        app.menu.last_refresh_ns = 0
+        app.history.dirty = true
+        return false
+    }
+    let ah = host_asr_load_async_device(app.settings.model_path, app.settings.compute_device, 0)
+    if ah == 0 {
+        app.models.unloaded_idle = false
+        app.menu.last_refresh_ns = 0
+        app.history.dirty = true
+        return false
+    }
+    let _ = host_asr_set_language(ah, runtime_language_for_model(app.settings.model_path, app.settings.model_lang))
     app.models.finish_idle_reload(ah)
     app.settings.last_model_state = AsrReadyState.Loading
     if app.settings.live_preview { app.hud.preview_sync_pending = true }
     app.menu.last_refresh_ns = 0
+    app.history.dirty = true
     true
 }
 
 /// Routes meeting track capture while optionally muting mic audio during active dictation.
-priv fn labs_capture_meeting_tracks(mut app: LiveRuntime, is_rec: bool, now_ns: u64) needs { std.sys.Fs, hex_host.AudioHost } {
+priv fn labs_capture_meeting_tracks(mut app: LiveRuntime, is_rec: bool, now_ns: u64) needs { std.sys.Fs, hex.host.AudioHost } {
     let n = app.audio.tap_16k.len()
     if is_rec && app.settings.labs.meeting_exclude_dictation && n > 0 {
         let silence: Vec<f32> = Vec.filled(n, 0.0f32)
@@ -311,14 +335,17 @@ priv fn labs_record_cancelled_if_enabled(
     started_ns: u64,
     now_ns: u64,
     mut db: bsqlite.Database,
-) needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+) needs { hex.host.AsrHost, std.sys.Fs, std.sys.Stdio } {
     if !app.settings.labs.keep_cancelled_words || app.settings.retention.is_disabled() { return }
     let raw = partial.trim()
     if !live_text_has_word(raw) { return }
     let dur_ms: i64 = if started_ns > 0 && now_ns > started_ns { ((now_ns - started_ns) / NS_PER_MS).to_i64() } else { 0 }
     let saved: bool = match (try history_record(mut db, HistoryInsert { created_ms: host_epoch_ms(), raw_text: raw.clone(), final_text: "", app_bundle: target_app.clone(), model_name: app.settings.model_label.clone(), duration_ms: dur_ms, asr_ms: 0 })) {
         .Ok(_) => true
-        .Err(_) => false
+        .Err(err) => {
+            record_history_save_error(mut app, err)
+            false
+        }
     }
     if saved {
         app.menu.last_refresh_ns = 0
@@ -328,9 +355,9 @@ priv fn labs_record_cancelled_if_enabled(
 
 /// Returns the user's plain-text clipboard only when the clipboard phrase feature is enabled
 /// and the transcript actually mentions the trigger phrase.
-priv fn labs_read_clipboard_if_needed(text: str, settings: LiveSettings) -> str needs { hex_host.PasteHost } {
+priv fn labs_read_clipboard_if_needed(text: str, settings: LiveSettings) -> str needs { hex.host.PasteHost } {
     if !settings.labs.clipboard_phrase_enabled { return "" }
-    if !labs_text_mentions_phrase(text, settings.labs_texts.clipboard_phrase_text) { return "" }
+    if !hex.core.labs_text_mentions_phrase(text, settings.labs_texts.clipboard_phrase_text) { return "" }
     host_paste_read_text()
 }
 
@@ -344,7 +371,7 @@ priv enum ReturnToAppCheck {
 
 /// Ensures `start_bundle` is frontmost when `return_to_app` is enabled, waiting up to 500 ms
 /// after requesting activation before falling back to clipboard-only copy.
-priv fn labs_check_return_to_app(mut settings: LiveSettings, fallback_bundle: str, now_ns: u64) -> ReturnToAppCheck needs { hex_host.PasteHost } {
+priv fn labs_check_return_to_app(mut settings: LiveSettings, fallback_bundle: str, now_ns: u64) -> ReturnToAppCheck needs { hex.host.PasteHost } {
     if !settings.labs.return_to_app {
         settings.return_deadline_ns = 0
         return .Proceed
@@ -362,23 +389,4 @@ priv fn labs_check_return_to_app(mut settings: LiveSettings, fallback_bundle: st
     if now_ns < settings.return_deadline_ns { return .Defer }
     settings.return_deadline_ns = 0
     .CopyFallback
-}
-
-/// Gate for deleting a capture from the quick-access thumbnail card when confirmation is enabled.
-priv fn labs_confirm_thumb_delete(mut app: LiveRuntime, path: str, now_ms: u64) -> bool needs { hex_host.StatusHost } {
-    if !app.settings.labs.confirm_quick_access_delete { return true }
-    if app.capture.pending_trash_path == path && now_ms <= app.capture.pending_trash_until_ms {
-        app.capture.pending_trash_path = ""
-        app.capture.pending_trash_until_ms = 0
-        app.history.status_note = ""
-        return true
-    }
-    app.capture.pending_trash_path = path.clone()
-    app.capture.pending_trash_until_ms = now_ms + LABS_CONFIRM_DELETE_MS
-    let is_vid = path.ends_with(".mov") || path.ends_with(".mp4")
-    let kind = if is_vid { CaptureKind.Recording } else { CaptureKind.Screenshot }
-    let _ = host_thumb_push(path, kind.code(), app.capture.settings.stack_corner.code())
-    app.history.status_note = if std.os.windows() { "Click delete again within 4 s to delete capture." } else { "Click delete again within 4 s to trash capture." }
-    app.history.dirty = true
-    false
 }

@@ -66,9 +66,6 @@ priv struct DictationConfig {
     toggle_stop_immediately: bool = false
 }
 
-pub fn DictationConfig.default() -> DictationConfig {
-    DictationConfig {}
-}
 
 /// Every external input entering `DictationMachine.step`.
 priv enum Event {
@@ -146,13 +143,13 @@ pub struct DictationMachine {
     priv live_text: str = ""
     priv target_app: str = ""
     priv activity_rev: u64 = 1
-    priv continuation: ContinuationState = ContinuationState {}
+    priv continuation: hex.core.ContinuationState = hex.core.ContinuationState.new()
     priv last_pasted: str = ""
-    priv replacements: Vec<Replacement> = []
+    priv replacements: Vec<hex.core.Replacement> = []
 }
 
-pub fn DictationMachine.new(cfg: DictationConfig) -> DictationMachine {
-    DictationMachine { cfg }
+pub fn DictationMachine.new(config: DictationConfig) -> DictationMachine {
+    DictationMachine { cfg: config }
 }
 
 @budget(max_heap_allocs: 0)
@@ -222,7 +219,7 @@ priv fn pending_paste_deadline_ns(due_ns: u64, gate_wait_ns: u64, now_ns: u64) -
     if due_ns > gate_due { due_ns } else { gate_due }
 }
 
-pub fn DictationMachine.set_replacements(mut m: DictationMachine, move rules: Vec<Replacement>) {
+pub fn DictationMachine.set_replacements(mut m: DictationMachine, move rules: Vec<hex.core.Replacement>) {
     m.replacements = move rules
 }
 
@@ -310,14 +307,14 @@ priv struct PendingTranscript {
 priv fn prepare_transcript(m: DictationMachine, raw: str, now_ns: u64, emit_stop_cue: bool) -> PendingTranscript {
     let end_ns = if m.released_ns > m.started_ns { m.released_ns } else { now_ns }
     let dur_ms = if end_ns > m.started_ns { ((end_ns - m.started_ns) / NS_PER_MS).to_u32() } else { 0 }
-    let text = process_transcript(raw, m.replacements.view_of(), m.continuation, m.activity_rev, m.target_app)
+    let text = hex.core.process_transcript(raw, m.replacements.view_of(), m.continuation, m.activity_rev, m.target_app)
     PendingTranscript { raw: raw.clone(), text, duration_ms: dur_ms, emit_stop_cue }
 }
 
 /// History, paste-last and continuation all consume the same fully formatted text.
-pub fn DictationMachine.commit_transcript(mut m: DictationMachine, pending: PendingTranscript, action: VoiceAction, mut cmds: Vec<Command>) {
+pub fn DictationMachine.commit_transcript(mut m: DictationMachine, pending: PendingTranscript, action: hex.core.VoiceAction, mut cmds: Vec<Command>) {
     let gen = m.gen
-    let VoiceAction.Dictate { text } = action else {
+    let hex.core.VoiceAction.Dictate { text } = action else {
         // Discard captured audio and shadow mics without saving an undo command as speech.
         cmds.push(.CancelAsr { gen })
         reset_to_idle(mut m, mut cmds, .Some(.Done))
@@ -406,6 +403,11 @@ pub fn DictationMachine.step_until_transcript(mut m: DictationMachine, ev: Event
                 m.quiet_samples = 0
                 m.draft_quiet_flushed = false
                 cmds.push(.SetHud { mode: .Listening, live_text: m.live_text.clone() })
+                return cmds
+            }
+            if m.phase is .Recording {
+                // Seamless handoff from a bare-modifier hold to a more-specific Tap chord.
+                if is_tap_mode { m.is_tap_mode = true }
                 return cmds
             }
             if !(m.phase is .Idle) {
@@ -536,7 +538,7 @@ pub fn DictationMachine.step_until_transcript(mut m: DictationMachine, ev: Event
                         // speculative transcript so a single 20 ms breath/key-lift click never drops
                         // an instant paste; an in-flight pass invalidates on 2 frames too.
                         m.spec_resume_samples += sample_count
-                        if m.spec_resume_samples >= 2 * hex_dsp.FRAME_SAMPLES {
+                        if m.spec_resume_samples >= 2 * hex.dsp.FRAME_SAMPLES {
                             m.quiet_samples = 0
                             if m.speculative_in_flight {
                                 cmds.push(.AbortStream { gen: m.gen })
@@ -556,7 +558,7 @@ pub fn DictationMachine.step_until_transcript(mut m: DictationMachine, ev: Event
                     let held_ok = m.is_tap_mode || (t_ns >= m.started_ns + m.cfg.min_hold_ms.to_u64() * NS_PER_MS)
                     if m.cfg.speculative_silence_ms > 0 && held_ok && m.stream_started &&
                        !m.speculative_in_flight && !m.speculative_ready &&
-                       m.quiet_samples >= hex_dsp.ms_to_samples(m.cfg.speculative_silence_ms) {
+                       m.quiet_samples >= hex.dsp.ms_to_samples(m.cfg.speculative_silence_ms) {
                         m.speculative_in_flight = true
                         cmds.push(.FinishStream { gen: m.gen })
                     }
@@ -577,10 +579,10 @@ pub fn DictationMachine.step_until_transcript(mut m: DictationMachine, ev: Event
                 }
                 if speech {
                     m.tail_speech_samples += sample_count
-                    if m.tail_speech_samples >= 2 * hex_dsp.FRAME_SAMPLES && m.cfg.max_release_tail_ms > m.cfg.release_tail_ms {
+                    if m.tail_speech_samples >= 2 * hex.dsp.FRAME_SAMPLES && m.cfg.max_release_tail_ms > m.cfg.release_tail_ms {
                         // Two frames buy time to confirm the third even on the 50 ms stale floor.
                         let grace_ms = m.cfg.speech_tail_grace_ms.to_u64()
-                        let wait_ms = if m.tail_speech_samples < 3 * hex_dsp.FRAME_SAMPLES && grace_ms > 30 { 30 } else { grace_ms }
+                        let wait_ms = if m.tail_speech_samples < 3 * hex.dsp.FRAME_SAMPLES && grace_ms > 30 { 30 } else { grace_ms }
                         let cap_ns = m.released_ns + m.cfg.max_release_tail_ms.to_u64() * NS_PER_MS
                         let want_ns = t_ns + wait_ms * NS_PER_MS
                         let next_due = if want_ns < cap_ns { want_ns } else { cap_ns }

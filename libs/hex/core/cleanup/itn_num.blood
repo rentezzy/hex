@@ -1,0 +1,327 @@
+/// Cleanup v3 ITN lexical tables, 128-bit unsigned arithmetic, token normalization,
+/// and spoken/written integer parsing helpers used by `itn.blood`.
+namespace hex.core
+
+priv const U128_ZERO: std.u64.Wide = std.u64.Wide { hi: 0, lo: 0 }
+
+priv fn u128_of(v: u64) -> std.u64.Wide { std.u64.Wide { hi: 0, lo: v } }
+
+priv fn u128_is_zero(a: std.u64.Wide) -> bool { a.hi == 0 && a.lo == 0 }
+
+priv fn u128_add(a: std.u64.Wide, b: std.u64.Wide) -> Option<std.u64.Wide> {
+    let (lo, c0) = std.u64.carrying_add(a.lo, b.lo, false)
+    let (hi, c1) = std.u64.carrying_add(a.hi, b.hi, c0)
+    if c1 { .None } else { .Some(std.u64.Wide { hi, lo }) }
+}
+
+priv fn u128_mul(a: std.u64.Wide, k: u64) -> Option<std.u64.Wide> {
+    let low = std.u64.mul_wide(a.lo, k)
+    let high = std.u64.mul_wide(a.hi, k)
+    let (hi, carry) = std.u64.carrying_add(high.lo, low.hi, false)
+    if high.hi != 0 || carry { .None } else { .Some(std.u64.Wide { hi, lo: low.lo }) }
+}
+
+priv fn u128_str(a: std.u64.Wide) -> str {
+    if a.hi == 0 { return "${a.lo}" }
+    // Split off 19 digits at a time.
+    let base: u64 = 10_000_000_000_000_000_000
+    let top = a.hi / base
+    let (mid, low) = std.u64.div_rem_wide(std.u64.Wide { hi: a.hi % base, lo: a.lo }, base) ?? (0, 0)
+    let (mid2, mid1) = std.u64.div_rem_wide(std.u64.Wide { hi: top, lo: mid }, base) ?? (0, 0)
+    let out = std.text.with_capacity(40)
+    if mid2 > 0 {
+        out.push_u64(mid2)
+        out.push_u64_pad_start(mid1, 19, std.text.Char('0'))
+    } else {
+        out.push_u64(mid1)
+    }
+    out.push_u64_pad_start(low, 19, std.text.Char('0'))
+    out
+}
+
+/// Decimal digits with thousands separators.
+priv fn u128_grouped(a: std.u64.Wide) -> str {
+    let digits = u128_str(a)
+    if digits.len() <= 3 { return digits }
+    let out = std.text.with_capacity(digits.len() + digits.len() / 3)
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..(i + 1)])
+    }
+    out
+}
+
+/// The low half of `a` when it lies in `lo..=hi`.
+priv fn u128_within(a: std.u64.Wide, lo: u64, hi: u64) -> Option<u64> {
+    if a.hi == 0 && a.lo >= lo && a.lo <= hi { .Some(a.lo) } else { .None }
+}
+
+priv fn itn_ones(w: str) -> Option<u64> {
+    if w == "oh" { return .Some(0) }
+    if w.len() < 3 || w.len() > 9 { return .None }
+    index_in(ONES, w)
+}
+
+priv fn itn_digit_word(w: str) -> Option<u64> { itn_ones(w).filter(|v| v < 10) }
+
+priv fn itn_tens(w: str) -> Option<u64> {
+    if !w.ends_with("ty") { return .None }
+    .Some(20 + 10 * index_in(TENS, w)?)
+}
+
+priv fn itn_scale(w: str) -> Option<u64> {
+    let scales = [1_000u64, 1_000_000, 1_000_000_000]
+    .Some(scales[index_in(SCALES, w)?])
+}
+
+priv fn itn_ordinal(w: str) -> Option<u64> {
+    if !(w.ends_with("th") || w is "first" | "second" | "third") { return .None }
+    let i = index_in(ORDINALS, w)?
+    .Some(if i < 19 { i + 1 } else { 20 + 10 * (i - 19) })
+}
+
+priv fn itn_ordinal_suffix(v: u64) -> str {
+    match v {
+        1 => "st"
+        2 => "nd"
+        3 => "rd"
+        _ => "th"
+    }
+}
+
+/// Currency sign for `w`, or "" when it is not a currency.
+priv fn itn_currency(w: str) -> str {
+    match w {
+        "dollar" | "dollars" | "buck" | "bucks" => "$"
+        "euro" | "euros" => "\u{20ac}"
+        "pound" | "pounds" => "\u{a3}"
+        _ => ""
+    }
+}
+
+/// Written unit for `w`, or "" when it is not a unit.
+priv fn itn_unit_name(w: str) -> str {
+    if w.len() < 2 || w.len() > 12 { return "" }
+    if in_table("|millisecond|milliseconds|ms|second|seconds|minute|minutes|min|hour|hours|hr|hrs|milligram|milligrams|mph|", w) {
+        return w.clone()
+    }
+    match w {
+        "sec" | "secs" => "s"
+        "mins" => "min"
+        "kilogram" | "kilograms" | "kilo" | "kilos" => "kg"
+        "gram" | "grams" => "g"
+        "pound" | "pounds" => "lb"
+        "ounce" | "ounces" => "oz"
+        "mile" | "miles" => "mi"
+        "kilometer" | "kilometers" | "kilometre" | "kilometres" => "km"
+        "meter" | "meters" | "metre" | "metres" => "m"
+        "centimeter" | "centimeters" => "cm"
+        "millimeter" | "millimeters" => "mm"
+        "foot" | "feet" => "ft"
+        "inch" | "inches" => "in"
+        "byte" | "bytes" => "B"
+        "kilobyte" | "kilobytes" => "KB"
+        "megabyte" | "megabytes" | "meg" | "megs" => "MB"
+        "gigabyte" | "gigabytes" | "gig" | "gigs" => "GB"
+        "terabyte" | "terabytes" => "TB"
+        "pixel" | "pixels" => "px"
+        "hertz" => "Hz"
+        "kilohertz" => "kHz"
+        "megahertz" => "MHz"
+        "gigahertz" => "GHz"
+        "watt" | "watts" => "W"
+        "kilowatt" | "kilowatts" => "kW"
+        "volt" | "volts" => "V"
+        "amp" | "amps" => "A"
+        _ => ""
+    }
+}
+
+priv fn itn_is_amount_word(w: str) -> bool { itn_unit_name(w).len() > 0 || itn_currency(w).len() > 0 }
+
+/// Symbol spelled by `w`, or "" when it spells none.
+priv fn itn_symbol(w: str) -> str {
+    match w {
+        "at" => "@"
+        "dot" | "period" | "point" => "."
+        "slash" => "/"
+        "backslash" => "\\"
+        "colon" => ":"
+        "dash" | "hyphen" | "minus" => "-"
+        "underscore" => "_"
+        "plus" => "+"
+        "hash" | "pound" => "#"
+        "question" => "?"
+        "equals" => "="
+        "ampersand" => "&"
+        "tilde" => "~"
+        _ => ""
+    }
+}
+
+priv fn itn_is_norm_quote(c: u32) -> bool { is_opener(c) || is_closer(c) || c == '`' }
+
+/// Normalizes one token for ITN grammars (`itn::norm`).
+priv fn itn_norm(token: str) -> str {
+    let start = skip_chars(token, 0, itn_is_norm_quote)
+    let end = rskip_chars(token, start, token.len(), itn_is_norm_quote)
+    std.text.lower(token[start..rskip_chars(token, start, end, is_punct)])
+}
+
+priv fn itn_norms(tokens: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(tokens.len())
+    for t in tokens {
+        let n = itn_norm(t)
+        if n.len() > 0 { out.push(n) }
+    }
+    out
+}
+
+/// Splits hyphenated compounds made only of number words (`twenty-one`).
+priv fn itn_split_numbers(move raw: Vec<str>) -> Vec<str> {
+    if !raw.any(|w| has_byte(w, '-')) { return raw }
+    let out: Vec<str> = Vec.with_capacity(raw.len() + 2)
+    for w in move raw {
+        if has_byte(w, '-') {
+            let parts = w.split("-")
+            if parts.all(|p| is_number_word(p) || itn_ordinal(p).is_some()) {
+                out.append_move(move parts)
+                continue
+            }
+        }
+        out.push(w)
+    }
+    out
+}
+
+priv fn itn_spoken_ones_nz(w: str) -> Option<u64> {
+    itn_ones(std.text.lower(w)).filter(|v| v >= 1 && v <= 9)
+}
+
+/// A spoken cardinal below 100, and whether a following unit word may extend it.
+priv fn itn_spoken_cardinal_99(w: str) -> Option<(u64, bool)> {
+    let low = std.text.lower(w)
+    let dash = index_of_byte(low, '-')
+    if dash < low.len() {
+        let tens = itn_tens(low[..dash])?
+        return .Some((tens + itn_spoken_ones_nz(low[(dash + 1)..])?, false))
+    }
+    let v = cardinal_word(low)?
+    .Some((v, v >= 20))
+}
+
+/// Digits, optionally grouped in thousands by commas.
+priv fn itn_is_integer(s: str) -> bool {
+    let lead = s.skip_bytes(0, std.text.is_ascii_digit)
+    if lead == s.len() { return lead > 0 }
+    if s.len() < 5 || lead == 0 || lead > 3 { return false }
+    let p = lead
+    while p < s.len() {
+        if p + 4 > s.len() || s.byte(p) != ','
+            || !std.text.is_ascii_digit(s.byte(p + 1))
+            || !std.text.is_ascii_digit(s.byte(p + 2))
+            || !std.text.is_ascii_digit(s.byte(p + 3))
+        {
+            return false
+        }
+        p += 4
+    }
+    true
+}
+
+priv fn itn_is_decimal(s: str) -> bool {
+    let dot = index_of_byte(s, '.')
+    dot < s.len() && itn_is_integer(s[..dot]) && is_digits(s[(dot + 1)..])
+}
+
+priv fn itn_parse_u128(s: str) -> Option<std.u64.Wide> {
+    let acc = U128_ZERO
+    for i in 0..s.len() {
+        if s.byte(i) != ',' { acc = u128_add(u128_mul(acc, 10)?, u128_of(digit_at(s, i)))? }
+    }
+    .Some(acc)
+}
+
+/// Whether `s` is already a written number, amount, or clock time.
+priv fn itn_is_written(s: str) -> bool {
+    if s.len() == 0 { return false }
+    let colon = index_of_byte(s, ':')
+    if colon >= 1 && colon <= 2 && colon + 3 <= s.len() && is_digits(s[..colon])
+        && std.text.is_ascii_digit(s.byte(colon + 1)) && std.text.is_ascii_digit(s.byte(colon + 2))
+        && (s[(colon + 3)..] is "" | "am" | "pm")
+    {
+        return true
+    }
+    let d0 = std.text.decode_char(s, 0)
+    let pos = if d0.c is '$' | 0x20ac | 0xa3 { d0.len } else { 0 }
+    if pos >= s.len() || !std.text.is_ascii_digit(s.byte(pos)) { return false }
+    pos = s.skip_bytes(pos + 1, |b| std.text.is_ascii_digit(b) || b == ',')
+    if pos < s.len() && s.byte(pos) == '.' {
+        let frac = s.skip_bytes(pos + 1, std.text.is_ascii_digit)
+        if frac == pos + 1 { return false }
+        pos = frac
+    }
+    s[pos..] is "" | "%" | "k" | "st" | "nd" | "rd" | "th"
+}
+
+/// One digit, spoken or written.
+priv fn itn_digit(w: str) -> Option<u64> {
+    if is_single_digit(w) { .Some(digit_at(w, 0)) } else { itn_digit_word(w) }
+}
+
+priv fn itn_is_digit_string(words: [str]) -> bool {
+    words.len() >= 2 && words.all(|w| itn_digit(w).is_some())
+}
+
+priv fn itn_digit_string(words: [str]) -> str {
+    let out = std.text.with_capacity(words.len())
+    for w in words { out.push_u64(itn_digit(w) ?? 0) }
+    out
+}
+
+@derive(Copy)
+priv enum ItnLast { Start, One, Teen, Ten, Hundred, Scale, Num }
+
+priv fn itn_int_words(words: [str]) -> Option<std.u64.Wide> {
+    if words.len() == 0 { return .None }
+    if words.len() == 1 && itn_is_integer(words[0]) { return itn_parse_u128(words[0]) }
+    if itn_is_digit_string(words) { return .None }
+    let total = U128_ZERO
+    let current = U128_ZERO
+    let last: ItnLast = .Start
+    for w in words {
+        if w == "and" {
+            if !(last is .Hundred | .Scale) { return .None }
+        } else if is_digits(w) {
+            if !(last is .Start) { return .None }
+            current = itn_parse_u128(w)?
+            last = .Num
+        } else if itn_ones(w) is .Some(val) {
+            if w == "oh" || last is .One | .Teen | .Num || (last is .Ten && val >= 10) { return .None }
+            current = u128_add(current, u128_of(val))?
+            last = if val >= 10 { .Teen } else { .One }
+        } else if itn_tens(w) is .Some(val) {
+            if last is .One | .Teen | .Ten | .Num { return .None }
+            current = u128_add(current, u128_of(val))?
+            last = .Ten
+        } else if w == "hundred" {
+            if last is .Hundred { return .None }
+            let base = u128_within(current, 0, 99)?
+            current = u128_of(std.num.max(base, 1) * 100)
+            last = .Hundred
+        } else {
+            let scale = itn_scale(w)?
+            if last is .Scale { return .None }
+            let factor = if u128_is_zero(current) { u128_of(1) } else { current }
+            total = u128_add(total, u128_mul(factor, scale)?)?
+            current = U128_ZERO
+            last = .Scale
+        }
+    }
+    u128_add(total, current)
+}
+
+/// `itn_int_words` restricted to `lo..=hi`.
+priv fn itn_int_within(words: [str], lo: u64, hi: u64) -> Option<u64> {
+    u128_within(itn_int_words(words)?, lo, hi)
+}

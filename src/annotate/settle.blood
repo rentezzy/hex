@@ -15,7 +15,7 @@ priv fn annot_edge_code(anchor: Option<HudAnchor>) -> u64 {
 /// so a red dot shows in its place.
 @budget(max_heap_allocs: 0)
 priv fn annot_wave_level(open: bool, elapsed_ms: u64, level: f32) -> f32 {
-    if open { hex_dsp.f32_max(level, 0.0) } else if elapsed_ms < 1_000 { 0.0 } else { -1.0 }
+    if open { hex.dsp.f32_max(level, 0.0) } else if elapsed_ms < 1_000 { 0.0 } else { -1.0 }
 }
 
 /// The capsule's 44 pt pill and 8 pt of air.
@@ -46,7 +46,7 @@ priv fn annot_only_copied(rt: LiveAnnotRuntime) -> bool {
 }
 
 /// Settles an annotation no session will take: it folds away, or stays to offer Copy if the copy failed.
-priv fn aact_settle_unsent(mut app: LiveRuntime, detail: str) needs { hex_host.StatusHost } {
+priv fn aact_settle_unsent(mut app: LiveRuntime, detail: str) needs { hex.host.StatusHost } {
     if annot_only_copied(app.annot) {
         host_annot_capsule_set_result(HostAnnotResult { kind: 0u64 })
         aact_clear_result(mut app.annot)
@@ -54,12 +54,13 @@ priv fn aact_settle_unsent(mut app: LiveRuntime, detail: str) needs { hex_host.S
         app.history.dirty = true
         return
     }
-    aact_show_saved(app.annot, if app.annot.result_copied { detail } else { "Couldn't copy" }, "")
+    let note = if app.annot.result_copied { detail.clone() } else { "Couldn't copy" }
+    aact_show_saved(mut app.annot, note, "")
 }
 
 /// Looks for a session to send the new annotation to, unless the user has turned delivery off.
 priv fn aact_begin_routing(mut app: LiveRuntime)
-    needs { hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+    needs { hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
 {
     let cfg = router_load_config(router_dir_for_root(capture_root_dir(app.capture)))
     if cfg.send_captures {
@@ -71,12 +72,12 @@ priv fn aact_begin_routing(mut app: LiveRuntime)
     } else if app.annot.result_copied {
         host_annot_capsule_set_result(HostAnnotResult { kind: 1u64, title: "Looking for sessions…" })
     } else {
-        aact_show_saved(app.annot, "Couldn't copy", "")
+        aact_show_saved(mut app.annot, "Couldn't copy", "")
     }
 }
 
 /// The capsule's Copy button. When it was there because the first copy failed, copying settles it.
-priv fn aact_copy_again(mut app: LiveRuntime) needs { hex_host.PasteHost, hex_host.StatusHost } {
+priv fn aact_copy_again(mut app: LiveRuntime) needs { hex.host.PasteHost, hex.host.StatusHost } {
     let ok = host_paste_copy_user(app.annot.result_clip)
     app.annot.result_copied = app.annot.result_copied || ok
     app.history.status_note = if ok { "Copied annotation" } else { "Could not copy the annotation" }

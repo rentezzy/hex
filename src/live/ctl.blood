@@ -5,7 +5,7 @@ namespace hex
 /// Binds the control socket for this state directory. When another Blood Hex instance is
 /// already listening on the same socket, asks it to open Settings and returns `.Err(exit_code)`
 /// so the duplicate launch never flashes a window or overwrites `local-api.json`.
-priv fn acquire_live_ctl_socket(sock_path: Option<str>) -> Result<u64, u8> needs { hex_net.Ctl, std.sys.Fs, std.sys.Stdio } {
+priv fn acquire_live_ctl_socket(sock_path: Option<str>) -> Result<u64, u8> needs { hex.net.Ctl, std.sys.Fs, std.sys.Stdio } {
     let .Some(sp) = sock_path else { return .Ok(0) }
     let parent = path_dirname(sp)
     if parent.len() > 0 {
@@ -29,7 +29,7 @@ priv fn acquire_live_ctl_socket(sock_path: Option<str>) -> Result<u64, u8> needs
     .Ok(0)
 }
 
-priv fn handle_live_ctl(mut app: LiveRuntime, ctl: u64, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>) needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_net.Ctl, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio, hex_host.StatusHost } {
+priv fn handle_live_ctl(mut app: LiveRuntime, ctl: u64, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>) needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.net.Ctl, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio, std.os.Libc, hex.host.StatusHost } {
     if !app.running { return }
     // The socket holds one request; polling again would close a deferred ASR reply.
     if app.retranscribe is .Some(job) && job.ctl != 0 { return }
@@ -231,7 +231,7 @@ priv fn eval_live_ctl_outcome(
     mut db: bsqlite.Database,
     mut events: Vec<Event>,
 ) -> Option<(bool, str)>
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio, hex_host.StatusHost }
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio, std.os.Libc, hex.host.StatusHost }
 {
     let asr = app.models.active_handle
     let audio_sr = app.audio.sample_rate
@@ -260,6 +260,7 @@ priv fn eval_live_ctl_outcome(
         CtlCommand.Quit => ctl_quit_reply(!request_live_quit(mut app, events.view_of()))
         CtlCommand.State => ctl_format_state_line(app, asr, audio_sr)
         CtlCommand.StateJson => ctl_format_state_or_settings_json(app, asr, audio_sr, true)
+        CtlCommand.Permissions => ctl_format_permissions_line(app)
         CtlCommand.SettingsJson => ctl_format_state_or_settings_json(app, asr, audio_sr, false)
         CtlCommand.GetSetting { key } => {
             reply_raw_ok = true
@@ -267,9 +268,7 @@ priv fn eval_live_ctl_outcome(
         }
         CtlCommand.SetSetting { key, val } => ctl_set_setting(mut app, key, val, active, asr, mut db, mut reload_rules)
         CtlCommand.SetScope { style } => {
-            app.hud.scope_style = style
-            save_setting_quiet(mut db, "scope", style.slug())
-            app.history.dirty = true
+            apply_live_scope(mut app, style, true, mut db)
             "ok scope=${style.slug()}\n"
         }
         CtlCommand.SetGlass { preset, name } => {
@@ -280,14 +279,12 @@ priv fn eval_live_ctl_outcome(
             }
         }
         CtlCommand.SetMotion { preset } => {
-            app.hud.motion_preset = preset
-            save_setting_quiet(mut db, "hud_motion", preset.slug())
+            apply_live_hud_motion(mut app, preset, true, mut db)
             "ok motion=${preset.slug()}\n"
         }
         CtlCommand.SetHeight { height_pt } => {
-            app.hud.pill_height_pt = clamp_pill_height(height_pt)
-            save_setting_quiet(mut db, "hud_height", "${app.hud.pill_height_pt.to_u64()}")
-            "ok height=${app.hud.pill_height_pt.to_u64()}\n"
+            let pt = apply_live_hud_height(mut app, height_pt, true, mut db)
+            "ok height=${pt}\n"
         }
         CtlCommand.OpenSettings => {
             open_companion_window(mut app, .General, mut db)
@@ -366,7 +363,7 @@ priv fn eval_live_ctl_outcome(
             reply_explicit_err = is_e
             line
         }
-        CtlCommand.Take48k { arm } => ctl_take_48k(mut app, arm, active, audio_sr)
+        CtlCommand.Take48k { arm } => ctl_take_48k(mut app, if arm { .Arm } else { .Disarm }, active, audio_sr)
         CtlCommand.CaptureTrigger { kind } => ctl_capture_trigger(mut app, kind, mut db)
         CtlCommand.Invalid { message } => message
         _ => "err unsupported in live mode (use --headless-daemon for mode/level/transcribe)\n"
@@ -379,7 +376,7 @@ priv fn eval_live_ctl_outcome(
     .Some((is_err, resp))
 }
 
-priv fn eval_live_ctl_raw(mut app: LiveRuntime, raw_req: str, ctl: u64, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>) -> Option<str> needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio, hex_host.StatusHost } {
+priv fn eval_live_ctl_raw(mut app: LiveRuntime, raw_req: str, ctl: u64, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>) -> Option<str> needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio, std.os.Libc, hex.host.StatusHost } {
     let (framed, unwrapped_req) = ctl_unwrap_framed(raw_req)
     match eval_live_ctl_outcome(mut app, unwrapped_req, ctl, now_ns, mut db, mut events) {
         .Some((is_err, body)) => .Some(ctl_frame_reply(framed, is_err, body))

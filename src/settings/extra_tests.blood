@@ -10,9 +10,9 @@ priv fn sex_test_binding(snap: SettingsSnap, slot: ShortcutSlot) -> Option<Hotke
 }
 
 priv fn sex_test_has_icon(snap: SettingsSnap, slot: ShortcutSlot) -> bool {
+    let _ = snap
     match slot {
-        ShortcutSlot.PasteLast => true
-        ShortcutSlot.Cancel => snap.cancel_hotkey is .Some
+        ShortcutSlot.PasteLast | ShortcutSlot.Cancel => true
         _ => false
     }
 }
@@ -23,7 +23,7 @@ priv fn sex_test_label(snap: SettingsSnap, slot: ShortcutSlot) -> str {
     }
     match sex_test_binding(snap, slot) {
         .Some(b) => hotkey_verb_keys(b)
-        .None => "Not set"
+        .None => if slot == ShortcutSlot.Cancel && snap.cancel_uses_escape { "Esc" } else { "Not set" }
     }
 }
 
@@ -84,8 +84,10 @@ test "extra settings cards and bottom geometry" {
     assert out.x == anchor.x && out.w == anchor.w && out.y == top && out.h == want_rows * DS_DESC_ROW_H
     let sc = extra_settings_shortcuts_card(anchor)
     assert sc.x == anchor.x && sc.w == anchor.w && sc.y == out.y + out.h + DS_SECTION_GAP && sc.h == 4.0 * DS_DESC_ROW_H
+    let eh = extra_hotkeys_card(anchor, 0)
+    assert eh.x == anchor.x && eh.w == anchor.w && eh.y == sc.y + sc.h + DS_SECTION_GAP && eh.h == EHK_ADD_ROW_H
     let setup = extra_settings_setup_card(anchor, false)
-    assert setup.x == anchor.x && setup.w == anchor.w && setup.y == sc.y + sc.h + DS_SECTION_GAP && setup.h == 2.0 * DS_DESC_ROW_H
+    assert setup.x == anchor.x && setup.w == anchor.w && setup.y == eh.y + eh.h + DS_SECTION_GAP && setup.h == 2.0 * DS_DESC_ROW_H
     let bot = extra_settings_bottom(anchor, false)
     assert bot == setup.y + setup.h + DS_SPACE_2 && bot > anchor.y + anchor.h
     let setup_imp = extra_settings_setup_card(anchor, true)
@@ -116,15 +118,29 @@ test "extra settings output clicks and labels follow host_ax_context_supported" 
     draw_extra_settings(mut fb, mut tb, anchor, snap, anim, Pointer {}, "", ui.Rect.new(0.0, 0.0, 700.0, 1200.0), Palette.dark())
     let drawn = std.text.from_utf8(tb) ?? ""
     assert drawn.contains("Smart continuation") == has_ax
-    assert drawn.contains("Screen vocabulary") == has_ax
+    assert drawn.contains("Use names on screen") == has_ax
     assert drawn.contains("Spoken commands") && drawn.contains("App-specific modes") && drawn.contains("Pause shortcuts")
 }
 
 test "extra settings shortcut rows record clear and reset" {
     let stage = ui.Rect.new(20.0, 54.0, 640.0, 84.0)
     let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.right_option())
+    // Default Cancel state: shows Esc with clear (xmark) button.
+    assert snap.cancel_uses_escape && snap.cancel_hotkey is .None
+    assert sex_record_label(snap, ShortcutSlot.Cancel) == "Esc"
+    assert sex_shortcut_icon_symbol(snap, ShortcutSlot.Cancel) == "xmark"
+    let c0 = sex_test_record_center(stage, snap, ShortcutSlot.Cancel)
+    assert extra_settings_click(stage, snap, c0.0, c0.1) == .Some(.BeginRecordSlot { slot: ShortcutSlot.Cancel })
+    let c0i = sex_test_icon_center(stage, snap, ShortcutSlot.Cancel)
+    assert extra_settings_click(stage, snap, c0i.0, c0i.1) == .Some(.ClearSlot { slot: ShortcutSlot.Cancel })
+
+    // Custom Cancel chord: shows chord with clear (xmark) button.
+    let custom_cancel = HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(34u16), mode: .Tap }
     snap.paste_last_hotkey = .Some(HotkeyBinding.paste_last_default())
-    snap.cancel_hotkey = .Some(HotkeyBinding.cmd_shift())
+    snap.cancel_hotkey = .Some(custom_cancel)
+    snap.cancel_uses_escape = false
+    assert sex_record_label(snap, ShortcutSlot.Cancel) == hotkey_verb_keys(custom_cancel)
+    assert sex_shortcut_icon_symbol(snap, ShortcutSlot.Cancel) == "xmark"
 
     let p = sex_test_record_center(stage, snap, ShortcutSlot.PasteLast)
     assert extra_settings_click(stage, snap, p.0, p.1) == .Some(.BeginRecordSlot { slot: ShortcutSlot.PasteLast })
@@ -136,14 +152,20 @@ test "extra settings shortcut rows record clear and reset" {
     let ci = sex_test_icon_center(stage, snap, ShortcutSlot.Cancel)
     assert extra_settings_click(stage, snap, ci.0, ci.1) == .Some(.ClearSlot { slot: ShortcutSlot.Cancel })
 
+    // Cleared Cancel state: shows Not set with reset-to-Esc (arrow.counterclockwise) button.
     snap.paste_last_hotkey = .None
     snap.cancel_hotkey = .None
+    snap.cancel_uses_escape = false
+    assert sex_record_label(snap, ShortcutSlot.Cancel) == "Not set"
+    assert sex_shortcut_icon_symbol(snap, ShortcutSlot.Cancel) == "arrow.counterclockwise"
     let p2 = sex_test_record_center(stage, snap, ShortcutSlot.PasteLast)
     assert extra_settings_click(stage, snap, p2.0, p2.1) == .Some(.BeginRecordSlot { slot: ShortcutSlot.PasteLast })
     let p2i = sex_test_icon_center(stage, snap, ShortcutSlot.PasteLast)
     assert extra_settings_click(stage, snap, p2i.0, p2i.1) == .Some(.ResetPasteLast)
     let c2 = sex_test_record_center(stage, snap, ShortcutSlot.Cancel)
     assert extra_settings_click(stage, snap, c2.0, c2.1) == .Some(.BeginRecordSlot { slot: ShortcutSlot.Cancel })
+    let c2i = sex_test_icon_center(stage, snap, ShortcutSlot.Cancel)
+    assert extra_settings_click(stage, snap, c2i.0, c2i.1) == .Some(.ResetCancel)
 
     snap.recording_hotkey = true
     snap.recording_slot = ShortcutSlot.PasteLast
@@ -175,29 +197,27 @@ test "general cleanup subtitle and labs section 3 gate unsupported platform cont
     draw_pref_rows(mut fb, mut tb, lay, snap, anim, Pointer {}, full, Palette.dark())
     let pref_txt = std.text.from_utf8(tb) ?? ""
     assert pref_txt.contains("Clean up speech")
-    assert pref_txt.contains("Paired spoken quotes only") == !cleanup_model_download_supported()
+    assert pref_txt.contains("Only pairs spoken quotes without the cleanup model") == !cleanup_model_download_supported()
 
     let overlays = host_overlays_supported()
     let llay = lv_layout(st.width, 0.0, snap)
-    assert lv_c3_row_count() == (if overlays { 5 } else { 2 })
+    assert lv_c3_row_count() == (if overlays { 3 } else { 2 })
     assert llay.c3.h == lv_c3_row_count().to_f32() * lv_row_h
     let r0 = group_row_rect(llay.c3, 0, lv_row_h)
     let r1 = group_row_rect(llay.c3, 1, lv_row_h)
     let r2 = group_row_rect(llay.c3, 2, lv_row_h)
     let r3 = group_row_rect(llay.c3, 3, lv_row_h)
-    let r4 = group_row_rect(llay.c3, 4, lv_row_h)
     assert labs_pane_click(mut st, snap, r0.x + 40.0, r0.y + 20.0) == .Some(.ToggleHistoryStatsStrip)
     assert labs_pane_click(mut st, snap, r1.x + 40.0, r1.y + 20.0) == .Some(.ToggleMeetingExcludeDictation)
     assert labs_pane_click(mut st, snap, r2.x + 40.0, r2.y + 20.0) == (if overlays { .Some(.ToggleHideMeetingMenuBarTimer) } else { .None })
-    assert labs_pane_click(mut st, snap, r3.x + 40.0, r3.y + 20.0) == (if overlays { .Some(.ToggleScreenshotAutoClose) } else { .None })
-    assert labs_pane_click(mut st, snap, r4.x + 40.0, r4.y + 20.0) == (if overlays { .Some(.ToggleConfirmQuickAccessDelete) } else { .None })
+    assert labs_pane_click(mut st, snap, r3.x + 40.0, r3.y + 20.0) is .None
 
     let lfb = ui.engine.FrameBuffers.new()
     let ltb: Vec<u8> = []
     draw_labs_pane(mut lfb, mut ltb, st, snap, full, Palette.dark())
     let labs_txt = std.text.from_utf8(ltb) ?? ""
-    assert labs_txt.contains("Auto-close quick access cards") == overlays
-    assert labs_txt.contains("Confirm quick access delete") == overlays
+    assert !labs_txt.contains("Auto-close quick access cards")
+    assert !labs_txt.contains("Confirm quick access delete")
 }
 
 test "keep_mic_open defaults true, round-trips, gates idle close, and opens on StartRequested" {
@@ -208,12 +228,12 @@ test "keep_mic_open defaults true, round-trips, gates idle close, and opens on S
     assert validate_setting_kv("keep_mic_open", "maybe") is .Err
 
     // Active-guard matrix: any single active capture (including meetings) keeps the mic open.
-    assert audio_wants_mic(true, false, false, false, false)
-    assert !audio_wants_mic(false, false, false, false, false)
-    assert audio_wants_mic(false, true, false, false, false)
-    assert audio_wants_mic(false, false, true, false, false)
-    assert audio_wants_mic(false, false, false, true, false)
-    assert audio_wants_mic(false, false, false, false, true)
+    assert audio_wants_mic(MicDemand { keep_mic_open: true })
+    assert !audio_wants_mic(MicDemand {})
+    assert audio_wants_mic(MicDemand { is_rec: true })
+    assert audio_wants_mic(MicDemand { mtg_rec: true })
+    assert audio_wants_mic(MicDemand { annot_rec: true })
+    assert audio_wants_mic(MicDemand { cap_mic_rec: true })
 
     // Idle close clears pre_roll, preserves captured_16k & in-flight 48 kHz take, and guards rebinds.
     let fst = std.sync.Shared.new_mutex(FakeBtAudioState {})
@@ -255,10 +275,10 @@ test "keep_mic_open defaults true, round-trips, gates idle close, and opens on S
     let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
     let lay = general_layout(ui_st.width, snap, general_open_target(ui_st))
     assert general_pref_kind_for(snap, 3) == .KeepMicOpen
-    let km_sw = row_switch_rect(general_pref_row(lay, 3))
+    let km_sw = row_switch_rect(general_pref_row(snap, lay, 3))
     assert general_click(mut ui_st, snap, km_sw.x + km_sw.w * 0.5, km_sw.y + km_sw.h * 0.5) == .ToggleKeepMicOpen
 
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-kmo-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -279,15 +299,19 @@ test "hud_visible defaults true, Off collapses Appearance and preserves live_pre
     assert validate_setting_kv("hud_visible", "off") == .Ok("0")
     assert validate_setting_kv("hud_visible", "true") == .Ok("1")
     assert validate_setting_kv("hud_visible", "nope") is .Err
-    assert hud_style_index(true, true) == 0 && hud_style_index(true, false) == 1
-    assert hud_style_index(false, true) == 2 && hud_style_index(false, false) == 2
+    let pm_words = AppearancePillMode { visible: true, live_preview: true }
+    let pm_wave = AppearancePillMode { visible: true, live_preview: false }
+    let pm_off_words = AppearancePillMode { visible: false, live_preview: true }
+    let pm_off_wave = AppearancePillMode { visible: false, live_preview: false }
+    assert hud_style_index(pm_words) == 0 && hud_style_index(pm_wave) == 1
+    assert hud_style_index(pm_off_words) == 2 && hud_style_index(pm_off_wave) == 2
 
-    assert effective_hud_mode(.Listening, false, false, 0, true) is .Hidden
-    assert effective_hud_mode(.Processing, false, false, 0, false) is .Hidden
-    assert effective_hud_mode(.Error, false, false, 0, true) is .Error
-    assert effective_hud_mode(.Hidden, false, true, 0, true) is .Listening
-    assert effective_hud_mode(.Hidden, false, true, 1, false) is .Processing
-    assert effective_hud_mode(.Listening, true, false, 0, true) is .Listening
+    assert effective_hud_mode(.Listening, HudModeOptions { hud_visible: false, live_preview: true }) is .Hidden
+    assert effective_hud_mode(.Processing, HudModeOptions { hud_visible: false }) is .Hidden
+    assert effective_hud_mode(.Error, HudModeOptions { hud_visible: false, live_preview: true }) is .Error
+    assert effective_hud_mode(.Hidden, HudModeOptions { hud_visible: false, preview_now: true, live_preview: true }) is .Listening
+    assert effective_hud_mode(.Hidden, HudModeOptions { hud_visible: false, preview_now: true, preview_state: 1 }) is .Processing
+    assert effective_hud_mode(.Listening, HudModeOptions { hud_visible: true, live_preview: true }) is .Listening
 
     let top = DS_HEADER_H
     let off = AppearancePillMode { visible: false, live_preview: true }
@@ -304,11 +328,14 @@ test "hud_visible defaults true, Off collapses Appearance and preserves live_pre
     assert scope_hit_test_at(640.0, top, off, c.x + c.w - 30.0, c.y + DS_ROW_H * 1.5) == .None
     let st = HistoryUiState.new()
     st.tab = .AppIcon
-    assert !appearance_scope_visible(st, false, true) && !appearance_scope_visible(st, false, false)
-    assert appearance_scope_visible(st, true, true)
+    assert !appearance_scope_visible(st, pm_off_words) && !appearance_scope_visible(st, pm_off_wave)
+    assert st.window_active && appearance_scope_visible(st, pm_words)
+    st.window_active = false
+    assert !appearance_scope_visible(st, pm_words) && !appearance_scope_visible(st, pm_wave)
+    st.window_active = true
     assert theme_row(st, off).y == appearance_controls_rect(st.width, appearance_scope_top(st), off).y + DS_ROW_H + DS_SECTION_GAP
 
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex.net.WakeNoop, hex.net.Live, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.CleanupHost, hex.host.StatusHost, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("bh-hudvis-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -328,6 +355,33 @@ test "hud_visible defaults true, Off collapses Appearance and preserves live_pre
     }
 }
 
+test "Appearance live preview pauses on EV_BLUR and resumes on EV_FOCUS" {
+    provide { ui.WindowHost } {
+        let st = HistoryUiState.new()
+        let snap = SettingsSnap {}
+        st.tab = .AppIcon
+        st.window_active = true
+        st.dirty = false
+        let pm_words = AppearancePillMode { visible: true, live_preview: true }
+        let pm_wave = AppearancePillMode { visible: true, live_preview: false }
+        assert appearance_scope_visible(st, pm_words)
+        assert appearance_scope_visible(st, pm_wave)
+
+        let blur = ui.engine.HostEvent { kind: ui.engine.EV_BLUR, mods: 0, a: 0, b: 0, t_ns: 0 }
+        assert companion_handle_event(mut st, snap, blur) == .None
+        assert !st.window_active && st.dirty
+        assert !appearance_scope_visible(st, pm_words)
+        assert !appearance_scope_visible(st, pm_wave)
+
+        st.dirty = false
+        let focus = ui.engine.HostEvent { kind: ui.engine.EV_FOCUS, mods: 0, a: 0, b: 0, t_ns: 0 }
+        assert companion_handle_event(mut st, snap, focus) == .None
+        assert st.window_active && st.dirty
+        assert appearance_scope_visible(st, pm_words)
+        assert appearance_scope_visible(st, pm_wave)
+    }
+}
+
 test "Live Words falls back to waveform and reserves Appearance note when streaming is unavailable" {
     let ok_hud = LiveHudState { mode: .Listening, live_preview: true }
     assert ok_hud.live_words_available && ok_hud.has_word_glass()
@@ -336,10 +390,10 @@ test "Live Words falls back to waveform and reserves Appearance note when stream
     let err_hud = LiveHudState { mode: .Error, live_preview: true, live_words_available: true }
     assert !err_hud.has_word_glass()
 
-    assert resolve_live_words_mode(.DraftOnly, false, false) is .DraftOnly
-    assert resolve_live_words_mode(.DraftOnly, true, true) is .DraftOnly
-    assert resolve_live_words_mode(.DraftOnly, true, false) is .Off
-    assert resolve_live_words_mode(.Off, true, true) is .Off
+    assert resolve_live_words_mode(.DraftOnly, StreamHandleStatus {}) is .DraftOnly
+    assert resolve_live_words_mode(.DraftOnly, StreamHandleStatus { ready: true, supports_streaming: true }) is .DraftOnly
+    assert resolve_live_words_mode(.DraftOnly, StreamHandleStatus { ready: true }) is .Off
+    assert resolve_live_words_mode(.Off, StreamHandleStatus { ready: true, supports_streaming: true }) is .Off
 
     let pm_ok = AppearancePillMode { visible: true, live_preview: true, live_words_available: true }
     let pm_no = AppearancePillMode { visible: true, live_preview: true, live_words_available: false }
@@ -355,7 +409,36 @@ test "Live Words falls back to waveform and reserves Appearance note when stream
     let psc = DotScope.new(ScopeTuning.default())
     draw_scope_section(mut fb, mut tb, st, snap, CompanionAnim.at_rest(snap, .Closed), psc, DS_HEADER_H, ui.Rect.new(0.0, 0.0, DS_WINDOW_W, DS_WINDOW_H), Palette.dark())
     let drawn = std.text.from_utf8(tb) ?? ""
-    assert drawn.contains("Live Words requires Parakeet 0.6B (English) installed. Showing the waveform for now.")
+    assert drawn.contains("Live Words requires Parakeet 0.6B (English) installed. Showing the waveform.")
+
+    // English-only draft under `auto` reserves the note row while keeping Live Words available.
+    let pm_en = AppearancePillMode { visible: true, live_preview: true, live_words_available: true, live_words_note: .EnglishOnlyDraft }
+    assert appearance_shows_words_note(pm_en)
+    assert appearance_pill_bottom(DS_WINDOW_W, DS_HEADER_H, pm_en) == appearance_pill_bottom(DS_WINDOW_W, DS_HEADER_H, pm_ok) + APPEARANCE_NOTE_H
+    let snap_en = SettingsSnap { live_preview: true, hud_visible: true, live_words_available: true, live_words_note: .EnglishOnlyDraft }
+    let tb_en: Vec<u8> = []
+    draw_scope_section(mut fb, mut tb_en, st, snap_en, CompanionAnim.at_rest(snap_en, .Closed), psc, DS_HEADER_H, ui.Rect.new(0.0, 0.0, DS_WINDOW_W, DS_WINDOW_H), Palette.dark())
+    assert (std.text.from_utf8(tb_en) ?? "").contains("Live preview uses an English-only draft model.")
+
+    // Explicit non-English without a compatible draft explains the waveform fallback.
+    let snap_de = SettingsSnap { live_preview: true, hud_visible: true, live_words_available: false, live_words_note: .UnavailableForLanguage }
+    let tb_de: Vec<u8> = []
+    draw_scope_section(mut fb, mut tb_de, st, snap_de, CompanionAnim.at_rest(snap_de, .Closed), psc, DS_HEADER_H, ui.Rect.new(0.0, 0.0, DS_WINDOW_W, DS_WINDOW_H), Palette.dark())
+    assert (std.text.from_utf8(tb_de) ?? "").contains("Live Words is unavailable for non-English with this model. Showing the waveform.")
+
+    // Changing model_lang at runtime re-syncs Live Words (deferred while a take is active).
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex.net.WakeNoop, hex.net.Live, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.CleanupHost, hex.host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-lang-sync-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        assert app.machine.is_active()
+        app.hud.preview_sync_pending = false
+        let reload = false
+        assert ctl_set_setting(mut app, "model_lang", "DE", true, 0, mut db, mut reload) == "ok model_lang=de\n"
+        assert app.settings.model_lang == "de" && app.hud.preview_sync_pending
+    }
 }
 
 test "Setup card shows Import from Hex 3 and status note only when cached source exists" {
@@ -407,7 +490,7 @@ test "Setup card Agent setup row hits CopyAgentPrompt and matches print_help and
     let tb: Vec<u8> = []
     draw_extra_settings(mut fb, mut tb, anchor, snap, CompanionAnim.at_rest(snap, .Closed), Pointer {}, "Copied agent prompt", ui.Rect.new(0.0, 0.0, 700.0, 1200.0), Palette.dark())
     let drawn = std.text.from_utf8(tb) ?? ""
-    assert drawn.contains("Agent setup") && drawn.contains("Copy a prompt for CLI and MCP access")
+    assert drawn.contains("Use Hex from your coding agent") && drawn.contains("Lets your agent read history, meetings, and settings")
     assert drawn.contains("Copy prompt") && drawn.contains("Copied agent prompt")
 
     // Every --flag and MCP tool in agent_setup_prompt must exist in print_help / mmcp_tools_json.
@@ -464,13 +547,13 @@ test "show_dock_icon defaults true, validates, gates row to macOS cap, persists,
     assert validate_setting_kv("show_dock_icon", "sometimes") is .Err
 
     // Policy matrix: open window or missing status item always keeps the Dock icon visible.
-    assert dock_icon_visible(true, false, true)
-    assert dock_icon_visible(true, true, true)
-    assert dock_icon_visible(true, false, false)
-    assert !dock_icon_visible(false, false, true)
-    assert dock_icon_visible(false, true, true)
-    assert dock_icon_visible(false, false, false)
-    assert dock_icon_visible(false, true, false)
+    assert dock_icon_visible(DockIconInputs { show_dock_icon: true, status_item_available: true })
+    assert dock_icon_visible(DockIconInputs { show_dock_icon: true, window_open: true, status_item_available: true })
+    assert dock_icon_visible(DockIconInputs { show_dock_icon: true })
+    assert !dock_icon_visible(DockIconInputs { status_item_available: true })
+    assert dock_icon_visible(DockIconInputs { window_open: true, status_item_available: true })
+    assert dock_icon_visible(DockIconInputs {})
+    assert dock_icon_visible(DockIconInputs { window_open: true })
 
     // General pane row gating, ordering, hit-testing, rendering, and switch spring.
     let ui_st = HistoryUiState.new()
@@ -488,7 +571,7 @@ test "show_dock_icon defaults true, validates, gates row to macOS cap, persists,
     assert general_pref_kind_for(snap, 2) == .DockIcon
     assert general_pref_kind_for(snap, 3) == .MediaGuard
     let lay = general_layout(ui_st.width, snap, general_open_target(ui_st))
-    let dock_row = general_pref_row(lay, 2)
+    let dock_row = general_pref_row(snap, lay, 2)
     let dock_sw = row_switch_rect(dock_row)
     assert general_click(mut ui_st, snap, dock_sw.x + dock_sw.w * 0.5, dock_sw.y + dock_sw.h * 0.5) == .ToggleShowDockIcon
     assert general_click(mut ui_st, snap, dock_row.x + 20.0, dock_row.y + dock_row.h * 0.5) == .None
@@ -501,12 +584,12 @@ test "show_dock_icon defaults true, validates, gates row to macOS cap, persists,
     let clip = page_clip(ui_st.width, ui_st.height)
     draw_pref_rows(mut fb, mut tb, lay, snap, CompanionAnim.at_rest(snap, .Closed), Pointer {}, clip, Palette.dark())
     let drawn = std.text.from_utf8(tb)?
-    assert drawn.contains("Show Dock icon")
+    assert drawn.contains("Show in Dock")
 
     // Find popover exposes the entry only on macOS.
     ui_st.find.field.set("show dock icon")
     let fp = find_build_entries(ui_st)
-    assert (fp.len() >= 1 && fp[0].title == "Show Dock icon") == std.os.macos()
+    assert (fp.len() >= 1 && fp[0].title == "Show in Dock") == std.os.macos()
 
     // Hex 3 settings.json import parsing (ignores non-bool values like classic Hex).
     let p_off = parse_hex_settings_json(r#"{"show_dock_icon":false}"#)
@@ -517,7 +600,7 @@ test "show_dock_icon defaults true, validates, gates row to macOS cap, persists,
     assert p_bad.show_dock_icon is .None
 
     // ctl get/set, settings JSON, SQLite persistence, UI toggle action, and live Hex 3 import.
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex.net.WakeNoop, hex.net.Live, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.CleanupHost, hex.host.StatusHost, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("bh-dock-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -552,5 +635,102 @@ test "show_dock_icon defaults true, validates, gates row to macOS cap, persists,
         assert applied.settings_applied == 1 && history_get_setting(mut db, "show_dock_icon")? == .Some("0")
         let _ = sync_live_hex_import_preview(mut app, p_off, applied, mut db)
         assert !app.settings.show_dock_icon
+    }
+}
+
+test "cancel_hotkey 3-state parse, format, shortcuts sheet, DB round-trip, and live sync" {
+    assert parse_cancel_hotkey_setting(.None) == (.None, true)
+    for raw in ["esc", "escape", "default", "  ESC ", "bogus-chord"] {
+        assert parse_cancel_hotkey_setting(.Some(raw.clone())) == (.None, true)
+    }
+    for raw in ["", "none", "off", "disabled", "  Off "] {
+        assert parse_cancel_hotkey_setting(.Some(raw.clone())) == (.None, false)
+    }
+    let (cb, cu) = parse_cancel_hotkey_setting(.Some("custom:tap:cmd+shift+I"))
+    let .Some(custom) = cb else {
+        assert false
+        return
+    }
+    assert !cu && custom.slug() == "custom:tap:shift+cmd+I"
+    assert format_cancel_hotkey_setting(.None, true) == "esc"
+    assert format_cancel_hotkey_setting(.None, false) == "none"
+    assert format_cancel_hotkey_setting(.Some(custom), false) == "custom:tap:shift+cmd+I"
+
+    // Shortcuts sheet reflects all 3 states.
+    let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.cmd_shift())
+    let sc_def = shortcuts_build_entries_for(snap, CaptureSettings {}, "Cancel active dictation", .Mac)
+    assert sc_def.len() == 2 && sc_def[1].is_set && sc_def[1].keys == "Esc"
+    snap.cancel_hotkey = .Some(custom)
+    snap.cancel_uses_escape = false
+    let sc_cus = shortcuts_build_entries_for(snap, CaptureSettings {}, "Cancel active dictation", .Mac)
+    assert sc_cus.len() == 2 && sc_cus[1].is_set && sc_cus[1].keys == sc_bare_keys(custom, .Mac)
+    snap.cancel_hotkey = .None
+    let sc_clr = shortcuts_build_entries_for(snap, CaptureSettings {}, "Cancel active dictation", .Mac)
+    assert sc_clr.len() == 2 && !sc_clr[1].is_set && sc_clr[1].keys == ""
+
+    // DB round-trip, ctl get/set, UI actions, recorder outcomes, and drain_hotkeys_with.
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cancel-hk-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let flags = LiveStartupFlags { model_pinned: false, no_model: true, shader_pending: false, cleanup_available: false }
+        let db_path = "${tmp.path()}/h.sqlite"
+
+        // Unset in DB -> Esc default.
+        let app = lapi_new_live_app(mut db, tmp.path())
+        assert app.settings.cancel_binding is .None && app.settings.cancel_uses_escape && app.settings.matcher.escape_cancels
+        assert ctl_get_setting(app, "cancel_hotkey", mut db) == "esc\n"
+        assert ctl_format_state_or_settings_json(app, 0, 0, false).contains("\"cancel_hotkey\":\"esc\"")
+
+        // Clear via UI action -> "none", Esc disabled across restart and primary-hotkey rebind.
+        let evs: Vec<Event> = []
+        apply_extra_settings_action(mut app, .ClearSlot { slot: .Cancel }, 0, mut db, mut evs)
+        assert app.settings.cancel_binding is .None && !app.settings.cancel_uses_escape && !app.settings.matcher.escape_cancels
+        assert history_get_setting(mut db, "cancel_hotkey")? == .Some("none")
+        assert ctl_get_setting(app, "cancel_hotkey", mut db) == "none\n"
+        let (_, ls_clr, _) = load_live_startup_settings(mut db, "", tmp.path(), db_path, .None, .None, "", flags)
+        assert ls_clr.cancel_binding is .None && !ls_clr.cancel_uses_escape && !ls_clr.matcher.escape_cancels
+        set_binding(HotkeyBinding.right_option(), false, mut app.settings, mut app.history, mut db)
+        assert !app.settings.matcher.escape_cancels
+
+        // Record custom chord via ctl -> Esc stays disabled; custom chord cancels active toggle dictation.
+        let reload = false
+        assert ctl_set_setting(mut app, "cancel_hotkey", "custom:tap:cmd+shift+I", false, 0, mut db, mut reload) == "ok cancel_hotkey=custom:tap:shift+cmd+I\n"
+        assert app.settings.cancel_binding == .Some(custom) && !app.settings.cancel_uses_escape && !app.settings.matcher.escape_cancels
+        let (_, ls_cus, _) = load_live_startup_settings(mut db, "", tmp.path(), db_path, .None, .None, "", flags)
+        assert ls_cus.cancel_binding == .Some(custom) && !ls_cus.cancel_uses_escape && !ls_cus.matcher.escape_cancels
+
+        let rec_m = DictationMachine.new(DictationConfig {})
+        let _ = rec_m.step(Event.StartRequested { is_tap_mode: true, app_bundle: "com.example.app", t_ns: 10 * NS_PER_MS })
+        let auto_sub = AutoSubmitGate.new()
+        let pg = PasteLastGesture {}
+        let tr = HotkeyTriggers {}
+        let hk_evs: Vec<Event> = []
+        let esc_ev = PolledHotkeyEvent.Key { ev: RawKeyEvent.KeyDown { code: KEY_ESCAPE, mask: 0, is_repeat: false, t_ns: 600 * NS_PER_MS } }
+        let _ = drain_hotkeys_with(0, [esc_ev], mut app.settings, rec_m, 600 * NS_PER_MS, mut auto_sub, CaptureSettings {}, mut tr, mut pg, mut hk_evs, HotkeyActiveModes {})
+        assert hk_evs.len() == 1 && (hk_evs[0] is Event.UserInputActivity)
+
+        let hk_evs2: Vec<Event> = []
+        let cus_ev = PolledHotkeyEvent.Key { ev: RawKeyEvent.KeyDown { code: 34u16, mask: MOD_L_CMD | MOD_L_SHIFT, is_repeat: false, t_ns: 700 * NS_PER_MS } }
+        let _ = drain_hotkeys_with(0, [cus_ev], mut app.settings, rec_m, 700 * NS_PER_MS, mut auto_sub, CaptureSettings {}, mut tr, mut pg, mut hk_evs2, HotkeyActiveModes {})
+        assert hk_evs2.len() == 1 && (hk_evs2[0] is Event.CancelRequested)
+
+        // Cancelling recorder preserves the custom binding; ResetDefault and ResetCancel restore Esc.
+        app.settings.recording_slot = .Cancel
+        apply_slot_recorder_result(mut app, .Cancelled, mut db)
+        assert app.settings.cancel_binding == .Some(custom) && !app.settings.cancel_uses_escape
+
+        app.settings.recording_slot = .Cancel
+        apply_slot_recorder_result(mut app, .ResetDefault, mut db)
+        assert app.settings.cancel_binding is .None && app.settings.cancel_uses_escape && app.settings.matcher.escape_cancels
+        assert history_get_setting(mut db, "cancel_hotkey")? == .Some("esc")
+
+        apply_extra_settings_action(mut app, .ClearSlot { slot: .Cancel }, 0, mut db, mut evs)
+        assert !app.settings.cancel_uses_escape
+        apply_extra_settings_action(mut app, .ResetCancel, 0, mut db, mut evs)
+        assert app.settings.cancel_binding is .None && app.settings.cancel_uses_escape && app.settings.matcher.escape_cancels
+        let (_, ls_esc, _) = load_live_startup_settings(mut db, "", tmp.path(), db_path, .None, .None, "", flags)
+        assert ls_esc.cancel_binding is .None && ls_esc.cancel_uses_escape && ls_esc.matcher.escape_cancels
     }
 }

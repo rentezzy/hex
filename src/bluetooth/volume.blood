@@ -31,7 +31,7 @@ priv struct HfpLevel {
 
 priv fn hfp_loudest(levels: [HfpLevel]) -> f32 {
     let top: f32 = 0.0
-    for l in levels { top = hex_dsp.f32_max(top, l.level) }
+    for l in levels { top = hex.dsp.f32_max(top, l.level) }
     top
 }
 

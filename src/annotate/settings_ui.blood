@@ -75,7 +75,7 @@ priv fn aui_layout(u: AnnotUiState, width: f32, top: f32) -> AuiLayout {
     let x = pane_content_x(width)
     let w = pane_content_w(width)
     let y = top - DS_SPACE_2 + DS_SECTION_GAP
-    let rows = hex_dsp.f32_clamp(u.area.height() / ATA_LINE_H, AUI_MIN_LINES, AUI_MAX_LINES)
+    let rows = hex.dsp.f32_clamp(u.area.height() / ATA_LINE_H, AUI_MIN_LINES, AUI_MAX_LINES)
     let head = ui.Rect.new(x, y, w, AUI_HEAD_H)
     let field = ui.Rect.new(x + DS_ROW_PX, y + AUI_HEAD_H, w - DS_ROW_PX * 2.0, rows * ATA_LINE_H + AUI_PAD * 2.0)
     let notes_y = field.y + field.h + DS_SPACE_2
@@ -96,7 +96,7 @@ priv fn annot_ui_bottom(u: AnnotUiState, top: f32) -> f32 { aui_layout(u, u.widt
 priv fn aui_here(st: HistoryUiState) -> bool { st.tab is .Captures && st.captures.settings_open }
 
 priv fn aui_layout_of(st: HistoryUiState) -> AuiLayout {
-    let top = capture_settings_panel_bottom(capv_settings_top(st.page_scroll), st.captures.settings_data.cfg)
+    let top = capture_settings_panel_bottom_for(capv_settings_top(st.page_scroll), st.captures.settings_data)
     aui_layout(st.captures.annot_ui, st.width, top)
 }
 
@@ -128,7 +128,7 @@ priv fn aui_wrap_mono(line: str, cols: u64, mut out: Vec<str>) {
 }
 
 priv fn aui_skill_max(u: AnnotUiState) -> f32 {
-    hex_dsp.f32_max(u.skill_lines.len().to_f32() * AUI_SKILL_LINE + AUI_SKILL_PAD * 2.0 - AUI_SKILL_H, 0.0)
+    hex.dsp.f32_max(u.skill_lines.len().to_f32() * AUI_SKILL_LINE + AUI_SKILL_PAD * 2.0 - AUI_SKILL_H, 0.0)
 }
 
 priv fn annot_ui_layout(mut st: HistoryUiState, host: u64) needs { ui.WindowHost } {
@@ -147,7 +147,7 @@ priv fn annot_ui_layout(mut st: HistoryUiState, host: u64) needs { ui.WindowHost
         for line in ANNOT_SKILL_MD.lines() { aui_wrap_mono(line, if cols > 20 { cols } else { 20u64 }, mut lines) }
         st.captures.annot_ui.skill_lines = move lines
     }
-    st.captures.annot_ui.skill_scroll = hex_dsp.f32_clamp(st.captures.annot_ui.skill_scroll, 0.0, aui_skill_max(st.captures.annot_ui))
+    st.captures.annot_ui.skill_scroll = hex.dsp.f32_clamp(st.captures.annot_ui.skill_scroll, 0.0, aui_skill_max(st.captures.annot_ui))
 }
 
 priv fn draw_annot_ui(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, clip: ui.Rect, pal: Palette) {
@@ -186,7 +186,7 @@ priv fn draw_annot_ui(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Histo
     let most = aui_skill_max(u)
     if most > 0.0 {
         let track = lay.preview.h - 8.0
-        let thumb = hex_dsp.f32_max(track * lay.preview.h / (lay.preview.h + most), 24.0)
+        let thumb = hex.dsp.f32_max(track * lay.preview.h / (lay.preview.h + most), 24.0)
         let ty = lay.preview.y + 4.0 + (track - thumb) * (u.skill_scroll / most)
         fill_rect(mut fb, ui.Rect.new(lay.preview.x + lay.preview.w - 6.0, ty, 3.0, thumb), clip, 1.5, color_with_alpha(pal.label_tertiary, 0.5))
     }
@@ -208,7 +208,7 @@ priv fn aui_scroll(mut st: HistoryUiState, dy: f32) -> bool {
     let lay = aui_layout_of(st)
     if st.captures.annot_ui.skill_open && rect_contains(lay.preview, x, y) {
         let was = st.captures.annot_ui.skill_scroll
-        st.captures.annot_ui.skill_scroll = hex_dsp.f32_clamp(was - dy, 0.0, aui_skill_max(st.captures.annot_ui))
+        st.captures.annot_ui.skill_scroll = hex.dsp.f32_clamp(was - dy, 0.0, aui_skill_max(st.captures.annot_ui))
         return st.captures.annot_ui.skill_scroll != was
     }
     if rect_contains(lay.field, x, y) {
@@ -224,7 +224,7 @@ priv fn aui_reveal(mut st: HistoryUiState) {
     let lay = aui_layout_of(st)
     let page = page_clip(st.width, st.height)
     let r = lay.field
-    if r.y < page.y { st.page_scroll = hex_dsp.f32_max(st.page_scroll - (page.y - r.y) - DS_SPACE_3, 0.0) }
+    if r.y < page.y { st.page_scroll = hex.dsp.f32_max(st.page_scroll - (page.y - r.y) - DS_SPACE_3, 0.0) }
     else if r.y + r.h > page.y + page.h { st.page_scroll = st.page_scroll + (r.y + r.h - page.y - page.h) + DS_SPACE_3 }
 }
 
@@ -338,7 +338,7 @@ priv fn annot_clip_apply(mut app: LiveRuntime, line: str) {
     app.history.fields_dirty = true
 }
 
-priv fn apply_annot_ui_action(mut app: LiveRuntime, act: AnnotUiAction) needs { hex_host.PasteHost } {
+priv fn apply_annot_ui_action(mut app: LiveRuntime, act: AnnotUiAction) needs { hex.host.PasteHost } {
     match act {
         AnnotUiAction.ToggleSkill => app.history.captures.annot_ui.skill_open = !app.history.captures.annot_ui.skill_open
         AnnotUiAction.CopySkill => {

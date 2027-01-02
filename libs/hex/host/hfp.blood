@@ -1,0 +1,160 @@
+/// Bindings for `mac/hfp_mac.m`, the only hardware layer behind High-quality AirPods audio.
+/// Only `src/host/hfp_mac.blood` may name `HfpHost`, and no test may provide it
+/// (enforced by `src/bluetooth/hardware_guard_tests.blood`). Linux and Windows have no Stereo HFP.
+namespace hex.host
+
+pub extern service HfpHost {
+    fn arm() -> u64 = "hex_mac_hfp_arm"
+    fn generation() -> u64 = "hex_mac_hfp_generation"
+    fn away() -> u64 = "hex_mac_hfp_away"
+    fn user_idle_ms() -> u64 = "hex_mac_hfp_user_idle_ms"
+    fn resolve(uid: [u8], mut out: [u64]) -> u64 = "hex_mac_hfp_resolve"
+    fn probe(input: u64, output: u64, mut out: [u64]) -> u64 = "hex_mac_hfp_probe"
+    fn recorders(input: u64, mut out: [u64]) -> u64 = "hex_mac_hfp_recorders"
+    fn own_output_running() -> u64 = "hex_mac_hfp_own_output_running"
+    fn any_blocked() -> u64 = "hex_mac_hfp_any_blocked"
+    fn busy() -> u64 = "hex_mac_hfp_busy"
+    fn format_ok(output: u64) -> u64 = "hex_mac_hfp_format_ok"
+    fn set_format(output: u64, stereo: u64) -> u64 = "hex_mac_hfp_set_format"
+    fn keeper_start(input: u64) -> u64 = "hex_mac_hfp_keeper_start"
+    fn keeper_stop(input: u64) -> u64 = "hex_mac_hfp_keeper_stop"
+    fn keeper_running(input: u64) -> u64 = "hex_mac_hfp_keeper_running"
+    fn volume_read(output: u64, mut elements: [u64], mut levels: [f32]) -> u64 = "hex_mac_hfp_volume_read"
+    fn volume_write(output: u64, element: u64, level: f32) -> u64 = "hex_mac_hfp_volume_write"
+}
+
+@target(os: "linux")
+@export("hex_mac_hfp_arm")
+pub fn linux_hfp_arm() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_hfp_generation")
+pub fn linux_hfp_generation() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_hfp_away")
+pub fn linux_hfp_away() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_hfp_user_idle_ms")
+pub fn linux_hfp_user_idle_ms() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_hfp_resolve")
+pub fn linux_hfp_resolve(_uid: [u8], mut _out: [u64]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_hfp_probe")
+pub fn linux_hfp_probe(_input: u64, _output: u64, mut _out: [u64]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_hfp_recorders")
+pub fn linux_hfp_recorders(_input: u64, mut _out: [u64]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_hfp_own_output_running")
+pub fn linux_hfp_own_output_running() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_hfp_any_blocked")
+pub fn linux_hfp_any_blocked() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_hfp_busy")
+pub fn linux_hfp_busy() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_hfp_format_ok")
+pub fn linux_hfp_format_ok(_output: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_hfp_set_format")
+pub fn linux_hfp_set_format(_output: u64, _stereo: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_hfp_keeper_start")
+pub fn linux_hfp_keeper_start(_input: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_hfp_keeper_stop")
+pub fn linux_hfp_keeper_stop(_input: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_hfp_keeper_running")
+pub fn linux_hfp_keeper_running(_input: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_hfp_volume_read")
+pub fn linux_hfp_volume_read(_output: u64, mut _elements: [u64], mut _levels: [f32]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_hfp_volume_write")
+pub fn linux_hfp_volume_write(_output: u64, _element: u64, _level: f32) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_hfp_arm")
+pub fn win_hfp_arm() -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_hfp_generation")
+pub fn win_hfp_generation() -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_hfp_away")
+pub fn win_hfp_away() -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_hfp_user_idle_ms")
+pub fn win_hfp_user_idle_ms() -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_hfp_resolve")
+pub fn win_hfp_resolve(_uid: [u8], mut _out: [u64]) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_hfp_probe")
+pub fn win_hfp_probe(_input: u64, _output: u64, mut _out: [u64]) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_hfp_recorders")
+pub fn win_hfp_recorders(_input: u64, mut _out: [u64]) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_hfp_own_output_running")
+pub fn win_hfp_own_output_running() -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_hfp_any_blocked")
+pub fn win_hfp_any_blocked() -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_hfp_busy")
+pub fn win_hfp_busy() -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_hfp_format_ok")
+pub fn win_hfp_format_ok(_output: u64) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_hfp_set_format")
+pub fn win_hfp_set_format(_output: u64, _stereo: u64) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_hfp_keeper_start")
+pub fn win_hfp_keeper_start(_input: u64) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_hfp_keeper_stop")
+pub fn win_hfp_keeper_stop(_input: u64) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_hfp_keeper_running")
+pub fn win_hfp_keeper_running(_input: u64) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_hfp_volume_read")
+pub fn win_hfp_volume_read(_output: u64, mut _elements: [u64], mut _levels: [f32]) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_hfp_volume_write")
+pub fn win_hfp_volume_write(_output: u64, _element: u64, _level: f32) -> u64 { 0 }

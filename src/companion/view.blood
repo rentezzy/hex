@@ -47,10 +47,10 @@ pub fn WindowTab.title(t: WindowTab) -> str {
 pub fn WindowTab.symbol(t: WindowTab) -> str {
     match t {
         WindowTab.General => "gearshape"
-        WindowTab.AppIcon => "circle.lefthalf.filled"
+        WindowTab.AppIcon => "circle.lefthalf.striped.horizontal"
         WindowTab.Vocabulary => "book.closed"
         WindowTab.History => "clock.arrow.circlepath"
-        WindowTab.Meetings => "person.2.wave.2"
+        WindowTab.Meetings => "person.2"
         WindowTab.Captures => "camera.viewfinder"
         WindowTab.Modes => "slider.horizontal.3"
         WindowTab.Labs => "flask"
@@ -74,22 +74,22 @@ priv fn page_body_rect(w_pt: f32, h_pt: f32) -> ui.Rect {
     ui.Rect.new(
         DS_SIDEBAR_W,
         DS_BODY_TOP,
-        hex_dsp.f32_max(w_pt - DS_SIDEBAR_W - DS_BODY_INSET, 0.0),
-        hex_dsp.f32_max(h_pt - DS_BODY_TOP - DS_BODY_INSET, 0.0),
+        hex.dsp.f32_max(w_pt - DS_SIDEBAR_W - DS_BODY_INSET, 0.0),
+        hex.dsp.f32_max(h_pt - DS_BODY_TOP - DS_BODY_INSET, 0.0),
     )
 }
 
 /// Width of the page column: the inset body minus its edges, capped so wide windows never stretch rows.
 @budget(max_heap_allocs: 0)
 priv fn pane_content_w(w_pt: f32) -> f32 {
-    hex_dsp.f32_clamp(w_pt - DS_SIDEBAR_W - DS_BODY_INSET - DS_PAGE_PAD * 2.0, 200.0, DS_MAX_COL_W)
+    hex.dsp.f32_clamp(w_pt - DS_SIDEBAR_W - DS_BODY_INSET - DS_PAGE_PAD * 2.0, 200.0, DS_MAX_COL_W)
 }
 
 /// Left edge of the page column, centered in the inset body once the column hits its cap.
 @budget(max_heap_allocs: 0)
 priv fn pane_content_x(w_pt: f32) -> f32 {
     let spare = w_pt - DS_SIDEBAR_W - DS_BODY_INSET - DS_PAGE_PAD * 2.0 - pane_content_w(w_pt)
-    DS_SIDEBAR_W + DS_PAGE_PAD + hex_dsp.f32_max(spare * 0.5, 0.0)
+    DS_SIDEBAR_W + DS_PAGE_PAD + hex.dsp.f32_max(spare * 0.5, 0.0)
 }
 
 /// Clip for scrolling page content: the inset body below its header hairline and inside its rim.
@@ -98,12 +98,12 @@ priv fn page_clip(w_pt: f32, h_pt: f32) -> ui.Rect {
     ui.Rect.new(
         DS_SIDEBAR_W + 1.0,
         DS_PAGE_CLIP_Y + 0.5,
-        hex_dsp.f32_max(w_pt - DS_SIDEBAR_W - DS_BODY_INSET - 2.0, 0.0),
-        hex_dsp.f32_max(h_pt - DS_PAGE_CLIP_Y - DS_BODY_INSET - 1.5, 0.0),
+        hex.dsp.f32_max(w_pt - DS_SIDEBAR_W - DS_BODY_INSET - 2.0, 0.0),
+        hex.dsp.f32_max(h_pt - DS_PAGE_CLIP_Y - DS_BODY_INSET - 1.5, 0.0),
     )
 }
 
-/// Sidebar quick-search trigger ("Search settings  ⌘K") positioned under the traffic lights.
+/// Sidebar quick-search trigger ("Search  ⌘K") positioned under the traffic lights.
 @budget(max_heap_allocs: 0)
 priv fn sidebar_search_rect() -> ui.Rect {
     ui.Rect.new(DS_NAV_INSET, DS_NAV_SEARCH_Y, DS_SIDEBAR_W - DS_NAV_INSET * 2.0, DS_NAV_SEARCH_H)
@@ -112,6 +112,11 @@ priv fn sidebar_search_rect() -> ui.Rect {
 @budget(max_heap_allocs: 0)
 priv fn sidebar_row_rect(i: u64) -> ui.Rect {
     ui.Rect.new(DS_NAV_INSET, DS_NAV_TOP + i.to_f32() * DS_NAV_ROW_H, DS_SIDEBAR_W - DS_NAV_INSET * 2.0, DS_NAV_ROW_H)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sidebar_pill_rect(r: ui.Rect) -> ui.Rect {
+    ui.Rect.new(r.x, r.y + DS_NAV_ROW_GAP * 0.5, r.w, r.h - DS_NAV_ROW_GAP)
 }
 
 @budget(max_heap_allocs: 0)
@@ -185,7 +190,7 @@ priv fn draw_win_titlebar_brand(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>,
     }
     let brand = if st.app_name.len() > 0 { st.app_name } else { "Blood Hex" }
     let ink = if st.window_active { pal.label_secondary } else { pal.label_tertiary }
-    let max_w = hex_dsp.f32_max(min_f32(DS_SIDEBAR_W - tx - DS_SPACE_2, st.width - 148.0 - tx), 0.0)
+    let max_w = hex.dsp.f32_max(min_f32(DS_SIDEBAR_W - tx - DS_SPACE_2, st.width - 148.0 - tx), 0.0)
     if max_w > 0.0 {
         push_text(mut fb, mut tb, text_line(tx, cy, max_w, DS_FONT_SUB), full, brand, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, ink)
     }
@@ -196,7 +201,7 @@ priv fn draw_win_titlebar_brand(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>,
 @budget(max_heap_allocs: 0)
 priv fn sidebar_badge_w(label: str, p: KeycapPlatform) -> f32 {
     if p is .Mac { return 22.0 }
-    hex_dsp.f32_max(22.0, std.f32.ceil(approx_text_w(label, DS_FONT_MICRO) * 1.2) + 6.0)
+    hex.dsp.f32_max(22.0, std.f32.ceil(approx_text_w(label, DS_FONT_MICRO) * 1.2) + 6.0)
 }
 
 priv fn draw_sidebar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, full: ui.Rect, pal: Palette) {
@@ -213,7 +218,7 @@ priv fn draw_sidebar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Histor
     let find_w = sidebar_badge_w(find_hint, kp)
     let find_gap: f32 = if kp is .Mac { 1.0 } else { 4.0 }
     push_symbol(mut fb, mut tb, ui.Rect.new(sr.x + 9.0, scy - 6.0, 12.0, 12.0), full, "magnifyingglass", DS_FONT_MICRO, ICON_WEIGHT_MEDIUM, pal.label_secondary)
-    push_text(mut fb, mut tb, text_line(sr.x + 27.0, scy, sr.w - 35.0 - find_w - find_gap, DS_FONT_SUB), full, "Search settings", DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+    push_text(mut fb, mut tb, text_line(sr.x + 27.0, scy, sr.w - 35.0 - find_w - find_gap, DS_FONT_SUB), full, "Search", DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
     push_text(mut fb, mut tb, text_line(sr.x + sr.w - 8.0 - find_w, scy, find_w, DS_FONT_MICRO), full, find_hint, DS_FONT_MICRO, ui.FACE_MEDIUM, TEXT_ALIGN_RIGHT, pal.label_tertiary)
 
     for i in 0..WINDOW_TAB_COUNT {
@@ -222,14 +227,14 @@ priv fn draw_sidebar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Histor
         let selected = tab == st.tab
         let hot = !(st.pointer.on(r) is .Idle)
         if selected {
-            fill_rect(mut fb, r, full, DS_R_NAV_PILL, pal.sidebar_sel)
+            fill_rect(mut fb, sidebar_pill_rect(r), full, DS_R_NAV_PILL, pal.sidebar_sel)
         } else if hot {
-            fill_rect(mut fb, r, full, DS_R_NAV_PILL, pal.row_hover)
+            fill_rect(mut fb, sidebar_pill_rect(r), full, DS_R_NAV_PILL, pal.row_hover)
         }
         let glyph = ui.Rect.new(r.x + DS_NAV_TILE_X, r.y + (r.h - DS_TILE) * 0.5, DS_TILE, DS_TILE)
         let ink = if selected || hot { pal.label_primary } else { pal.label_secondary }
         let ic_col = if selected { pal.accent_ink } else if hot { pal.label_primary } else { pal.label_tertiary }
-        push_symbol(mut fb, mut tb, glyph, full, tab.symbol(), 13.0, ICON_WEIGHT_MEDIUM, ic_col)
+        push_symbol(mut fb, mut tb, glyph, full, mac_uninverted_symbol(tab.symbol(), st.system_dark), 13.0, ICON_WEIGHT_MEDIUM, ic_col)
         let tx = glyph.x + glyph.w + DS_SPACE_2
         let face = if selected { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
         push_text(mut fb, mut tb, text_line(tx, r.y + r.h * 0.5, r.x + r.w - tx - 6.0, DS_FONT_BODY), full, tab.title(), DS_FONT_BODY, face, TEXT_ALIGN_LEFT, ink)
@@ -257,7 +262,7 @@ priv fn draw_sidebar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Histor
     let cy2 = h_pt - DS_FOOTER_CY
     let cy1 = cy2 - DS_FOOTER_LINE
     let brand = if st.app_name.len() > 0 { st.app_name } else { "Blood Hex" }
-    push_text(mut fb, mut tb, text_line(fx, cy1, fw, DS_FONT_MICRO), full, "${brand}  ${format_sidebar_version(st.app_version)}", DS_FONT_MICRO, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_secondary)
+    push_text(mut fb, mut tb, text_line(fx, cy1, fw, DS_FONT_MICRO), full, "${brand} · ${format_sidebar_version(st.app_version)}", DS_FONT_MICRO, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_secondary)
     let credit = sidebar_credit_rect(h_pt)
     let cfx = st.pointer.on(credit)
     if !(cfx is .Idle) { fill_rect(mut fb, credit, full, DS_R_BADGE, pal.row_hover) }
@@ -276,14 +281,14 @@ priv fn draw_sidebar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Histor
 /// header accessory), capped at 210 pt and never negative in narrow windows.
 @budget(max_heap_allocs: 0)
 priv fn pane_header_title_w(title_x: f32, right_limit: f32) -> f32 {
-    hex_dsp.f32_max(min_f32(210.0, right_limit - title_x - DS_SPACE_2), 0.0)
+    hex.dsp.f32_max(min_f32(210.0, right_limit - title_x - DS_SPACE_2), 0.0)
 }
 
 /// Align the page title with the leading edge of the cards, keep it clear of the header
 /// accessories starting at `right_limit`, and rule the header bar cleanly.
 priv fn draw_pane_header_bounded(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, w_pt: f32, title_x: f32, right_limit: f32, full: ui.Rect, tab: WindowTab, pal: Palette) {
     push_text(mut fb, mut tb, text_line(title_x, DS_HEADER_CY, pane_header_title_w(title_x, right_limit), DS_FONT_TITLE), full, tab.title(), DS_FONT_TITLE, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
-    draw_hairline(mut fb, DS_SIDEBAR_W + 0.5, DS_PAGE_CLIP_Y, hex_dsp.f32_max(w_pt - DS_SIDEBAR_W - DS_BODY_INSET - 1.0, 0.0), full, pal.split_divider)
+    draw_hairline(mut fb, DS_SIDEBAR_W + 0.5, DS_PAGE_CLIP_Y, hex.dsp.f32_max(w_pt - DS_SIDEBAR_W - DS_BODY_INSET - 1.0, 0.0), full, pal.split_divider)
 }
 
 /// Page title at `title_x`, bounded by the page column's trailing edge.
@@ -300,7 +305,7 @@ priv fn draw_empty_state(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, area: 
     let badge = ui.Rect.new(area.x + (area.w - 48.0) * 0.5, cy - 64.0, 48.0, 48.0)
     fb.quads.push(ui.engine.quad(badge, clip, ui.engine.QUAD_RECT, 0u32, 12.0, 1.0, pal.group_bg, pal.group_border, 0.0, 0.0, 0.0, 1.0))
     push_symbol(mut fb, mut tb, ui.Rect.new(badge.x + 13.0, badge.y + 13.0, 22.0, 22.0), clip, symbol, 19.0, ICON_WEIGHT_REGULAR, pal.label_secondary)
-    let text_w = hex_dsp.f32_max(area.w - DS_SPACE_5 * 2.0, 0.0)
+    let text_w = hex.dsp.f32_max(area.w - DS_SPACE_5 * 2.0, 0.0)
     push_text(mut fb, mut tb, ui.Rect.new(area.x + DS_SPACE_5, cy, text_w, 20.0), clip, headline, DS_FONT_EMPTY, ui.FACE_SEMIBOLD, TEXT_ALIGN_CENTER, pal.label_primary)
     push_text(mut fb, mut tb, ui.Rect.new(area.x + DS_SPACE_5, cy + DS_SPACE_6, text_w, 16.0), clip, detail, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_secondary)
 }
@@ -325,10 +330,11 @@ priv fn build_companion_frame(
     fb.clear()
     tb.clear()
     let full = ui.Rect.new(0.0, 0.0, st.width, st.height)
-    // On live Windows 11 DirectComposition surfaces, keep the outer backdrop clear so DWM
-    // DWMSBT_MAINWINDOW Mica shows through the sidebar and 36 pt titlebar strip while the inset
-    // content sheet stays 100% opaque for ClearType. Headless renders (st.opaque_sidebar) and
-    // non-Windows hosts keep the opaque stand-in.
+    // On live Windows 11 22H2+ DirectComposition surfaces with Mica active at >= 150% DPI, keep the
+    // outer backdrop clear so DWM DWMSBT_MAINWINDOW shows through the sidebar and 36 pt titlebar
+    // strip while the inset content sheet stays 100% opaque for ClearType. Windows 10 / pre-22621
+    // (plus transparency-off, high-contrast, and < 150% DPI), headless renders (st.opaque_sidebar),
+    // and non-Windows hosts paint the opaque stand-in.
     let pal = companion_palette(st)
     if !std.os.windows() || st.opaque_sidebar {
         fill_rect(mut fb, full, full, 0.0, pal.vibrancy_standin)
@@ -360,10 +366,10 @@ priv fn build_companion_frame(
         WindowTab.Meetings => draw_meetings_pane(mut fb, mut tb, st, snap, now_ms, full, pal)
         WindowTab.Captures => {
             draw_pane_header(mut fb, mut tb, st.width, full, WindowTab.Captures, pal)
-            draw_captures_pane(mut fb, mut tb, st.width, st.page_scroll, st.pointer, st.captures, page_clip(st.width, st.height), pal)
+            draw_captures_pane_focused(mut fb, mut tb, st.width, st.page_scroll, st.pointer, st.captures, st.blink.focus(st.editing()), page_clip(st.width, st.height), pal)
             draw_annot_ui(mut fb, mut tb, st, page_clip(st.width, st.height), pal)
         }
-        WindowTab.Modes => draw_modes_pane(mut fb, mut tb, st.width, st.height, st.page_scroll, st.window_active, st.blink, st.pointer, st.status_note, st.modes, full, pal)
+        WindowTab.Modes => draw_modes_pane(mut fb, mut tb, ModesPaneFrame { width: st.width, height: st.height, scroll_y: st.page_scroll, window_active: st.window_active, blink: st.blink, pointer: st.pointer }, st.status_note, st.modes, full, pal)
         WindowTab.Labs => draw_labs_pane(mut fb, mut tb, st, snap, full, pal)
     }
     // Crisp 0.5 pt border around the inset content sheet so scrolled cards stay cleanly framed.
@@ -379,8 +385,12 @@ priv fn build_companion_frame(
         draw_drop_overlay(mut fb, mut tb, st.width, st.height, pal)
     } else if st.shortcuts.open {
         draw_shortcuts_sheet(mut fb, mut tb, st, snap, full, pal)
-    } else {
+    } else if st.find.open {
         draw_find_popover(mut fb, mut tb, st, full, pal)
+    } else if capture_settings_popup_shown(st) {
+        draw_capture_settings_popup_overlay(mut fb, mut tb, st, full, pal)
+    } else {
+        draw_mic_backup_menu_overlay(mut fb, mut tb, st, snap, anim, full, pal)
     }
     promote_frame_overlay(mut fb, ov_q, ov_r, ov_i, ov_m, ov_s, ov_t)
 }

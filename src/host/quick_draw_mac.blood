@@ -3,13 +3,13 @@ namespace hex
 
 /// Tells the next capture bar which edge the dictation HUD uses (`0` = decide per display, `1` = top, `2` = bottom)
 /// and whether its pencil is on.
-priv fn host_picker_prefs(edge: u64, pencil: bool) needs { hex_host.StatusHost } {
-    let _ = hex_host.StatusHost.picker_prefs(edge, if pencil { 1u64 } else { 0u64 })
+priv fn host_picker_prefs(edge: u64, pencil: bool) needs { hex.host.StatusHost } {
+    let _ = hex.host.StatusHost.picker_prefs(edge, if pencil { 1u64 } else { 0u64 })
 }
 
 /// The bar's pencil as last toggled, or `.None` before any bar was told about it.
-priv fn host_picker_pencil() -> Option<bool> needs { hex_host.StatusHost } {
-    match hex_host.StatusHost.picker_pencil() {
+priv fn host_picker_pencil() -> Option<bool> needs { hex.host.StatusHost } {
+    match hex.host.StatusHost.picker_pencil() {
         1 => .Some(false)
         2 => .Some(true)
         _ => .None
@@ -17,23 +17,23 @@ priv fn host_picker_pencil() -> Option<bool> needs { hex_host.StatusHost } {
 }
 
 /// Opens quick draw on the shot just captured with `quick_draw: true`. `kept` says the original is already at `path`.
-priv fn host_quick_draw_open(path: str, kept: bool) -> bool needs { hex_host.StatusHost } {
+priv fn host_quick_draw_open(path: str, kept: bool) -> bool needs { hex.host.StatusHost } {
     let pb = std.bytes.of_str(path)
-    hex_host.StatusHost.quick_draw_open(pb.view_of(), if kept { 1u64 } else { 0u64 }) != 0
+    hex.host.StatusHost.quick_draw_open(pb.view_of(), if kept { 1u64 } else { 0u64 }) != 0
 }
 
 /// `(1, edited copy)` after a save, `(2, original or "")` after a close, or `(0, "")`.
-priv fn host_quick_draw_poll() -> (u64, str) needs { hex_host.StatusHost } {
+priv fn host_quick_draw_poll() -> (u64, str) needs { hex.host.StatusHost } {
     provide { Arena } {
         let act: [u64] = std.slice.new<u64>(1, 0u64)
         let buf: [u8] = std.slice.new<u8>(4096, 0u8)
-        let raw_n = hex_host.StatusHost.quick_draw_poll(mut act, mut buf)
+        let raw_n = hex.host.StatusHost.quick_draw_poll(mut act, mut buf)
         let n = if raw_n > buf.len() { buf.len() } else { raw_n }
         if act[0] == 0 { return (0u64, "") }
-        (act[0], hex_host.slice_to_str_exact(buf, n) ?? "")
+        (act[0], hex.host.slice_to_str_exact(buf, n) ?? "")
     }
 }
 
-priv fn host_quick_draw_close_all() needs { hex_host.StatusHost } {
-    let _ = hex_host.StatusHost.quick_draw_close_all()
+priv fn host_quick_draw_close_all() needs { hex.host.StatusHost } {
+    let _ = hex.host.StatusHost.quick_draw_close_all()
 }

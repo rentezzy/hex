@@ -4,12 +4,12 @@ namespace hex
 
 /// What has happened on the page.
 @derive(Copy, Eq, Show)
-priv enum OnbTwist { None, Failed, Stalled, Denied, Asked, Stale, Granted, Here, Pick, Login, Play, Keep, Tap, Turn }
+priv enum OnbTwist { Plain, Failed, Stalled, Denied, Asked, Stale, Granted, Here, Pick, Login, Play, Keep, Tap, Turn }
 
 @derive(Copy)
 priv struct OnbShot {
     page: OnbPage = OnbPage.Setup
-    twist: OnbTwist = OnbTwist.None
+    twist: OnbTwist = OnbTwist.Plain
     /// Seconds into the page, or since what happened on it; below zero is once it has settled.
     at: f32 = -1.0
 }
@@ -189,5 +189,5 @@ priv fn OnbStage.run(mut g: OnbStage, until: f32, fetching: bool, twist: OnbTwis
         let voice = if plays { g.game.rehearse(g.now(), twist is .Keep) } else { 0.0 }
         let _ = g.step(dt, fetching, voice)
     }
-    let _ = g.step(hex_dsp.f32_max(until - g.now(), 0.0), fetching, 0.0)
+    let _ = g.step(hex.dsp.f32_max(until - g.now(), 0.0), fetching, 0.0)
 }

@@ -201,7 +201,7 @@ pub fn AnnotTextArea.height(a: AnnotTextArea) -> f32 {
 }
 
 pub fn AnnotTextArea.scroll_to(mut a: AnnotTextArea, y: f32, view_h: f32) {
-    a.scroll = hex_dsp.f32_clamp(y, 0.0, hex_dsp.f32_max(a.height() - view_h, 0.0))
+    a.scroll = hex.dsp.f32_clamp(y, 0.0, hex.dsp.f32_max(a.height() - view_h, 0.0))
 }
 
 /// Shows the caret after an edit or a move. Scrolling by hand leaves it where it is.
@@ -230,7 +230,7 @@ pub fn AnnotTextArea.on_line(a: AnnotTextArea, i: u64, x: f32) -> u64 {
 
 pub fn AnnotTextArea.hit(a: AnnotTextArea, x: f32, y: f32) -> u64 {
     if a.lines.len() == 0 || a.marked.len() > 0 { return a.caret }
-    let row = std.f32.floor(hex_dsp.f32_max(y + a.scroll, 0.0) / ATA_LINE_H).to_u64()
+    let row = std.f32.floor(hex.dsp.f32_max(y + a.scroll, 0.0) / ATA_LINE_H).to_u64()
     a.on_line(if row < a.lines.len() { row } else { a.lines.len() - 1 }, x)
 }
 

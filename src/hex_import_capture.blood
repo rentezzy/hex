@@ -1,0 +1,753 @@
+/// Read-only Rust Hex `settings.json` importer for `screenshots.*` and
+/// `capture.show_overlays_in_recordings`. Validates/clamps untrusted values,
+/// ignores unknown or missing keys, and uses first-seen semantics per key.
+/// Every imported key is routed through `HexImportCaptureScalar` so parsing,
+/// SQLite persistence, and live in-memory sync stay exhaustive and cannot drift.
+namespace hex
+
+@derive(Eq, Show)
+priv enum HexImportedFolder {
+    Absent
+    Default
+    Custom(str)
+}
+
+priv struct HexImportedCapture {
+    format: Option<CaptureFormat> = .None
+    jpeg_quality: Option<u64> = .None
+    freeze_screen: Option<bool> = .None
+    timer_seconds: Option<u64> = .None
+    scale_1x: Option<bool> = .None
+    save_file: Option<bool> = .None
+    copy_file: Option<bool> = .None
+    quick_access: Option<bool> = .None
+    folder: HexImportedFolder = .Absent
+    stack_corner: Option<CapsuleCorner> = .None
+    auto_close: Option<bool> = .None
+    confirm_delete: Option<bool> = .None
+    record_mic: Option<bool> = .None
+    record_mic_device: Option<str> = .None
+    record_mic_name: Option<str> = .None
+    record_sys_audio: Option<bool> = .None
+    record_codec: Option<RecordCodec> = .None
+    frame_rate: Option<u64> = .None
+    max_resolution: Option<u64> = .None
+    record_save_file: Option<bool> = .None
+    record_copy_file: Option<bool> = .None
+    record_quick_access: Option<bool> = .None
+    record_open_editor: Option<bool> = .None
+    destination: Option<ScreenshotDestination> = .None
+    image_1x: Option<bool> = .None
+    copy_only: Option<bool> = .None
+    export_size: Option<ExportSize> = .None
+    export_folder: HexImportedFolder = .Absent
+    window_wallpaper: Option<bool> = .None
+    window_padding: Option<u64> = .None
+    window_shadow: Option<bool> = .None
+    cursor_info: Option<bool> = .None
+    hide_desktop_icons: Option<bool> = .None
+    toolbar_position: Option<CaptureToolbarPos> = .None
+    stack_order: Option<CaptureStackOrder> = .None
+    copy_closes: Option<bool> = .None
+    dismiss_hint_shown: Option<bool> = .None
+    intro_seen: Option<bool> = .None
+    history_enabled: Option<bool> = .None
+    history_days: Option<u64> = .None
+    record_quality: Option<u64> = .None
+    record_kind: Option<RecordKind> = .None
+    record_camera: Option<str> = .None
+    record_camera_frame: Option<RecordCameraFrame> = .None
+    show_clicks: Option<bool> = .None
+    show_shortcuts: Option<bool> = .None
+    show_overlays_in_recordings: Option<bool> = .None
+    toolbar_hotkey: HexImportedOptionalHotkey = .Absent
+    area_hotkey: HexImportedOptionalHotkey = .Absent
+    window_hotkey: HexImportedOptionalHotkey = .Absent
+    screen_hotkey: HexImportedOptionalHotkey = .Absent
+    text_hotkey: HexImportedOptionalHotkey = .Absent
+    history_hotkey: HexImportedOptionalHotkey = .Absent
+    record_hotkey: HexImportedOptionalHotkey = .Absent
+}
+
+@derive(Copy, Eq, Show)
+priv enum HexImportCaptureScalar {
+    Format
+    JpegQuality
+    FreezeScreen
+    TimerSeconds
+    Scale1x
+    SaveFile
+    CopyFile
+    QuickAccess
+    Folder
+    StackCorner
+    AutoClose
+    ConfirmDelete
+    RecordMic
+    RecordSysAudio
+    RecordCodec
+    FrameRate
+    MaxResolution
+    RecordSaveFile
+    RecordCopyFile
+    RecordQuickAccess
+    RecordOpenEditor
+    Destination
+    Image1x
+    CopyOnly
+    ExportSize
+    ExportFolder
+    WindowWallpaper
+    WindowPadding
+    WindowShadow
+    CursorInfo
+    HideDesktopIcons
+    ToolbarPosition
+    StackOrder
+    CopyCloses
+    DismissHintShown
+    IntroSeen
+    HistoryEnabled
+    HistoryDays
+    RecordQuality
+    RecordKind
+    RecordCamera
+    RecordCameraFrame
+    ShowClicks
+    ShowShortcuts
+    ShowOverlaysInRecordings
+    ToolbarHotkey
+    AreaHotkey
+    WindowHotkey
+    ScreenHotkey
+    TextHotkey
+    HistoryHotkey
+    RecordHotkey
+}
+
+priv const HIMP_CAPTURE_SCALAR_COUNT: u64 = 52
+
+/// Single registry of imported capture keys (51 `screenshots.*` + `capture.show_overlays_in_recordings`).
+/// `himp_parse_screenshots_obj` indexes its first-seen table by position in this array.
+priv const HIMP_ALL_CAPTURE_SCALARS: [HexImportCaptureScalar; 52] = [
+    .Format, .JpegQuality, .FreezeScreen, .TimerSeconds,
+    .Scale1x, .SaveFile, .CopyFile, .QuickAccess,
+    .Folder, .StackCorner, .AutoClose, .ConfirmDelete,
+    .RecordMic, .RecordSysAudio, .RecordCodec, .FrameRate,
+    .MaxResolution, .RecordSaveFile, .RecordCopyFile, .RecordQuickAccess,
+    .RecordOpenEditor, .Destination, .Image1x, .CopyOnly,
+    .ExportSize, .ExportFolder, .WindowWallpaper, .WindowPadding,
+    .WindowShadow, .CursorInfo, .HideDesktopIcons, .ToolbarPosition,
+    .StackOrder, .CopyCloses, .DismissHintShown, .IntroSeen,
+    .HistoryEnabled, .HistoryDays, .RecordQuality, .RecordKind,
+    .RecordCamera, .RecordCameraFrame, .ShowClicks, .ShowShortcuts,
+    .ShowOverlaysInRecordings, .ToolbarHotkey, .AreaHotkey, .WindowHotkey,
+    .ScreenHotkey, .TextHotkey, .HistoryHotkey, .RecordHotkey,
+]
+
+/// Returns `(screenshots_json_key, sqlite_setting_key)` for `field`.
+/// An empty `screenshots_json_key` marks a field read from `capture.*` instead of `screenshots.*`.
+@budget(max_heap_allocs: 0)
+priv fn himp_cap_scalar_keys(field: HexImportCaptureScalar) -> (str, str) {
+    match field {
+        .Format => ("format", "capture_format")
+        .JpegQuality => ("jpeg_quality", "capture_jpeg_quality")
+        .FreezeScreen => ("freeze_screen", "capture_freeze_screen")
+        .TimerSeconds => ("timer_seconds", "capture_timer_seconds")
+        .Scale1x => ("scale_to_1x", "capture_scale_1x")
+        .SaveFile => ("save_file", "capture_save_file")
+        .CopyFile => ("copy_file", "capture_copy_file")
+        .QuickAccess => ("quick_access", "capture_quick_access")
+        .Folder => ("folder", "capture_folder")
+        .StackCorner => ("stack_corner", "capture_stack_corner")
+        .AutoClose => ("auto_close", "screenshot_auto_close")
+        .ConfirmDelete => ("confirm_delete", "confirm_quick_access_delete")
+        .RecordMic => ("record_microphone", "capture_record_mic")
+        .RecordSysAudio => ("record_system_audio", "capture_record_sys_audio")
+        .RecordCodec => ("record_codec", "capture_record_codec")
+        .FrameRate => ("frame_rate", "capture_frame_rate")
+        .MaxResolution => ("max_resolution", "capture_max_resolution")
+        .RecordSaveFile => ("record_save_file", "capture_record_save_file")
+        .RecordCopyFile => ("record_copy_file", "capture_record_copy_file")
+        .RecordQuickAccess => ("record_quick_access", "capture_record_quick_access")
+        .RecordOpenEditor => ("record_open_editor", "capture_record_open_editor")
+        .Destination => ("destination", "capture_destination")
+        .Image1x => ("image_1x", "capture_image_1x")
+        .CopyOnly => ("copy_only", "capture_copy_only")
+        .ExportSize => ("export_size", "capture_export_size")
+        .ExportFolder => ("export_folder", "capture_export_folder")
+        .WindowWallpaper => ("window_wallpaper", "capture_window_wallpaper")
+        .WindowPadding => ("window_padding", "capture_window_padding")
+        .WindowShadow => ("window_shadow", "capture_window_shadow")
+        .CursorInfo => ("cursor_info", "capture_cursor_info")
+        .HideDesktopIcons => ("hide_desktop_icons", "capture_hide_desktop_icons")
+        .ToolbarPosition => ("toolbar_position", "capture_toolbar_position")
+        .StackOrder => ("stack_order", "capture_stack_order")
+        .CopyCloses => ("copy_closes", "capture_copy_closes")
+        .DismissHintShown => ("dismiss_hint_shown", "capture_dismiss_hint_shown")
+        .IntroSeen => ("intro_seen", "capture_intro_seen")
+        .HistoryEnabled => ("history_enabled", "capture_history_enabled")
+        .HistoryDays => ("history_days", "capture_history_days")
+        .RecordQuality => ("quality", "capture_record_quality")
+        .RecordKind => ("record_kind", "capture_record_kind")
+        .RecordCamera => ("record_camera", "capture_record_camera")
+        .RecordCameraFrame => ("record_camera_frame", "capture_record_camera_frame")
+        .ShowClicks => ("show_clicks", "capture_show_clicks")
+        .ShowShortcuts => ("show_shortcuts", "capture_show_shortcuts")
+        .ShowOverlaysInRecordings => ("", "capture_show_overlays_in_recordings")
+        .ToolbarHotkey => ("hotkey", "capture_toolbar_hotkey")
+        .AreaHotkey => ("area_hotkey", "capture_area_hotkey")
+        .WindowHotkey => ("window_hotkey", "capture_window_hotkey")
+        .ScreenHotkey => ("screen_hotkey", "capture_screen_hotkey")
+        .TextHotkey => ("text_hotkey", "capture_text_hotkey")
+        .HistoryHotkey => ("history_hotkey", "capture_history_hotkey")
+        .RecordHotkey => ("record_hotkey", "capture_record_hotkey")
+    }
+}
+
+priv fn himp_as_u64(val: std.json.Cursor) -> Option<u64> {
+    try { .Some(val.as_u64()?) } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn himp_parse_cap_format(val: std.json.Cursor) -> Option<CaptureFormat> {
+    let .Some(s) = himp_as_str(val) else { return .None }
+    match std.text.lower(s.trim()) {
+        "png" => .Some(.Png)
+        "jpeg" | "jpg" => .Some(.Jpeg)
+        _ => .None
+    }
+}
+
+priv fn himp_parse_cap_codec(val: std.json.Cursor) -> Option<RecordCodec> {
+    let .Some(s) = himp_as_str(val) else { return .None }
+    match std.text.lower(s.trim()) {
+        "h264" => .Some(.H264)
+        "hevc" => .Some(.Hevc)
+        _ => .None
+    }
+}
+
+priv fn himp_parse_cap_corner(val: std.json.Cursor) -> Option<CapsuleCorner> {
+    let .Some(s) = himp_as_str(val) else { return .None }
+    match std.text.lower(s.trim()) {
+        "bottom_left" | "bottom-left" => .Some(.BottomLeft)
+        "bottom_right" | "bottom-right" => .Some(.BottomRight)
+        "top_left" | "top-left" => .Some(.TopLeft)
+        "top_right" | "top-right" => .Some(.TopRight)
+        _ => .None
+    }
+}
+
+priv fn himp_parse_cap_max_res(val: std.json.Cursor) -> Option<u64> {
+    let .Some(s) = himp_as_str(val) else { return .None }
+    match std.text.lower(s.trim()) {
+        "original" => .Some(0u64)
+        "720p" => .Some(720u64)
+        "1080p" => .Some(1080u64)
+        "1440p" => .Some(1440u64)
+        _ => .None
+    }
+}
+
+priv fn himp_parse_cap_jpeg_quality(val: std.json.Cursor) -> Option<u64> {
+    let .Some(v) = himp_as_u64(val) else { return .None }
+    .Some(std.num.clamp(v, 1u64, 100u64))
+}
+
+priv fn himp_parse_cap_timer(val: std.json.Cursor) -> Option<u64> {
+    let .Some(v) = himp_as_u64(val) else { return .None }
+    match v {
+        0 | 2 | 3 | 5 | 10 => .Some(v)
+        _ => .None
+    }
+}
+
+priv fn himp_parse_cap_fps(val: std.json.Cursor) -> Option<u64> {
+    let .Some(v) = himp_as_u64(val) else { return .None }
+    match v {
+        24 | 30 | 60 => .Some(v)
+        _ => .None
+    }
+}
+
+priv fn himp_parse_cap_quality(val: std.json.Cursor) -> Option<u64> {
+    let .Some(s) = himp_as_str(val) else { return .None }
+    match std.text.lower(s.trim()) {
+        "max" => .Some(2u64)
+        "high" => .Some(1u64)
+        "standard" | "medium" | "low" => .Some(0u64)
+        _ => .None
+    }
+}
+
+priv fn himp_parse_cap_window_padding(val: std.json.Cursor) -> Option<u64> {
+    let .Some(v) = himp_as_u64(val) else { return .None }
+    .Some(std.num.min(v, 128u64))
+}
+
+priv fn himp_parse_cap_history_days(val: std.json.Cursor) -> Option<u64> {
+    let .Some(v) = himp_as_u64(val) else { return .None }
+    match v {
+        1 | 3 | 7 | 30 => .Some(v)
+        _ => .None
+    }
+}
+
+priv fn himp_has_ascii_ctrl(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 0x20u8 || b == 0x7fu8 { return true }
+    }
+    false
+}
+
+/// Rust Hex stores `screenshots.record_microphone` as `"none"`, `"default"`, or an input device name.
+/// A device name is kept without a UID until `himp_sync_live_capture` or the Recording HUD resolves it.
+priv fn himp_parse_cap_record_mic(val: std.json.Cursor, mut out: HexImportedCapture) {
+    let .Some(s) = himp_as_str(val) else { return }
+    let t = s.trim()
+    if t.len() == 0 || t.len() > 256 || himp_has_ascii_ctrl(t) { return }
+    let low = std.text.lower(t)
+    if low == "none" {
+        out.record_mic = .Some(false)
+        return
+    }
+    let name: str = if low == "default" { "" } else { t.clone() }
+    out.record_mic = .Some(true)
+    out.record_mic_device = .Some("")
+    out.record_mic_name = .Some(name)
+}
+
+priv fn himp_parse_cap_folder(val: std.json.Cursor) -> HexImportedFolder fails { std.json.Bad } {
+    if val.kind()? is .Null { return .Default }
+    let .Some(s) = himp_as_str(val) else { return .Absent }
+    if s.trim().len() == 0 { return .Default }
+    match capture_validate_folder(s) {
+        .Some(clean) => .Custom(clean)
+        .None => .Absent
+    }
+}
+
+priv fn himp_parse_cap_hotkey(
+    val: std.json.Cursor,
+    label: str,
+    move on_null: HexImportedOptionalHotkey,
+    mut skipped: Vec<str>,
+) -> HexImportedOptionalHotkey fails { std.json.Bad } {
+    if val.kind()? is .Null { return on_null }
+    if himp_parse_hotkey_binding(val)? is .Some(raw_b) {
+        let cand = raw_b
+        cand.mode = .Tap
+        if parse_optional_hotkey_setting(cand.slug()) is .Some(valid) {
+            return .Bound(valid)
+        }
+    }
+    himp_push_skipped(mut skipped, label)
+    .Absent
+}
+
+priv fn himp_parse_cap_scalar(
+    field: HexImportCaptureScalar,
+    val: std.json.Cursor,
+    mut out: HexImportedCapture,
+    mut skipped: Vec<str>,
+) fails { std.json.Bad } {
+    match field {
+        .Format => { out.format = himp_parse_cap_format(val) }
+        .JpegQuality => { out.jpeg_quality = himp_parse_cap_jpeg_quality(val) }
+        .FreezeScreen => { out.freeze_screen = himp_as_bool(val) }
+        .TimerSeconds => { out.timer_seconds = himp_parse_cap_timer(val) }
+        .Scale1x => { out.scale_1x = himp_as_bool(val) }
+        .SaveFile => { out.save_file = himp_as_bool(val) }
+        .CopyFile => { out.copy_file = himp_as_bool(val) }
+        .QuickAccess => { out.quick_access = himp_as_bool(val) }
+        .Folder => { out.folder = himp_parse_cap_folder(val)? }
+        .StackCorner => { out.stack_corner = himp_parse_cap_corner(val) }
+        .AutoClose => { out.auto_close = himp_as_bool(val) }
+        .ConfirmDelete => { out.confirm_delete = himp_as_bool(val) }
+        .RecordMic => himp_parse_cap_record_mic(val, mut out)
+        .RecordSysAudio => { out.record_sys_audio = himp_as_bool(val) }
+        .RecordCodec => { out.record_codec = himp_parse_cap_codec(val) }
+        .FrameRate => { out.frame_rate = himp_parse_cap_fps(val) }
+        .MaxResolution => { out.max_resolution = himp_parse_cap_max_res(val) }
+        .RecordSaveFile => { out.record_save_file = himp_as_bool(val) }
+        .RecordCopyFile => { out.record_copy_file = himp_as_bool(val) }
+        .RecordQuickAccess => { out.record_quick_access = himp_as_bool(val) }
+        .RecordOpenEditor => { out.record_open_editor = himp_as_bool(val) }
+        .Destination => { out.destination = if himp_as_str(val) is .Some(s) { ScreenshotDestination.try_from_slug(s) } else { .None } }
+        .Image1x => { out.image_1x = himp_as_bool(val) }
+        .CopyOnly => { out.copy_only = himp_as_bool(val) }
+        .ExportSize => { out.export_size = if himp_as_str(val) is .Some(s) { ExportSize.try_from_slug(s) } else { .None } }
+        .ExportFolder => { out.export_folder = himp_parse_cap_folder(val)? }
+        .WindowWallpaper => { out.window_wallpaper = himp_as_bool(val) }
+        .WindowPadding => { out.window_padding = himp_parse_cap_window_padding(val) }
+        .WindowShadow => { out.window_shadow = himp_as_bool(val) }
+        .CursorInfo => { out.cursor_info = himp_as_bool(val) }
+        .HideDesktopIcons => { out.hide_desktop_icons = himp_as_bool(val) }
+        .ToolbarPosition => { out.toolbar_position = if himp_as_str(val) is .Some(s) { cap_try_parse_toolbar_position(s) } else { .None } }
+        .StackOrder => { out.stack_order = if himp_as_str(val) is .Some(s) { cap_try_parse_stack_order(s) } else { .None } }
+        .CopyCloses => { out.copy_closes = himp_as_bool(val) }
+        .DismissHintShown => { out.dismiss_hint_shown = himp_as_bool(val) }
+        .IntroSeen => { out.intro_seen = himp_as_bool(val) }
+        .HistoryEnabled => { out.history_enabled = himp_as_bool(val) }
+        .HistoryDays => { out.history_days = himp_parse_cap_history_days(val) }
+        .RecordQuality => { out.record_quality = himp_parse_cap_quality(val) }
+        .RecordKind => { out.record_kind = if himp_as_str(val) is .Some(s) { RecordKind.try_from_slug(s) } else { .None } }
+        .RecordCamera => { out.record_camera = if himp_as_str(val) is .Some(s) { cap_canonical_record_camera(s) } else { .None } }
+        .RecordCameraFrame => { out.record_camera_frame = if himp_as_str(val) is .Some(s) { RecordCameraFrame.try_from_slug(s) } else { .None } }
+        .ShowClicks => { out.show_clicks = himp_as_bool(val) }
+        .ShowShortcuts => { out.show_shortcuts = himp_as_bool(val) }
+        .ShowOverlaysInRecordings => { out.show_overlays_in_recordings = himp_as_bool(val) }
+        .ToolbarHotkey => { out.toolbar_hotkey = himp_parse_cap_hotkey(val, "screenshots.hotkey", .Absent, mut skipped)? }
+        .AreaHotkey => { out.area_hotkey = himp_parse_cap_hotkey(val, "screenshots.area_hotkey", .Disabled, mut skipped)? }
+        .WindowHotkey => { out.window_hotkey = himp_parse_cap_hotkey(val, "screenshots.window_hotkey", .Disabled, mut skipped)? }
+        .ScreenHotkey => { out.screen_hotkey = himp_parse_cap_hotkey(val, "screenshots.screen_hotkey", .Disabled, mut skipped)? }
+        .TextHotkey => { out.text_hotkey = himp_parse_cap_hotkey(val, "screenshots.text_hotkey", .Disabled, mut skipped)? }
+        .HistoryHotkey => { out.history_hotkey = himp_parse_cap_hotkey(val, "screenshots.history_hotkey", .Disabled, mut skipped)? }
+        .RecordHotkey => { out.record_hotkey = himp_parse_cap_hotkey(val, "screenshots.record_hotkey", .Disabled, mut skipped)? }
+    }
+}
+
+priv fn himp_parse_screenshots_obj(val: std.json.Cursor, mut out: HexImportedCapture, mut skipped: Vec<str>) fails { std.json.Bad } {
+    if !(val.kind()? is .Object) { return }
+    let cur = val
+    let seen: [bool; 52] = [false; 52]
+    loop {
+        let .Some(f) = cur.next_field()? else { break }
+        for i in 0..HIMP_ALL_CAPTURE_SCALARS.len() {
+            let field = HIMP_ALL_CAPTURE_SCALARS[i]
+            let (jkey, _) = himp_cap_scalar_keys(field)
+            if jkey.len() > 0 && f.key_eq(jkey) {
+                if !seen[i] {
+                    seen[i] = true
+                    himp_parse_cap_scalar(field, f.value, mut out, mut skipped)?
+                }
+                break
+            }
+        }
+    }
+}
+
+priv fn himp_apply_opt_hotkey(
+    hk: HexImportedOptionalHotkey,
+    key: str,
+    mut db: bsqlite.Database,
+    mut res: HexImportApplied,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    match hk {
+        .Absent => ()
+        .Disabled => himp_set_setting(mut db, mut res, key, "none")?
+        .Bound(b) => {
+            if parse_optional_hotkey_setting(b.slug()) is .Some(valid) {
+                himp_set_setting(mut db, mut res, key, valid.slug())?
+            }
+        }
+    }
+}
+
+priv fn himp_apply_cap_folder(
+    folder: HexImportedFolder,
+    key: str,
+    mut db: bsqlite.Database,
+    mut res: HexImportApplied,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    match folder {
+        .Absent => ()
+        .Default => himp_set_setting(mut db, mut res, key, "")?
+        .Custom(path) => {
+            if capture_validate_folder(path) is .Some(clean) {
+                himp_set_setting(mut db, mut res, key, clean)?
+            }
+        }
+    }
+}
+
+priv fn himp_apply_cap_scalar(
+    field: HexImportCaptureScalar,
+    c: HexImportedCapture,
+    mut db: bsqlite.Database,
+    mut res: HexImportApplied,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let (_, key) = himp_cap_scalar_keys(field)
+    match field {
+        .Format => { if c.format is .Some(v) { himp_set_setting(mut db, mut res, key, v.slug())? } }
+        .JpegQuality => { if c.jpeg_quality is .Some(v) { himp_set_setting(mut db, mut res, key, "${v}")? } }
+        .FreezeScreen => { if c.freeze_screen is .Some(v) { himp_set_setting(mut db, mut res, key, cap_bool_setting_str(v))? } }
+        .TimerSeconds => { if c.timer_seconds is .Some(v) { himp_set_setting(mut db, mut res, key, "${v}")? } }
+        .Scale1x => { if c.scale_1x is .Some(v) { himp_set_setting(mut db, mut res, key, cap_bool_setting_str(v))? } }
+        .SaveFile => { if c.save_file is .Some(v) { himp_set_setting(mut db, mut res, key, cap_bool_setting_str(v))? } }
+        .CopyFile => { if c.copy_file is .Some(v) { himp_set_setting(mut db, mut res, key, cap_bool_setting_str(v))? } }
+        .QuickAccess => { if c.quick_access is .Some(v) { himp_set_setting(mut db, mut res, key, cap_bool_setting_str(v))? } }
+        .Folder => himp_apply_cap_folder(c.folder, key, mut db, mut res)?
+        .StackCorner => { if c.stack_corner is .Some(v) { himp_set_setting(mut db, mut res, key, v.slug())? } }
+        .AutoClose => { if c.auto_close is .Some(v) { himp_set_setting(mut db, mut res, key, bool_setting_val(v))? } }
+        .ConfirmDelete => { if c.confirm_delete is .Some(v) { himp_set_setting(mut db, mut res, key, bool_setting_val(v))? } }
+        .RecordMic => {
+            if c.record_mic is .Some(v) { himp_set_setting(mut db, mut res, key, cap_bool_setting_str(v))? }
+            // Companion keys of the same `record_microphone` value, so they are not counted again.
+            if c.record_mic_device is .Some(v) { history_set_setting(mut db, "capture_record_mic_device", v)? }
+            if c.record_mic_name is .Some(v) { history_set_setting(mut db, "capture_record_mic_name", v)? }
+        }
+        .RecordSysAudio => { if c.record_sys_audio is .Some(v) { himp_set_setting(mut db, mut res, key, cap_bool_setting_str(v))? } }
+        .RecordCodec => { if c.record_codec is .Some(v) { himp_set_setting(mut db, mut res, key, v.slug())? } }
+        .FrameRate => { if c.frame_rate is .Some(v) { himp_set_setting(mut db, mut res, key, "${v}")? } }
+        .MaxResolution => { if c.max_resolution is .Some(v) { himp_set_setting(mut db, mut res, key, "${v}")? } }
+        .RecordSaveFile => { if c.record_save_file is .Some(v) { himp_set_setting(mut db, mut res, key, cap_bool_setting_str(v))? } }
+        .RecordCopyFile => { if c.record_copy_file is .Some(v) { himp_set_setting(mut db, mut res, key, cap_bool_setting_str(v))? } }
+        .RecordQuickAccess => { if c.record_quick_access is .Some(v) { himp_set_setting(mut db, mut res, key, cap_bool_setting_str(v))? } }
+        .RecordOpenEditor => { if c.record_open_editor is .Some(v) { himp_set_setting(mut db, mut res, key, cap_bool_setting_str(v))? } }
+        .Destination => { if c.destination is .Some(v) { himp_set_setting(mut db, mut res, key, v.slug())? } }
+        .Image1x => { if c.image_1x is .Some(v) { himp_set_setting(mut db, mut res, key, cap_bool_setting_str(v))? } }
+        .CopyOnly => { if c.copy_only is .Some(v) { himp_set_setting(mut db, mut res, key, cap_bool_setting_str(v))? } }
+        .ExportSize => { if c.export_size is .Some(v) { himp_set_setting(mut db, mut res, key, v.slug())? } }
+        .ExportFolder => himp_apply_cap_folder(c.export_folder, key, mut db, mut res)?
+        .WindowWallpaper => { if c.window_wallpaper is .Some(v) { himp_set_setting(mut db, mut res, key, cap_bool_setting_str(v))? } }
+        .WindowPadding => { if c.window_padding is .Some(v) { himp_set_setting(mut db, mut res, key, "${v}")? } }
+        .WindowShadow => { if c.window_shadow is .Some(v) { himp_set_setting(mut db, mut res, key, cap_bool_setting_str(v))? } }
+        .CursorInfo => { if c.cursor_info is .Some(v) { himp_set_setting(mut db, mut res, key, cap_bool_setting_str(v))? } }
+        .HideDesktopIcons => { if c.hide_desktop_icons is .Some(v) { himp_set_setting(mut db, mut res, key, cap_bool_setting_str(v))? } }
+        .ToolbarPosition => { if c.toolbar_position is .Some(v) { himp_set_setting(mut db, mut res, key, v.slug())? } }
+        .StackOrder => { if c.stack_order is .Some(v) { himp_set_setting(mut db, mut res, key, v.slug())? } }
+        .CopyCloses => { if c.copy_closes is .Some(v) { himp_set_setting(mut db, mut res, key, cap_bool_setting_str(v))? } }
+        .DismissHintShown => { if c.dismiss_hint_shown is .Some(v) { himp_set_setting(mut db, mut res, key, cap_bool_setting_str(v))? } }
+        .IntroSeen => { if c.intro_seen is .Some(v) { himp_set_setting(mut db, mut res, key, cap_bool_setting_str(v))? } }
+        .HistoryEnabled => { if c.history_enabled is .Some(v) { himp_set_setting(mut db, mut res, key, cap_bool_setting_str(v))? } }
+        .HistoryDays => { if c.history_days is .Some(v) { himp_set_setting(mut db, mut res, key, "${v}")? } }
+        .RecordQuality => { if c.record_quality is .Some(v) { himp_set_setting(mut db, mut res, key, "${v}")? } }
+        .RecordKind => { if c.record_kind is .Some(v) { himp_set_setting(mut db, mut res, key, v.slug())? } }
+        .RecordCamera => { if c.record_camera is .Some(v) { himp_set_setting(mut db, mut res, key, v)? } }
+        .RecordCameraFrame => { if c.record_camera_frame is .Some(v) { himp_set_setting(mut db, mut res, key, v.slug())? } }
+        .ShowClicks => { if c.show_clicks is .Some(v) { himp_set_setting(mut db, mut res, key, cap_bool_setting_str(v))? } }
+        .ShowShortcuts => { if c.show_shortcuts is .Some(v) { himp_set_setting(mut db, mut res, key, cap_bool_setting_str(v))? } }
+        .ShowOverlaysInRecordings => { if c.show_overlays_in_recordings is .Some(v) { himp_set_setting(mut db, mut res, key, cap_bool_setting_str(v))? } }
+        .ToolbarHotkey => himp_apply_opt_hotkey(c.toolbar_hotkey, key, mut db, mut res)?
+        .AreaHotkey => himp_apply_opt_hotkey(c.area_hotkey, key, mut db, mut res)?
+        .WindowHotkey => himp_apply_opt_hotkey(c.window_hotkey, key, mut db, mut res)?
+        .ScreenHotkey => himp_apply_opt_hotkey(c.screen_hotkey, key, mut db, mut res)?
+        .TextHotkey => himp_apply_opt_hotkey(c.text_hotkey, key, mut db, mut res)?
+        .HistoryHotkey => himp_apply_opt_hotkey(c.history_hotkey, key, mut db, mut res)?
+        .RecordHotkey => himp_apply_opt_hotkey(c.record_hotkey, key, mut db, mut res)?
+    }
+}
+
+priv fn himp_apply_capture(
+    c: HexImportedCapture,
+    mut db: bsqlite.Database,
+    mut res: HexImportApplied,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    for field in HIMP_ALL_CAPTURE_SCALARS {
+        himp_apply_cap_scalar(field, c, mut db, mut res)?
+    }
+}
+
+priv fn himp_sync_opt_hotkey(hk: HexImportedOptionalHotkey, mut slot: Option<HotkeyBinding>) {
+    match hk {
+        .Absent => ()
+        .Disabled => { slot = .None }
+        .Bound(b) => {
+            if parse_optional_hotkey_setting(b.slug()) is .Some(valid) {
+                slot = .Some(valid)
+            }
+        }
+    }
+}
+
+priv fn himp_sync_cap_folder(folder: HexImportedFolder, mut slot: str) -> bool {
+    match folder {
+        .Absent => false
+        .Default => {
+            slot = ""
+            true
+        }
+        .Custom(path) => {
+            if capture_validate_folder(path) is .Some(clean) {
+                slot = clean
+                return true
+            }
+            false
+        }
+    }
+}
+
+priv fn himp_sync_cap_scalar(
+    field: HexImportCaptureScalar,
+    mut app: LiveRuntime,
+    c: HexImportedCapture,
+) needs { hex.host.StatusHost } {
+    match field {
+        .Format => { if c.format is .Some(v) { app.capture.settings.format = v } }
+        .JpegQuality => { if c.jpeg_quality is .Some(v) { app.capture.settings.jpeg_quality = v } }
+        .FreezeScreen => { if c.freeze_screen is .Some(v) { app.capture.settings.freeze_screen = v } }
+        .TimerSeconds => { if c.timer_seconds is .Some(v) { app.capture.settings.timer_seconds = v } }
+        .Scale1x => { if c.scale_1x is .Some(v) { app.capture.settings.scale_1x = v } }
+        .SaveFile => { if c.save_file is .Some(v) { app.capture.settings.save_file = v } }
+        .CopyFile => { if c.copy_file is .Some(v) { app.capture.settings.copy_file = v } }
+        .QuickAccess => { if c.quick_access is .Some(v) { app.capture.settings.quick_access = v } }
+        .Folder => {
+            if himp_sync_cap_folder(c.folder, mut app.capture.settings.folder) {
+                app.capture.disk_cache.invalidate()
+                app.history.captures.needs_refresh = true
+            }
+        }
+        .StackCorner => { if c.stack_corner is .Some(v) { app.capture.settings.stack_corner = v } }
+        .AutoClose => {
+            if c.auto_close is .Some(v) {
+                app.capture.settings.auto_close = v
+                host_thumb_set_auto_close(v)
+            }
+        }
+        .ConfirmDelete => {
+            if c.confirm_delete is .Some(v) {
+                app.settings.labs.confirm_quick_access_delete = v
+                host_thumb_set_confirm_delete(v)
+            }
+        }
+        .RecordMic => {
+            if c.record_mic is .Some(v) { app.capture.settings.record_mic = v }
+            if c.record_mic_device is .Some(v) { app.capture.settings.record_mic_device = v.clone() }
+            if c.record_mic_name is .Some(v) {
+                app.capture.settings.record_mic_name = v.clone()
+                if app.capture.settings.record_mic_device.len() == 0 {
+                    if resolve_mic_uid_or_name(app.history.mics.view_of(), v) is .Some((uid, name)) {
+                        cap_set_rec_mic_setting(mut app.capture, uid, name)
+                    }
+                }
+                app.capture.rec_hud.mic_uid = cap_saved_rec_mic_uid(app.capture)
+                app.capture.rec_hud_last_flags = std.u64.MAX
+            }
+        }
+        .RecordSysAudio => { if c.record_sys_audio is .Some(v) { app.capture.settings.record_sys_audio = v } }
+        .RecordCodec => { if c.record_codec is .Some(v) { app.capture.settings.record_codec = v } }
+        .FrameRate => { if c.frame_rate is .Some(v) { app.capture.settings.frame_rate = v } }
+        .MaxResolution => { if c.max_resolution is .Some(v) { app.capture.settings.max_resolution = v } }
+        .RecordSaveFile => { if c.record_save_file is .Some(v) { app.capture.settings.record_save_file = v } }
+        .RecordCopyFile => { if c.record_copy_file is .Some(v) { app.capture.settings.record_copy_file = v } }
+        .RecordQuickAccess => { if c.record_quick_access is .Some(v) { app.capture.settings.record_quick_access = v } }
+        .RecordOpenEditor => { if c.record_open_editor is .Some(v) { app.capture.settings.record_open_editor = v } }
+        .Destination => { if c.destination is .Some(v) { app.capture.settings.destination = v } }
+        .Image1x => { if c.image_1x is .Some(v) { app.capture.settings.image_1x = v } }
+        .CopyOnly => { if c.copy_only is .Some(v) { app.capture.settings.copy_only = v } }
+        .ExportSize => { if c.export_size is .Some(v) { app.capture.settings.export_size = v } }
+        .ExportFolder => { let _ = himp_sync_cap_folder(c.export_folder, mut app.capture.settings.export_folder) }
+        .WindowWallpaper => { if c.window_wallpaper is .Some(v) { app.capture.settings.window_wallpaper = v } }
+        .WindowPadding => { if c.window_padding is .Some(v) { app.capture.settings.window_padding = v } }
+        .WindowShadow => { if c.window_shadow is .Some(v) { app.capture.settings.window_shadow = v } }
+        .CursorInfo => { if c.cursor_info is .Some(v) { app.capture.settings.cursor_info = v } }
+        .HideDesktopIcons => { if c.hide_desktop_icons is .Some(v) { app.capture.settings.hide_desktop_icons = v } }
+        .ToolbarPosition => { if c.toolbar_position is .Some(v) { app.capture.settings.toolbar_position = v } }
+        .StackOrder => {
+            if c.stack_order is .Some(v) {
+                app.capture.settings.stack_order = v
+                host_thumb_set_stack_order(v.code())
+            }
+        }
+        .CopyCloses => { if c.copy_closes is .Some(v) { app.capture.settings.copy_closes = v } }
+        .DismissHintShown => { if c.dismiss_hint_shown is .Some(v) { app.capture.settings.dismiss_hint_shown = v } }
+        .IntroSeen => { if c.intro_seen is .Some(v) { app.capture.settings.intro_seen = v } }
+        .HistoryEnabled => { if c.history_enabled is .Some(v) { app.capture.settings.history_enabled = v } }
+        .HistoryDays => { if c.history_days is .Some(v) { app.capture.settings.history_days = v } }
+        .RecordQuality => { if c.record_quality is .Some(v) { app.capture.settings.record_quality = v } }
+        .RecordKind => {
+            if c.record_kind is .Some(v) {
+                app.capture.settings.record_kind = v
+                app.capture.rec_hud_mode = v.code()
+            }
+        }
+        .RecordCamera => {
+            if c.record_camera is .Some(v) {
+                app.capture.settings.record_camera = v.clone()
+                let uid = cap_record_camera_uid(v)
+                app.capture.rec_hud.cam_uid = uid.clone()
+                let _ = host_cam_pip_set_device_uid(uid)
+            }
+        }
+        .RecordCameraFrame => {
+            if c.record_camera_frame is .Some(v) {
+                app.capture.settings.record_camera_frame = v
+                app.capture.rec_hud_cam_frame = v.code()
+            }
+        }
+        .ShowClicks => {
+            if c.show_clicks is .Some(v) {
+                app.capture.settings.show_clicks = v
+                if !v { app.capture.rec_hud_clicks_on = false }
+            }
+        }
+        .ShowShortcuts => {
+            if c.show_shortcuts is .Some(v) {
+                app.capture.settings.show_shortcuts = v
+                if !v { app.capture.rec_hud_keys_on = false }
+            }
+        }
+        .ShowOverlaysInRecordings => {
+            if c.show_overlays_in_recordings is .Some(v) {
+                app.capture.settings.show_overlays_in_recordings = v
+                host_overlays_set_show_in_recordings(v)
+            }
+        }
+        .ToolbarHotkey => himp_sync_opt_hotkey(c.toolbar_hotkey, mut app.capture.settings.toolbar_hotkey)
+        .AreaHotkey => himp_sync_opt_hotkey(c.area_hotkey, mut app.capture.settings.area_hotkey)
+        .WindowHotkey => himp_sync_opt_hotkey(c.window_hotkey, mut app.capture.settings.window_hotkey)
+        .ScreenHotkey => himp_sync_opt_hotkey(c.screen_hotkey, mut app.capture.settings.screen_hotkey)
+        .TextHotkey => himp_sync_opt_hotkey(c.text_hotkey, mut app.capture.settings.text_hotkey)
+        .HistoryHotkey => himp_sync_opt_hotkey(c.history_hotkey, mut app.capture.settings.history_hotkey)
+        .RecordHotkey => himp_sync_opt_hotkey(c.record_hotkey, mut app.capture.settings.record_hotkey)
+    }
+}
+
+priv fn himp_sync_live_capture(mut app: LiveRuntime, c: HexImportedCapture) needs { hex.host.StatusHost } {
+    for field in HIMP_ALL_CAPTURE_SCALARS {
+        himp_sync_cap_scalar(field, mut app, c)
+    }
+    sync_captures_panel_mem(mut app)
+}
+
+/// Scans `labs.capture` (merged Capture lab) and the retired `labs.screenshots` /
+/// `labs.screen_recording` flags with first-seen semantics.
+priv fn himp_scan_labs_capture(val: std.json.Cursor, mut st: HexImportScan) fails { std.json.Bad } {
+    if !(val.kind()? is .Object) { return }
+    let cur = val
+    loop {
+        let .Some(f) = cur.next_field()? else { break }
+        if f.key_eq("capture") {
+            if himp_take_bit(mut st, HIMP_BIT_LABS_CAPTURE) { st.labs_capture = himp_as_bool(f.value) }
+        } else if f.key_eq("screenshots") {
+            if himp_take_bit(mut st, HIMP_BIT_LABS_SCREENSHOTS) { st.labs_screenshots = himp_as_bool(f.value) }
+        } else if f.key_eq("screen_recording") {
+            if himp_take_bit(mut st, HIMP_BIT_LABS_SCREEN_RECORDING) { st.labs_screen_recording = himp_as_bool(f.value) }
+        }
+    }
+}
+
+/// Drops dormant `screenshots.*` hotkeys when Rust Hex had the Capture/Screenshots lab
+/// disabled, so an inactive default like `⇧⌘4` does not override macOS screenshots.
+/// Omitted `labs` flags keep imported hotkeys (matching `himp_finalize_extra_hotkeys`).
+priv fn himp_finalize_capture_hotkeys(mut p: HexImportPreview, st: HexImportScan) {
+    let cap_on = st.labs_capture == .Some(true)
+    let cap_off = st.labs_capture == .Some(false)
+    let shots_off = !(cap_on || st.labs_screenshots == .Some(true))
+        && (cap_off || st.labs_screenshots == .Some(false))
+    let rec_off = !(cap_on || st.labs_screen_recording == .Some(true))
+        && (cap_off || st.labs_screen_recording == .Some(false)
+            || (st.labs_screen_recording is .None && st.labs_screenshots == .Some(false)))
+    if !shots_off && !rec_off { return }
+    if shots_off {
+        p.capture.toolbar_hotkey = .Absent
+        p.capture.area_hotkey = .Absent
+        p.capture.window_hotkey = .Absent
+        p.capture.screen_hotkey = .Absent
+        p.capture.text_hotkey = .Absent
+        p.capture.history_hotkey = .Absent
+    }
+    if rec_off {
+        p.capture.record_hotkey = .Absent
+    }
+    let kept: Vec<str> = []
+    for item in p.skipped {
+        let is_rec = item == "screenshots.record_hotkey"
+        let is_shot = !is_rec && item.starts_with("screenshots.") && item.ends_with("hotkey")
+        if (is_shot && shots_off) || (is_rec && rec_off) { continue }
+        kept.push(item.clone())
+    }
+    p.skipped = move kept
+}

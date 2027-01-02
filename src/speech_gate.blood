@@ -15,13 +15,13 @@ priv fn audio_has_whisper(pcm: [f32]) -> bool {
     if n < WHISPER_MIN_RUN { return false }
     let levels: Vec<f32> = Vec.with_capacity(n)
     for i in 0..n {
-        levels.push(hex_dsp.measure_chunk(pcm[(i * WHISPER_FRAME)..((i + 1) * WHISPER_FRAME)]).rms)
+        levels.push(hex.dsp.measure_chunk(pcm[(i * WHISPER_FRAME)..((i + 1) * WHISPER_FRAME)]).rms)
     }
     let ranked = levels.clone()
     ranked.sort_unstable_by { a, b =>
         if a < b { .Less } else if a > b { .Greater } else { .Equal }
     }
-    let bar = hex_dsp.f32_max(ranked[n * 3 / 100] * WHISPER_OVER_ROOM, WHISPER_MIN_RMS)
+    let bar = hex.dsp.f32_max(ranked[n * 3 / 100] * WHISPER_OVER_ROOM, WHISPER_MIN_RMS)
     let run: u64 = 0
     for level in levels {
         run = if level >= bar { run + 1 } else { 0 }

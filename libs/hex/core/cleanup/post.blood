@@ -1,0 +1,562 @@
+/// Pure-Blood deterministic post-cleanup passes (`clock.rs`, `post.rs`, `post/dev_itn.rs`).
+/// Normalizes dotted/military/split-range clock times, mixed-dot spoken emails, intra-utterance
+/// 1-edit email surname handles, and spoken developer versions/extensions without touching prose.
+namespace hex.core
+
+priv const CPOST_LEADS: str = "|at|by|around|until|till|til|before|after|from|between|"
+priv const CPOST_NON_TIME_LEADS: str = "|in|since|year|port|rfc|iso|over|under|"
+priv const CPOST_AMOUNT_LEADS: str = "|priced|trading|trades|traded|valued|sold|selling|costs|cost|rated|capped|pegged|peaked|pinned|locked|measured|clocked|benchmarked|stayed|"
+priv const CPOST_AMOUNT_FOLLOWERS: str = "|percent|percentage|per|times|x|a|an|each|apiece|points|point|gb|mb|kb|tb|ms|ns|us|ghz|mhz|khz|hz|fps|db|px|rem|em|people|words|lines|items|requests|records|users|files|rows|columns|ports|years|dollars|"
+priv const CPOST_DEV_EXTS: str = "|c|cpp|css|env|gguf|go|graphql|h|hpp|html|java|js|json|jsonl|jsx|kt|lock|lua|md|mdx|ndjson|nix|onnx|plist|proto|py|rb|rs|scss|sh|sql|swift|tf|toml|ts|tsx|wgsl|xcprivacy|yaml|yml|zig|zsh|"
+priv const CPOST_OTHER_EXTS: str = "|so|txt|php|csv|xml|pdf|png|jpg|jpeg|svg|gif|mp3|mp4|wav|zip|tar|gz|dmg|pkg|app|exe|dll|log|bak|tmp|cfg|ini|conf|com|org|net|io|dev|ai|edu|gov|xyz|gg|"
+priv const CPOST_COMPOUND_MIDS: str = "|config|d|gen|generated|min|module|pb|spec|stories|test|"
+priv const CPOST_PROSE_STEMS: str = "|a|all|also|am|an|and|any|are|as|at|be|been|big|black|blue|both|but|by|can|connect|could|did|do|does|each|even|every|for|from|get|got|green|had|has|have|he|her|here|him|his|how|if|in|into|is|it|its|just|let|little|may|me|might|must|my|no|nor|not|of|on|only|onto|or|our|over|polka|put|red|say|see|set|she|should|single|small|so|some|than|that|the|their|them|then|there|these|they|this|those|tiny|to|too|under|up|us|use|very|was|we|were|what|when|where|white|who|why|will|with|would|yet|you|your|"
+
+priv fn cpost_is_dev_ext(w: str) -> bool { in_table(CPOST_DEV_EXTS, w) }
+
+priv fn cpost_is_blocked_local(w: str) -> bool { cpost_is_dev_ext(w) || in_table(CPOST_OTHER_EXTS, w) }
+
+priv fn cpost_is_prose_stem(w: str) -> bool {
+    let n = cardinal_word(w) ?? 0
+    (n >= 1 && n <= 10) || in_table(CPOST_PROSE_STEMS, w)
+}
+
+priv fn cpost_is_amount(norm: str) -> bool {
+    norm.len() > 0 && (itn_is_amount_word(norm) || in_table(CPOST_AMOUNT_FOLLOWERS, norm))
+}
+
+priv fn cpost_ends_sentence(word: str) -> bool {
+    is_terminal(char_before(word, rskip_chars(word, 0, word.len(), |c| is_closer(c) || c is '(' | '[')))
+}
+
+priv fn cpost_punct_end(s: str) -> u64 { s.rskip_bytes(s.len(), |b| is_punct(b.to_u32())) }
+
+/// Copies a text while replacing spans in order. Allocates only once something changes.
+priv struct CpostEdit {
+    out: str = ""
+    copied: u64 = 0
+    changed: bool = false
+}
+
+priv fn cpost_replace(mut e: CpostEdit, text: str, from: u64, to: u64, with: str) {
+    if !e.changed {
+        e.out = std.text.with_capacity(text.len() + 8)
+        e.changed = true
+    }
+    e.out.push(text[e.copied..from])
+    e.out.push(with)
+    e.copied = to
+}
+
+priv fn cpost_finish(move e: CpostEdit, move text: str) -> str {
+    if !e.changed { return text }
+    let out = e.out
+    out.push(text[e.copied..])
+    out
+}
+
+/// Word `i` of `text`, or "" past the last word.
+priv fn cpost_word(text: str, spans: [(u64, u64)], i: u64) -> view str {
+    if i >= spans.len() { return text[..0] }
+    text[spans[i].0..spans[i].1]
+}
+
+/// The two normalized words before word `at`, unless a sentence ended there.
+priv fn cpost_leads(text: str, spans: [(u64, u64)], at: u64) -> (str, str) {
+    if at == 0 { return ("", "") }
+    let lead = cpost_word(text, spans, at - 1)
+    if cpost_ends_sentence(lead) { return ("", "") }
+    (itn_norm(lead), if at >= 2 { itn_norm(cpost_word(text, spans, at - 2)) } else { "" })
+}
+
+/// `2.30pm` -> `2:30pm`.
+priv fn cpost_clock_time(text: str, spans: [(u64, u64)], at: u64) -> Option<str> {
+    let word = cpost_word(text, spans, at)
+    let n = word.len()
+    let p1 = word.skip_bytes(0, |b| b is '(' | '"' | '\'' | '[')
+    let p2 = word.skip_bytes(p1, std.text.is_ascii_digit)
+    if p2 - p1 > 2 || p2 + 3 > n || word.byte(p2) != '.' { return .None }
+    let hour = parse_small(word[p1..p2])?
+    let p3 = p2 + 3
+    if hour < 1 || hour > 23 || word.skip_bytes(p2 + 1, std.text.is_ascii_digit) < p3 || word.byte(p2 + 1) > '5' {
+        return .None
+    }
+    let inline = p3 + 2 <= n && (std.bytes.eq_ignore_ascii_case(word, p3, p3 + 2, "am")
+        || std.bytes.eq_ignore_ascii_case(word, p3, p3 + 2, "pm"))
+    let p4 = if inline { p3 + 2 } else { p3 }
+    if word.skip_bytes(p4, |b| is_punct(b.to_u32()) || b is ')' | '"' | '\'' | ']') < n { return .None }
+    let follows = if p4 == n { itn_norm(cpost_word(text, spans, at + 1)) } else { "" }
+    if cpost_is_amount(follows) { return .None }
+    if !inline && !is_oclock(follows) && !is_meridiem(follows) {
+        let (lead, before) = cpost_leads(text, spans, at)
+        if !in_table(CPOST_LEADS, lead) || in_table(CPOST_AMOUNT_LEADS, before) { return .None }
+    }
+    .Some("${word[..p2]}:${word[(p2 + 1)..]}")
+}
+
+priv fn cpost_time_anchor(next: str, following: str) -> bool {
+    is_clock_anchor(next) || next is "est" | "pst" | "cet"
+        || (next is "your" | "my" | "our" && itn_norm(following) == "time")
+}
+
+priv fn cpost_time_context(text: str, spans: [(u64, u64)], from: u64, to: u64) -> bool {
+    let (lead, before) = cpost_leads(text, spans, from)
+    if in_table(CPOST_NON_TIME_LEADS, lead) || in_table(CPOST_NON_TIME_LEADS, before)
+        || in_table(CPOST_AMOUNT_LEADS, before)
+    {
+        return false
+    }
+    let next = itn_norm(cpost_word(text, spans, to))
+    !cpost_is_amount(next)
+        && (in_table(CPOST_LEADS, lead) || cpost_time_anchor(next, cpost_word(text, spans, to + 1)))
+}
+
+/// `1430` -> `14:30`.
+priv fn cpost_military_time(text: str, spans: [(u64, u64)], at: u64) -> Option<str> {
+    let word = cpost_word(text, spans, at)
+    if cpost_punct_end(word) != 4 { return .None }
+    let v = parse_small(word[..4])?
+    let hh = v / 100
+    if hh > 23 || v % 100 > 59 || !cpost_time_context(text, spans, at, at + 1) { return .None }
+    if (hh == 19 || hh == 20)
+        && !cpost_time_anchor(itn_norm(cpost_word(text, spans, at + 1)), cpost_word(text, spans, at + 2))
+    {
+        return .None
+    }
+    .Some("${word[..2]}:${word[2..]}")
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cpost_has_ascii_digit(s: str) -> bool {
+    s.find_byte_from(0, std.text.is_ascii_digit).is_some()
+}
+
+priv fn cpost_is_hour(s: str) -> bool { (parse_small(s) ?? 24) <= 23 }
+
+/// Whether a split range such as `9 to 10, 30` starts at word `at`.
+priv fn cpost_is_range(text: str, spans: [(u64, u64)], at: u64) -> bool {
+    if at + 3 >= spans.len() || !cpost_is_hour(cpost_word(text, spans, at)) { return false }
+    if !(cpost_word(text, spans, at + 1) is "to" | "until" | "through") { return false }
+    let r2 = cpost_word(text, spans, at + 2)
+    if !r2.ends_with(",") || !cpost_is_hour(r2[..(r2.len() - 1)]) { return false }
+    let r3 = cpost_word(text, spans, at + 3)
+    if cpost_punct_end(r3) != 2 { return false }
+    let mm = parse_small(r3[..2]) ?? 60
+    if mm > 55 || mm % 5 != 0 { return false }
+    if at >= 1 && cpost_ends_sentence(cpost_word(text, spans, at - 1)) { return false }
+    cpost_time_context(text, spans, at, at + 4)
+}
+
+priv fn cpost_clock_edit(move text: str) -> str {
+    if !cpost_has_ascii_digit(text) { return text }
+    let spans: Vec<(u64, u64)> = Vec.with_capacity(text.len() / 6 + 1)
+    let pos: u64 = 0
+    loop {
+        let (a, b) = next_word(text, pos)
+        if a == b { break }
+        spans.push((a, b))
+        pos = b
+    }
+    let e = CpostEdit {}
+    let at: u64 = 0
+    while at < spans.len() {
+        let (a, b) = spans[at]
+        let word = text[a..b]
+        if !cpost_has_ascii_digit(word) {
+            at += 1
+        } else if cpost_is_range(text, spans, at) {
+            let (c, d) = spans[at + 2]
+            let (f, g) = spans[at + 3]
+            cpost_replace(mut e, text, a, b, "${word}:00")
+            cpost_replace(mut e, text, d - 1, g, ":${text[f..g]}")
+            at += 4
+        } else {
+            if cpost_military_time(text, spans, at) is .Some(t) {
+                cpost_replace(mut e, text, a, b, t)
+            } else if cpost_clock_time(text, spans, at) is .Some(t) {
+                cpost_replace(mut e, text, a, b, t)
+            }
+            at += 1
+        }
+    }
+    cpost_finish(move e, move text)
+}
+
+priv fn cpost_clock_format_text(text: str) -> str { cpost_clock_edit(text.clone()) }
+
+priv fn cpost_is_local_char(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' || b == '-' }
+
+priv fn cpost_skip_blank(s: str, at: u64) -> u64 { s.skip_bytes(at, |b| b == ' ' || b == '\t') }
+
+/// Whether the lowercase ASCII letter `c` is at `at`, ignoring case.
+priv fn cpost_letter_at(s: str, at: u64, c: u8) -> bool { (s.byte(at) | 0x20) == c }
+
+priv fn cpost_dot_at(text: str, at: u64) -> bool {
+    at + 3 <= text.len() && cpost_letter_at(text, at, 'd') && cpost_letter_at(text, at + 1, 'o')
+        && cpost_letter_at(text, at + 2, 't')
+}
+
+priv fn cpost_scan_dom_label(text: str, at: u64) -> u64 {
+    if at >= text.len() || !std.text.is_ascii_alnum(text.byte(at)) { return at }
+    text.rskip_bytes(text.skip_bytes(at + 1, |b| std.text.is_ascii_alnum(b) || b == '-'), |b| b == '-')
+}
+
+/// Start of the domain label after a `.` or ` dot ` at `at`, or `at` when none follows.
+priv fn cpost_next_label(text: str, at: u64) -> u64 {
+    if at + 1 < text.len() && text.byte(at) == '.' {
+        return if cpost_scan_dom_label(text, at + 1) > at + 1 { at + 1 } else { at }
+    }
+    let ws1 = cpost_skip_blank(text, at)
+    if ws1 == at || !cpost_dot_at(text, ws1) { return at }
+    let ws2 = cpost_skip_blank(text, ws1 + 3)
+    if ws2 > ws1 + 3 && cpost_scan_dom_label(text, ws2) > ws2 { ws2 } else { at }
+}
+
+/// Whether some `.`-separated segment of `local` has at least two bytes.
+priv fn cpost_has_long_segment(local: str) -> bool {
+    for i in 1..local.len() {
+        if local.byte(i) != '.' && local.byte(i - 1) != '.' { return true }
+    }
+    false
+}
+
+/// `alex.smith at example dot com` -> `alex.smith@example.com`.
+priv fn cpost_normalize_mixed_dot_emails(move text: str) -> str {
+    if !has_byte(text, '.') { return text }
+    let n = text.len()
+    let e = CpostEdit {}
+    let pos: u64 = 0
+    while pos < n {
+        if !std.text.is_ascii_alpha(text.byte(pos)) || (pos > 0 && cpost_is_local_char(text.byte(pos - 1))) {
+            pos += 1
+            continue
+        }
+        let start = pos
+        let first_end = text.skip_bytes(pos + 1, cpost_is_local_char)
+        let le = first_end
+        let last_seg = first_end
+        while le + 1 < n && text.byte(le) == '.' && std.text.is_ascii_alpha(text.byte(le + 1)) {
+            last_seg = le + 1
+            le = text.skip_bytes(le + 2, cpost_is_local_char)
+        }
+        pos = le
+        if le == first_end { continue }
+        let p = cpost_skip_blank(text, le)
+        if p == le || p + 2 >= n || !cpost_letter_at(text, p, 'a') || !cpost_letter_at(text, p + 1, 't') { continue }
+        let ds = cpost_skip_blank(text, p + 2)
+        if ds == p + 2 { continue }
+        let de = cpost_scan_dom_label(text, ds)
+        if de == ds { continue }
+        let label = cpost_next_label(text, de)
+        if label == de { continue }
+        let domain = std.text.lower(text[ds..de])
+        let tld: u64 = 0
+        while label != de {
+            domain.push(".")
+            tld = domain.len()
+            de = cpost_scan_dom_label(text, label)
+            domain.push(std.text.lower(text[label..de]))
+            label = cpost_next_label(text, de)
+        }
+        pos = de
+        let left: u32 = if start == 0 { ' ' } else { char_before(text, start) }
+        let right: u32 = if de == n { ' ' } else { std.text.scalar_at(text, de) }
+        if (is_space(left) || is_opener(left)) && (is_space(right) || is_trail(right))
+            && is_email_tld(domain[tld..]) && cpost_has_long_segment(text[start..le])
+            && !cpost_is_blocked_local(std.text.lower(text[last_seg..le]))
+        {
+            cpost_replace(mut e, text, start, de, "${std.text.lower(text[start..le])}@${domain}")
+        }
+    }
+    cpost_finish(move e, move text)
+}
+
+priv fn cpost_is_title_name(word: str, min_chars: u64) -> bool {
+    let count: u64 = 0
+    for c in word.chars() {
+        let lower = std.text.upper_char(c) != c
+        let upper = std.text.lower_char(c) != c
+        if lower != (count > 0) || upper != (count == 0) { return false }
+        count += 1
+    }
+    count >= min_chars
+}
+
+/// Whether `a` and `b` are exactly one insertion, deletion, or substitution apart.
+priv fn cpost_one_edit(a: str, b: str) -> bool {
+    let i = a.floor_char_boundary(std.bytes.common_prefix_len(a, b))
+    let more_a = i < a.len()
+    let more_b = i < b.len()
+    let x = if more_a { a[(i + std.text.scalar_len(a.byte(i)))..] } else { a[i..] }
+    let y = if more_b { b[(i + std.text.scalar_len(b.byte(i)))..] } else { b[i..] }
+    (more_a && x == b[i..]) || (more_b && y == a[i..]) || (more_a && more_b && x == y)
+}
+
+priv fn cpost_match_case(tmpl: str, lower_val: str) -> str {
+    if tmpl.len() > 0 && tmpl.skip_bytes(0, std.text.is_ascii_upper) == tmpl.len() { return std.text.upper(lower_val) }
+    if cpost_is_title_name(tmpl, 1) && lower_val.len() > 0 { return capitalize(lower_val) }
+    lower_val.clone()
+}
+
+/// Distinct lowercased `(first, last)` names mentioned in `text`.
+priv fn cpost_names(text: str) -> Vec<(str, str)> {
+    let toks = std.text.words_views(text)
+    let names: Vec<(str, str)> = []
+    for i in 1..toks.len() {
+        let t0 = toks[i - 1]
+        let first = t0[skip_chars(t0, 0, is_opener)..]
+        if !cpost_is_title_name(first, 3) { continue }
+        let t1 = toks[i]
+        let sec = t1[..rskip_chars(t1, 0, t1.len(), is_trail)]
+        if sec.ends_with("'s") {
+            sec = sec[..(sec.len() - 2)]
+        } else if sec.ends_with("\u{2019}s") {
+            sec = sec[..(sec.len() - 4)]
+        }
+        if !cpost_is_title_name(sec, 4) { continue }
+        let name = (std.text.lower(first), std.text.lower(sec))
+        if !names.contains(name) { names.push(name) }
+    }
+    names
+}
+
+/// Index of the one name whose surname is a single edit from `last`, unless `last` is exact.
+priv fn cpost_near_name(names: [(str, str)], first: str, last: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    let hits: u64 = 0
+    for k in 0..names.len() {
+        if names[k].0 != first { continue }
+        if names[k].1 == last { return .None }
+        if cpost_one_edit(last, names[k].1) {
+            hits += 1
+            found = .Some(k)
+        }
+    }
+    if hits == 1 { found } else { .None }
+}
+
+priv fn cpost_align_email_handles(move text: str) -> str {
+    if !has_byte(text, '@') { return text }
+    let names = cpost_names(text)
+    if names.len() == 0 { return text }
+    let n = text.len()
+    let e = CpostEdit {}
+    let pos: u64 = 0
+    while pos < n {
+        let b = text.byte(pos)
+        if !std.text.is_ascii_alpha(b) {
+            pos += 1
+            continue
+        }
+        let left = char_before(text, pos)
+        let start = pos
+        let p1 = text.skip_bytes(pos + 1, std.text.is_ascii_alpha)
+        pos = p1
+        if left == '_' || is_alnum(left) || p1 >= n || text.byte(p1) != '.' { continue }
+        let p2 = text.skip_bytes(p1 + 1, std.text.is_ascii_alpha)
+        if p2 - p1 < 5 || p2 + 1 >= n || text.byte(p2) != '@' || !std.text.is_ascii_alnum(text.byte(p2 + 1)) { continue }
+        let run = text.skip_bytes(p2 + 2, |c| std.text.is_ascii_alnum(c) || c == '.' || c == '-')
+        pos = text.rskip_bytes(run, |c| c == '.' || c == '-')
+        let raw_last = text[(p1 + 1)..p2]
+        let first = std.text.lower(text[start..p1])
+        if cpost_near_name(names, first, std.text.lower(raw_last)) is .Some(k) {
+            cpost_replace(mut e, text, p1 + 1, p2, cpost_match_case(raw_last, names[k].1))
+        }
+    }
+    cpost_finish(move e, move text)
+}
+
+priv fn cpost_is_open_dev(c: u32) -> bool { is_opener(c) || c == '`' }
+
+priv fn cpost_starts_open_dev(s: str) -> bool { s.len() == 0 || cpost_is_open_dev(std.text.scalar_at(s, 0)) }
+
+priv fn cpost_dev_end(s: str) -> u64 { rskip_chars(s, 0, s.len(), |c| is_trail(c) || c == '`') }
+
+/// One or two dot-separated groups of up to four digits.
+priv fn cpost_is_num_ver_seg(core: str) -> bool {
+    let dot = index_of_byte(core, '.')
+    parse_small(core[..dot]).is_some() && (dot == core.len() || parse_small(core[(dot + 1)..]).is_some())
+}
+
+/// Whether token `i` exists and follows exactly one space.
+priv fn cpost_spaced(line: str, spans: [(u64, u64)], i: u64) -> bool {
+    i < spans.len() && spans[i].0 == spans[i - 1].1 + 1 && line.byte(spans[i - 1].1) == ' '
+}
+
+priv fn cpost_bare_dot(line: str, spans: [(u64, u64)], i: u64) -> bool {
+    cpost_spaced(line, spans, i) && std.text.eq_ignore_ascii_case(cpost_word(line, spans, i), "dot")
+}
+
+/// A version number at token `at`: its digits, the tokens used, and trailing punctuation.
+priv fn cpost_parse_ver_num(line: str, spans: [(u64, u64)], at: u64) -> Option<(str, u64, str)> {
+    if !cpost_spaced(line, spans, at) { return .None }
+    let raw = cpost_word(line, spans, at)
+    if cpost_starts_open_dev(raw) { return .None }
+    let ce = cpost_dev_end(raw)
+    if ce == 0 { return .None }
+    let core = raw[..ce]
+    if cpost_is_num_ver_seg(core) { return .Some((core.clone(), 1, raw[ce..].clone())) }
+    let (card, open) = itn_spoken_cardinal_99(core)?
+    if open && ce == raw.len() && cpost_spaced(line, spans, at + 1) {
+        let next = cpost_word(line, spans, at + 1)
+        if !cpost_starts_open_dev(next) {
+            let ne = cpost_dev_end(next)
+            if itn_spoken_ones_nz(next[..ne]) is .Some(one) { return .Some(("${card + one}", 2, next[ne..].clone())) }
+        }
+    }
+    .Some(("${card}", 1, raw[ce..].clone()))
+}
+
+priv fn cpost_is_path_char(b: u8) -> bool { cpost_is_local_char(b) || b == '.' }
+
+priv fn cpost_is_valid_stem(stem: str) -> bool {
+    if stem.len() == 0 || has_byte(stem, '@') || stem.contains("://") || stem.contains("..") { return false }
+    let from: u64 = 0
+    if has_byte(stem, '/') {
+        let sl = std.text.rfind(stem, "/") ?? 0
+        if sl == 0 || stem.skip_bytes(0, |b| cpost_is_path_char(b) || b == '/') < sl { return false }
+        from = sl + 1
+    }
+    let base = stem[from..]
+    let n = base.len()
+    if n < 2 || n > 64 || !(std.text.is_ascii_alnum(base.byte(0)) || base.byte(0) == '_') { return false }
+    if !std.text.is_ascii_alnum(base.byte(n - 1)) || base.skip_bytes(0, cpost_is_path_char) < n { return false }
+    base.find_byte_from(0, std.text.is_ascii_alpha).is_some() && !cpost_is_prose_stem(std.text.lower(base))
+}
+
+/// `v two dot one` -> `v2.1`, with the index of the next unread token.
+priv fn cpost_version(line: str, spans: [(u64, u64)], i: u64, lead: u64) -> Option<(str, u64)> {
+    let head = cpost_word(line, spans, i)[lead..]
+    let out = ""
+    let cur = i + 1
+    if head is "v" | "V" || std.text.eq_ignore_ascii_case(head, "version") {
+        let (major, used, trail) = cpost_parse_ver_num(line, spans, i + 1)?
+        if trail.len() > 0 { return .None }
+        out = if head.len() == 1 { "${head}${major}" } else { "${head} ${major}" }
+        cur += used
+    } else if head.byte(0) is 'v' | 'V' && cpost_is_num_ver_seg(head[1..]) {
+        out = head.clone()
+    } else {
+        return .None
+    }
+    let dots: u64 = 0
+    while dots < 3 && cpost_bare_dot(line, spans, cur) {
+        let .Some((seg, used, trail)) = cpost_parse_ver_num(line, spans, cur + 1) else { break }
+        out.push(".")
+        out.push(seg)
+        out.push(trail)
+        cur += 1 + used
+        dots += 1
+        if trail.len() > 0 { break }
+    }
+    if dots > 0 { .Some((out, cur)) } else { .None }
+}
+
+/// The lowercased extension at token `at` with its trailing punctuation, unless a domain follows.
+priv fn cpost_ext_at(line: str, spans: [(u64, u64)], at: u64) -> Option<str> {
+    let tok = cpost_word(line, spans, at)
+    if cpost_starts_open_dev(tok) { return .None }
+    let end = cpost_dev_end(tok)
+    let ext = std.text.lower(tok[..end])
+    if !cpost_is_dev_ext(ext) { return .None }
+    if end == tok.len() && cpost_bare_dot(line, spans, at + 1) && cpost_spaced(line, spans, at + 2) {
+        let next = cpost_word(line, spans, at + 2)
+        if is_email_tld(std.text.lower(next[..cpost_dev_end(next)])) { return .None }
+    }
+    .Some(std.text.concat(ext, tok[end..]))
+}
+
+/// `types dot d dot ts` -> `.d.ts`, with the index of the next unread token.
+priv fn cpost_extension(line: str, spans: [(u64, u64)], i: u64, lead: u64) -> Option<(str, u64)> {
+    if !cpost_bare_dot(line, spans, i + 1) || !cpost_spaced(line, spans, i + 2) { return .None }
+    let t2 = cpost_word(line, spans, i + 2)
+    if cpost_starts_open_dev(t2) || !cpost_is_valid_stem(cpost_word(line, spans, i)[lead..]) { return .None }
+    if cpost_bare_dot(line, spans, i + 3) && cpost_spaced(line, spans, i + 4) {
+        let mid = std.text.lower(t2)
+        if in_table(CPOST_COMPOUND_MIDS, mid) {
+            if cpost_ext_at(line, spans, i + 4) is .Some(ext) { return .Some((".${mid}.${ext}", i + 5)) }
+        }
+    }
+    .Some((std.text.concat(".", cpost_ext_at(line, spans, i + 2)?), i + 3))
+}
+
+priv fn cpost_has_dot(s: str) -> bool {
+    let b: [u8] = s
+    let i = std.bytes.find_byte2(b, 0, b.len(), 'd', 'D')
+    while i < b.len() {
+        if cpost_dot_at(s, i) { return true }
+        i = std.bytes.find_byte2(b, i + 1, b.len(), 'd', 'D')
+    }
+    false
+}
+
+/// Appends `line` to `out` with its developer tokens rewritten.
+priv fn cpost_normalize_dev_line(line: str, mut out: str) {
+    if !cpost_has_dot(line) {
+        out.push(line)
+        return
+    }
+    let spans: Vec<(u64, u64)> = Vec.with_capacity(line.len() / 6 + 1)
+    let cur: u64 = 0
+    loop {
+        let ts = cpost_skip_blank(line, cur)
+        if ts == line.len() { break }
+        cur = line.skip_bytes(ts, |b| b != ' ' && b != '\t')
+        spans.push((ts, cur))
+    }
+    let copied: u64 = 0
+    let i: u64 = 0
+    while i + 2 < spans.len() {
+        let tok = cpost_word(line, spans, i)
+        let lead = skip_chars(tok, 0, cpost_is_open_dev)
+        let (a, b) = spans[i]
+        if lead < tok.len() {
+            if cpost_version(line, spans, i, lead) is .Some((ver, next)) {
+                out.push(line[copied..(a + lead)])
+                out.push(ver)
+                copied = spans[next - 1].1
+                i = next
+                continue
+            }
+            if cpost_extension(line, spans, i, lead) is .Some((ext, next)) {
+                out.push(line[copied..b])
+                out.push(ext)
+                copied = spans[next - 1].1
+                i = next
+                continue
+            }
+        }
+        i += 1
+    }
+    out.push(line[copied..])
+}
+
+priv fn cpost_normalize_developer_tokens(move text: str) -> str {
+    if !cpost_has_dot(text) { return text }
+    let out = std.text.with_capacity(text.len())
+    let start: u64 = 0
+    loop {
+        let end = std.text.find_byte_in(text, start, text.len(), '\n')
+        cpost_normalize_dev_line(text[start..end], mut out)
+        if end == text.len() { break }
+        out.push("\n")
+        start = end + 1
+    }
+    out
+}
+
+/// Deterministic post-cleanup pass (`clock.rs` + `post.rs` + `dev_itn.rs`).
+priv fn cleanup_post_finish(text: str) -> str {
+    cleanup_post_finish_with_itn(text, true)
+}
+
+/// Same pass with clock ITN gated on `use_itn`.
+priv fn cleanup_post_finish_with_itn(text: str, use_itn: bool) -> str {
+    cleanup_post(text.clone(), use_itn)
+}
+
+priv fn cleanup_post(move text: str, use_itn: bool) -> str {
+    let clocked = if use_itn { cpost_clock_edit(move text) } else { text }
+    let emails = cpost_normalize_mixed_dot_emails(move clocked)
+    cpost_normalize_developer_tokens(cpost_align_email_handles(move emails))
+}

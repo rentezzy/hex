@@ -43,13 +43,140 @@ priv struct TranscribeFlags {
     use_gpu: bool
 }
 
+/// Maximum 16 kHz mono clip decoded in one `host_asr_offline` call (60 s).
+/// Longer clips stream through `MeetingChunker.for_offline_file()` (<= 60 s windows, 2 s overlap
+/// on hard cuts) so peak GPU memory stays bounded without dozens of small GPU runs (#4711, #4726).
+priv const OFFLINE_SINGLE_SHOT_MAX_SAMPLES: u64 = 60 * 16_000
+priv const OFFLINE_CHUNK_FEED_SAMPLES: u64 = 16_000
+priv const OFFLINE_EMPTY_AUDIO_ERR: str = "the file contains no audio"
+
+/// Narrow offline-ASR seam so `transcribe_offline_pcm_io` can be unit-tested without loading a
+/// real GGUF model (`AsrHost` is an `extern service`).
+priv service OfflineAsrIo {
+    fn decode_single(asr: u64, pcm: [f32]) -> Result<str, str>
+    fn decode_chunk(asr: u64, ch: PendingMeetingChunk) -> Result<str, str>
+}
+
+priv layer LiveOfflineAsrIo: OfflineAsrIo needs { hex.host.AsrHost } {
+    fn decode_single(asr: u64, pcm: [f32]) -> Result<str, str> {
+        host_asr_offline(asr, pcm)
+    }
+    fn decode_chunk(asr: u64, ch: PendingMeetingChunk) -> Result<str, str> {
+        decode_offline_meeting_chunk(asr, ch)
+    }
+}
+
+priv fn normalize_transcribe_err(err: str, fallback: str) -> str {
+    if err.trim().len() == 0 { fallback.clone() } else { err.clone() }
+}
+
+priv fn append_offline_chunk_text(
+    mut out: str,
+    mut prev_raw: str,
+    samples: [f32],
+    overlapped: bool,
+    raw_text: str,
+) {
+    let filtered = filter_offline_quiet_hallucination(samples, raw_text)
+    let filtered_trim = filtered.trim()
+    let piece = if overlapped {
+        dedupe_overlapped_chunk_text(prev_raw, filtered_trim)
+    } else {
+        filtered_trim.clone()
+    }
+    if filtered_trim.len() > 0 {
+        prev_raw = filtered_trim.clone()
+    }
+    let piece_trim = piece.trim()
+    if piece_trim.len() > 0 {
+        if out.len() > 0 { out.push(" ") }
+        out.push(piece_trim)
+    }
+}
+
+/// Keeps the full offline chunk (including any hard-cut overlap) for ASR whenever the newly
+/// added region past `overlap_samples` rises above near-digital silence, so quiet clean files
+/// are not dropped past the 60 s single-shot cutoff (#4830).
+priv fn offline_speech_chunk(ch: MeetingChunk) -> Option<PendingMeetingChunk> {
+    let view = ch.samples.view_of()
+    if view.len() <= ch.overlap_samples { return .None }
+    let .Some(span) = offline_signal_span(view[ch.overlap_samples..view.len()]) else { return .None }
+    let start = ch.overlap_samples + span.start
+    let end = ch.overlap_samples + span.end
+    .Some(PendingMeetingChunk {
+        source: .Microphone,
+        start_ms: meeting_samples_to_ms(ch.start_sample + start),
+        end_ms: meeting_samples_to_ms(ch.start_sample + end),
+        overlapped: ch.overlap_samples > 0,
+        samples: ch.samples.clone(),
+    })
+}
+
+priv fn decode_and_append_offline_chunk(
+    asr: u64,
+    ch: MeetingChunk,
+    mut out: str,
+    mut prev_raw: str,
+) -> Result<bool, str> needs { OfflineAsrIo } {
+    let .Some(speech) = offline_speech_chunk(ch) else { return .Ok(false) }
+    let raw = match OfflineAsrIo.decode_chunk(asr, speech) {
+        .Ok(t) => t
+        .Err(e) => return .Err(normalize_transcribe_err(e, "offline transcription failed"))
+    }
+    append_offline_chunk_text(mut out, mut prev_raw, speech.samples.view_of(), speech.overlapped, raw)
+    .Ok(true)
+}
+
+priv fn transcribe_offline_pcm_io(asr: u64, pcm: [f32]) -> Result<str, str> needs { OfflineAsrIo } {
+    if pcm.len() == 0 { return .Err(OFFLINE_EMPTY_AUDIO_ERR) }
+    if asr == 0 { return .Err("ASR model not loaded") }
+    if pcm.len() <= OFFLINE_SINGLE_SHOT_MAX_SAMPLES {
+        return match OfflineAsrIo.decode_single(asr, pcm) {
+            .Ok(t) => .Ok(t)
+            .Err(e) => .Err(normalize_transcribe_err(e, "offline transcription failed"))
+        }
+    }
+    let chunker = MeetingChunker.for_offline_file()
+    let out = ""
+    let prev_raw = ""
+    let pos: u64 = 0
+    while pos < pcm.len() {
+        let rem = pcm.len() - pos
+        let step = if rem < OFFLINE_CHUNK_FEED_SAMPLES { rem } else { OFFLINE_CHUNK_FEED_SAMPLES }
+        let emitted = chunker.push(pcm[pos..(pos + step)])
+        for ch in emitted {
+            let _ = decode_and_append_offline_chunk(asr, ch, mut out, mut prev_raw)?
+        }
+        pos += step
+    }
+    if chunker.finish() is .Some(tail) {
+        let _ = decode_and_append_offline_chunk(asr, tail, mut out, mut prev_raw)?
+    }
+    .Ok(out)
+}
+
+/// Transcribes 16 kHz mono PCM offline, keeping clips `<= 60 s` single-shot and streaming
+/// longer clips through `MeetingChunker.for_offline_file()` one decoded chunk at a time.
+priv fn transcribe_offline_pcm(asr: u64, pcm: [f32]) -> Result<str, str> needs { hex.host.AsrHost } {
+    provide { LiveOfflineAsrIo } { transcribe_offline_pcm_io(asr, pcm) }
+}
+
+priv fn transcribe_stream_pcm(asr: u64, pcm: [f32]) -> Result<str, str> needs { hex.host.AsrHost } {
+    if pcm.len() == 0 { return .Err(OFFLINE_EMPTY_AUDIO_ERR) }
+    match host_asr_stream_wav(asr, pcm, 3200) {
+        .Ok(pair) => .Ok(pair.0)
+        .Err(e) => .Err(normalize_transcribe_err(e, "streaming transcription failed"))
+    }
+}
+
 priv fn cmd_transcribe_wav(
     wav_path: str,
     model_path: str,
     flags: TranscribeFlags,
+    lang: str,
     explicit_db: Option<str>,
     save_roundtrip: Option<str>,
-) -> u8 needs { std.sys.Fs, std.sys.Stdio, hex_host.AsrHost } {
+) -> u8 needs { std.sys.Fs, std.sys.Stdio, hex.host.AsrHost } {
     let use_stream = flags.use_stream
     let use_gpu = flags.use_gpu
     let t_wav0 = host_now_ns()
@@ -72,11 +199,17 @@ priv fn cmd_transcribe_wav(
         if !wrote { eprintln("warning: failed to write roundtrip WAV ${out_wav}") }
     }
 
+    if pcm.len() == 0 {
+        eprintln("error: transcribe failed: ${OFFLINE_EMPTY_AUDIO_ERR}")
+        return 1u8
+    }
+
     let t_dsp0 = host_now_ns()
-    let db_val: f32 = hex_dsp.level_db(pcm.view_of())
+    let peak_db: f32 = hex.dsp.sample_peak_db(pcm.view_of())
+    let rms_db: f32 = hex.dsp.level_db(pcm.view_of())
     // Match MelFrontend::compute_into(MelConfig::parakeet()) frame count in O(1);
     // the ASR backend computes the actual spectrogram once via the mel hook.
-    let mel_cfg = hex_dsp.MelConfig.parakeet()
+    let mel_cfg = hex.dsp.MelConfig.parakeet()
     let mel_pad = (mel_cfg.n_fft / 2u32).to_u64()
     let mel_hop = mel_cfg.hop_length.to_u64()
     let mel_frames: u64 = if mel_hop > 0 && pcm.len() >= mel_pad + 1 {
@@ -98,6 +231,7 @@ priv fn cmd_transcribe_wav(
         return 1u8
     }
     defer { host_asr_free(asr) }
+    let _ = host_asr_set_language(asr, runtime_language_for_model(model_path, lang))
     let backend_tag = asr_backend_tag(host_asr_get_caps(asr).backend)
 
     if use_stream && !host_asr_supports_streaming(asr) {
@@ -107,12 +241,9 @@ priv fn cmd_transcribe_wav(
 
     let t_asr0 = host_now_ns()
     let raw_text_res: Result<str, str> = if use_stream {
-        match host_asr_stream_wav(asr, pcm.view_of(), 3200) {
-            .Ok(pair) => .Ok(pair.0)
-            .Err(e) => .Err(e)
-        }
+        transcribe_stream_pcm(asr, pcm.view_of())
     } else {
-        host_asr_offline(asr, pcm.view_of())
+        transcribe_offline_pcm(asr, pcm.view_of())
     }
     let asr_ms = (host_now_ns() - t_asr0) / 1_000_000
 
@@ -124,16 +255,20 @@ priv fn cmd_transcribe_wav(
         }
     }
 
-    let rules: Vec<Replacement> = []
+    let meta = TranscribeMeta {
+        backend_tag, use_stream, orig_sr, orig_ch, dur_ms,
+        peak_db, rms_db, mel_frames, wav_us, dsp_us, load_ms, asr_ms,
+    }
+    let rules: Vec<hex.core.Replacement> = []
     if explicit_db is .Some(dp) {
         try {
             let db = history_open(dp)?
             defer { bsqlite.Database.close(move db) }
             rules = history_load_replacements(mut db)
-            let cont = ContinuationState.new()
-            let final_text = process_transcript(raw_text, rules.view_of(), cont, 0, "cli")
-            let _ = history_record(mut db, HistoryInsert { created_ms: host_epoch_ms(), raw_text: raw_text.clone(), final_text: final_text.clone(), app_bundle: "cli", model_name: path_basename(model_path), duration_ms: dur_ms.to_i64(), asr_ms: asr_ms.to_i64() })?
-            print_transcribe_summary(final_text, backend_tag, use_stream, orig_sr, orig_ch, dur_ms, db_val, mel_frames, wav_us, dsp_us, load_ms, asr_ms)
+            let cont = hex.core.ContinuationState.new()
+            let final_text = hex.core.process_transcript(raw_text, rules.view_of(), cont, 0, "cli")
+            let _ = history_record_if_retained(mut db, HistoryInsert { created_ms: host_epoch_ms(), raw_text: raw_text.clone(), final_text: final_text.clone(), app_bundle: "cli", model_name: path_basename(model_path), duration_ms: dur_ms.to_i64(), asr_ms: asr_ms.to_i64() })?
+            print_transcribe_summary(final_text, meta)
             return 0u8
         } catch {
             err => {
@@ -142,9 +277,9 @@ priv fn cmd_transcribe_wav(
         }
     }
 
-    let cont = ContinuationState.new()
-    let final_text = process_transcript(raw_text, rules.view_of(), cont, 0, "cli")
-    print_transcribe_summary(final_text, backend_tag, use_stream, orig_sr, orig_ch, dur_ms, db_val, mel_frames, wav_us, dsp_us, load_ms, asr_ms)
+    let cont = hex.core.ContinuationState.new()
+    let final_text = hex.core.process_transcript(raw_text, rules.view_of(), cont, 0, "cli")
+    print_transcribe_summary(final_text, meta)
     0u8
 }
 
@@ -158,23 +293,29 @@ priv fn asr_backend_tag(code: u64) -> str {
     }
 }
 
-priv fn print_transcribe_summary(
-    final_text: str,
-    backend_tag: str,
-    use_stream: bool,
-    orig_sr: u32,
-    orig_ch: u16,
-    dur_ms: u64,
-    db_val: f32,
-    mel_frames: u64,
-    wav_us: u64,
-    dsp_us: u64,
-    load_ms: u64,
-    asr_ms: u64,
-) needs { std.sys.Stdio } {
-    let mode_tag = if use_stream { "stream" } else { "offline" }
+priv struct TranscribeMeta {
+    backend_tag: str
+    use_stream: bool
+    orig_sr: u32
+    orig_ch: u16
+    dur_ms: u64
+    peak_db: f32
+    rms_db: f32
+    mel_frames: u64
+    wav_us: u64
+    dsp_us: u64
+    load_ms: u64
+    asr_ms: u64
+}
+
+priv fn format_transcribe_meta(meta: TranscribeMeta) -> str {
+    let mode_tag = if meta.use_stream { "stream" } else { "offline" }
+    "meta: backend=${meta.backend_tag} mode=${mode_tag} src=${meta.orig_sr}Hz/${meta.orig_ch}ch audio_ms=${meta.dur_ms} peak_db=${meta.peak_db} rms_db=${meta.rms_db} mel_frames=${meta.mel_frames} wav_us=${meta.wav_us} dsp_us=${meta.dsp_us} load_ms=${meta.load_ms} asr_ms=${meta.asr_ms}"
+}
+
+priv fn print_transcribe_summary(final_text: str, meta: TranscribeMeta) needs { std.sys.Stdio } {
     println("transcript: ${final_text}")
-    println("meta: backend=${backend_tag} mode=${mode_tag} src=${orig_sr}Hz/${orig_ch}ch audio_ms=${dur_ms} peak_db=${db_val} mel_frames=${mel_frames} wav_us=${wav_us} dsp_us=${dsp_us} load_ms=${load_ms} asr_ms=${asr_ms}")
+    println(format_transcribe_meta(meta))
 }
 
 
@@ -182,15 +323,26 @@ priv fn cmd_history(db_path: str, query: str, delete_id: Option<i64>) -> u8 need
     try {
         let db = history_open(db_path)?
         defer { bsqlite.Database.close(move db) }
+        let rec_dir = resolve_recordings_dir_for_db(db_path)
         if delete_id is .Some(id) {
-            if history_remove_audio(mut db, id, recordings_dir_for_db(db_path))? {
-                println("deleted #${id}")
-            } else {
+            let outcome = history_remove_audio_checked(mut db, id, rec_dir)?
+            if !outcome.removed {
                 eprintln("error: transcript #${id} not found")
                 return 1u8
             }
+            if outcome.cleanup.failed.len() > 0 || outcome.cleanup.skipped.len() > 0 {
+                for p in outcome.cleanup.failed {
+                    eprintln("warning: deleted #${id}, but could not remove archived audio: ${p} (queued for retry)")
+                }
+                for p in outcome.cleanup.skipped {
+                    eprintln("warning: deleted #${id}, but skipped archived audio outside recordings directory: ${p}")
+                }
+                return 1u8
+            }
+            println("deleted #${id}")
             return 0u8
         }
+        let _ = drain_pending_audio_deletes(mut db, rec_dir)
         let rows = history_search(mut db, query, 25)?
         let st = history_stats(mut db)?
         println("Blood Hex history: ${st.0} dictations, ${st.1} words (${db_path})")
@@ -207,15 +359,25 @@ priv fn cmd_history(db_path: str, query: str, delete_id: Option<i64>) -> u8 need
 }
 
 priv fn cmd_setting(db_path: str, key: str, value: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let validated: Option<(str, str)> = match value {
+        .Some(v) => match validate_cli_setting_kv(key, v) {
+            .Ok(pair) => .Some(pair)
+            .Err(msg) => {
+                eprintln("error: ${msg}")
+                return 1u8
+            }
+        }
+        .None => .None
+    }
     try {
         let db = history_open(db_path)?
         defer { bsqlite.Database.close(move db) }
-        match value {
-            .Some(v) => {
-                history_set_setting(mut db, key, v)?
-                println("${key}=${v}")
+        match validated {
+            .Some((db_key, canon)) => {
+                history_set_setting(mut db, db_key, canon)?
+                println("${key}=${canon}")
             }
-            .None => match history_get_setting(mut db, key)? {
+            .None => match history_get_setting(mut db, setting_db_key(key))? {
                 .Some(v) => println("${key}=${v}")
                 .None => println("${key}=(unset)")
             }
@@ -247,6 +409,7 @@ priv fn cmd_import_hex(db_path: str, home_dir: str, from_dir: Option<str>) -> u8
         let db = history_open(db_path)?
         defer { bsqlite.Database.close(move db) }
         let rep_added: u64 = 0
+        let vocab_added: u64 = 0
         let modes_added: u64 = 0
         let hotkey_applied = false
         let skipped_items: Vec<str> = []
@@ -267,6 +430,7 @@ priv fn cmd_import_hex(db_path: str, home_dir: str, from_dir: Option<str>) -> u8
                 let prev = parse_hex_settings_json(raw_s)
                 let applied = apply_hex_import_preview(prev, mut db)?
                 rep_added = applied.replacements_added
+                vocab_added = applied.vocab_added
                 modes_added = applied.modes_added
                 hotkey_applied = applied.hotkey is .Some
                 for s in applied.skipped { skipped_items.push(s.clone()) }
@@ -291,10 +455,11 @@ priv fn cmd_import_hex(db_path: str, home_dir: str, from_dir: Option<str>) -> u8
             saw_any = true
             match import_hex_history_from_path(hist_path, mut db, false) {
                 .Ok(st) => {
+                    let vnote = if vocab_added > 0 { ", ${plural(vocab_added.to_i64(), "vocabulary term", "vocabulary terms")}" } else { "" }
                     let mnote = if modes_added > 0 { ", ${modes_added} modes" } else { "" }
                     let hnote = if hotkey_applied { ", dictation shortcut" } else { "" }
                     let rnote = if saw_routing { ", ${rules_added} routing rules" } else { "" }
-                    println("imported: ${rep_added} replacements${mnote}${hnote}${rnote}, ${st.imported} transcripts (skipped ${st.skipped_duplicate} duplicates, ${st.skipped_cancelled} cancelled, ${st.skipped_empty} empty)")
+                    println("imported: ${rep_added} replacements${vnote}${mnote}${hnote}${rnote}, ${st.imported} transcripts (skipped ${st.skipped_duplicate} duplicates, ${st.skipped_cancelled} cancelled, ${st.skipped_empty} empty)")
                 }
                 .Err(e) => {
                     eprintln("error: ${e}")
@@ -303,10 +468,11 @@ priv fn cmd_import_hex(db_path: str, home_dir: str, from_dir: Option<str>) -> u8
             }
         } else if saw_any {
             if !failed {
+                let vnote = if vocab_added > 0 { ", ${plural(vocab_added.to_i64(), "vocabulary term", "vocabulary terms")}" } else { "" }
                 let mnote = if modes_added > 0 { ", ${modes_added} modes" } else { "" }
                 let hnote = if hotkey_applied { ", dictation shortcut" } else { "" }
                 let rnote = if saw_routing { ", ${rules_added} routing rules" } else { "" }
-                println("imported: ${rep_added} replacements${mnote}${hnote}${rnote} (no history.json found)")
+                println("imported: ${rep_added} replacements${vnote}${mnote}${hnote}${rnote} (no history.json found)")
             }
         } else {
             eprintln("error: neither settings.json nor history.json found in ${base}")
@@ -339,12 +505,14 @@ priv fn print_help(version: str) needs { std.sys.Stdio } {
     println("  blood-hex [--hotkey PRESET] [--db P] [--socket S]    ${live_desc}")
     println(preset_desc)
     println("  blood-hex --voice-pcm MODE [--cpu]                  s16le 16 kHz mono stdin → NDJSON (standby, board, dictation, opencode or tagged focus)")
-    println("  blood-hex --transcribe-wav FILE [--stream] [--cpu]   Transcribe WAV via Parakeet + DSP stats")
+    println("  blood-hex --transcribe-wav FILE [--lang CODE] [--stream] [--cpu]  Transcribe WAV via Parakeet + DSP stats")
     println("  blood-hex --headless-render PNG [options]            ${render_desc}")
     println("      --showcase | --scope-options | --settings-view | --oscilloscope-view | --vocabulary-view | --history-view")
     println("      --demo model,mic,banner,recording,custom,confirm,empty,loading,meeting-capsule-STATE | --pointer X,Y | --scope STYLE | --mode M --level L --text STR")
     println("  blood-hex --headless-record DIR --scene NAME         Deterministic offscreen PNG sequence (--frames N --fps 60)")
     println("  blood-hex --headless-daemon --socket PATH            ${daemon_desc}")
+    println("  blood-hex dictation toggle [--socket S] [--json]     Start or stop dictation in the running app")
+    println("  blood-hex meetings <record [--title T]|stop|copy-last|...>  Control or query meetings")
     println("  blood-hex --meetings <list|show|search|transcribe-tracks|import|speaker|rename|delete|prompt> [options]")
     println("  blood-hex mcp [--meetings-dir PATH] [--db P]         Run meetings MCP server over stdio")
     println("  blood-hex --commands <status|list|test|init|approve> [--dir DIR]  hex.config.ts scripting & transforms")

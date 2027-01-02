@@ -36,6 +36,7 @@ pub struct WarmModelPool {
     /// alongside a non-streaming authority model (e.g. Cohere Transcribe 2.0 or Qwen3-ASR).
     priv draft_handle: u64 = 0
     priv draft_path: str = ""
+    priv draft_lang: str = ""
     priv draft_ready: bool = false
     priv draft_failed: bool = false
     priv unloaded_idle: bool = false
@@ -54,6 +55,12 @@ pub fn WarmModelPool.new(handle: u64, path: str, device: ComputeDevice, lang: st
 
 pub fn WarmModelPool.is_warming(m: WarmModelPool) -> bool {
     m.staging_handle != 0
+}
+
+/// True when the active model was intentionally unloaded while idle and no reload or swap is running.
+@budget(max_heap_allocs: 0)
+pub fn WarmModelPool.is_idle_unloaded(m: WarmModelPool) -> bool {
+    m.unloaded_idle && m.active_handle == 0 && m.staging_handle == 0
 }
 
 /// Begins staging a new model handle (returns any superseded staging handle for caller to free).
@@ -113,6 +120,7 @@ pub fn WarmModelPool.poll_stage(
             m.staging_retried_cpu = false
             m.last_error = ""
             m.draft_failed = false
+            m.unloaded_idle = false
             .Promoted { old_handle: old }
         }
         AsrReadyState.Failed => {
@@ -161,9 +169,23 @@ pub fn WarmModelPool.take_draft_handle(mut m: WarmModelPool) -> u64 {
     let h = m.draft_handle
     m.draft_handle = 0
     m.draft_path = ""
+    m.draft_lang = ""
     m.draft_ready = false
     m.draft_failed = false
     h
+}
+
+/// True when no dictation, retranscription, meeting chunk, file drop, or annotation ASR job
+/// is actively using `active_handle`, so a staged model swap or idle unload is safe.
+@budget(max_heap_allocs: 0)
+priv fn asr_idle_for_swap(
+    dictation_active: bool,
+    retranscribe_active: bool,
+    meeting_in_flight: bool,
+    drop_asr_job_id: u64,
+    annot_asr_job_id: u64,
+) -> bool {
+    !dictation_active && !retranscribe_active && !meeting_in_flight && drop_asr_job_id == 0 && annot_asr_job_id == 0
 }
 
 /// Clears a prior draft-load failure so the next preview sync can retry.
@@ -180,15 +202,21 @@ pub fn WarmModelPool.finish_idle_reload(mut m: WarmModelPool, handle: u64) {
     m.draft_failed = false
 }
 
-/// Returns the first installed streaming-capable Parakeet model path for live-preview draft mode
-/// across an already-resolved `hex_models_dir` and `blood_hex_home/models`.
-priv fn discover_streaming_draft_path_in(hex_models_dir: str, blood_hex_home: str) -> Option<str> needs { std.sys.Fs } {
+/// Returns the first installed streaming-capable Parakeet model path compatible with `model_lang`
+/// for live-preview draft mode across an already-resolved `hex_models_dir` and `blood_hex_home/models`.
+priv fn discover_streaming_draft_path_for_lang(hex_models_dir: str, blood_hex_home: str, model_lang: str) -> Option<str> needs { std.sys.Fs } {
     for m in discover_catalog_models_in(hex_models_dir, blood_hex_home, "") {
-        if m.family is .Parakeet && m.supports_streaming && m.path.len() > 0 {
+        if m.family is .Parakeet && m.supports_streaming && m.path.len() > 0 && hex.core.draft_matches_language(m.path, model_lang) {
             return .Some(m.path.clone())
         }
     }
     .None
+}
+
+/// Returns the first installed streaming-capable Parakeet model path for live-preview draft mode
+/// across an already-resolved `hex_models_dir` and `blood_hex_home/models`.
+priv fn discover_streaming_draft_path_in(hex_models_dir: str, blood_hex_home: str) -> Option<str> needs { std.sys.Fs } {
+    discover_streaming_draft_path_for_lang(hex_models_dir, blood_hex_home, "auto")
 }
 
 /// Returns the first installed streaming-capable Parakeet model path for live-preview draft mode

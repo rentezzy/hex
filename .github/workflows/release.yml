@@ -448,9 +448,11 @@ jobs:
           bash scripts/test.sh
 
       - name: Build release binary and stage resources
+        env:
+          CU_VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
-          bash scripts/build.sh --release --fast
+          bash scripts/build.sh --release --fast --version "$CU_VERSION"
 
       - id: pack
         name: Package Linux tar.gz and deb
@@ -500,6 +502,7 @@ jobs:
           Categories=Utility;Accessibility;
           StartupNotify=true
           StartupWMClass=blood-hex
+          X-KDE-Wayland-Interfaces=org_kde_plasma_window_management
           DESKTOP
           chmod 0644 "$deb_root/usr/share/applications/blood-hex.desktop"
 
@@ -516,7 +519,7 @@ jobs:
           Maintainer: Anomaly <hex@anoma.ly>
           Homepage: ${RELEASE_NOTES_URL}
           Depends: libc6 (>= 2.38), libgcc-s1, libstdc++6, libwayland-client0, libxkbcommon0, libxcb1, libxcb-randr0, libharfbuzz0b, libfontconfig1, libfreetype6, libvulkan1, curl
-          Recommends: mesa-vulkan-drivers, libasound2t64 | libasound2, libpulse0, libdbus-1-3, wl-clipboard, wtype, xdg-utils
+          Recommends: mesa-vulkan-drivers, libasound2t64 | libasound2, libpulse0, libdbus-1-3, wl-clipboard, wtype, ydotool, xdg-utils
           Description: Hex voice dictation (Blood beta)
            Local voice dictation and transcription written in Blood.
            Installs under /opt/blood-hex with a /usr/bin/blood-hex symlink so it can
@@ -908,7 +911,7 @@ jobs:
     name: verify-macos (unprivileged)
     if: github.ref == 'refs/heads/blood'
     needs: [plan, sign-macos]
-    runs-on: macos-15
+    runs-on: blacksmith-6vcpu-macos-26
     timeout-minutes: 25
     permissions:
       contents: read
@@ -1325,8 +1328,16 @@ jobs:
           grep -Fq '/opt/blood-hex/bin/../lib/libwgpu_native.so' <<< "$sym_ldd" || grep -Fq '/opt/blood-hex/lib/libwgpu_native.so' <<< "$sym_ldd"
 
           ver_out="$(/usr/bin/blood-hex --version)"
+          if [[ "$ver_out" != "blood-hex $CU_VERSION" ]]; then
+            echo "::error::Unexpected /usr/bin/blood-hex --version: '$ver_out' (expected 'blood-hex $CU_VERSION')"
+            exit 1
+          fi
           /usr/bin/blood-hex --help >/dev/null
-          "$tar_pkg/bin/blood-hex" --version >/dev/null
+          tar_ver_out="$("$tar_pkg/bin/blood-hex" --version)"
+          if [[ "$tar_ver_out" != "blood-hex $CU_VERSION" ]]; then
+            echo "::error::Unexpected tarball blood-hex --version: '$tar_ver_out' (expected 'blood-hex $CU_VERSION')"
+            exit 1
+          fi
 
           {
             echo "### Verified Linux $ARCH $CU_DISPLAY $CU_VERSION ($CU_CHANNEL)"

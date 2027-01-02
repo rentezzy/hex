@@ -63,8 +63,9 @@ test "the model picker ends with an Add model file row" {
     let st = HistoryUiState.new()
     st.picker = .Model
     let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
-    let lay = general_layout(st.width, snap, general_open_target(st))
     let last = model_picker_row_count(st.models.view_of()) - 1
+    st.page_scroll = picker_row_rect(general_layout(st.width, snap, general_open_target(st)).model_list, last).y - st.height * 0.5
+    let lay = general_layout(st.width, snap, general_open_target(st))
     let r = picker_row_rect(lay.model_list, last)
     assert r.y + r.h <= lay.model_list.y + lay.model_list.h
     assert general_click(mut st, snap, r.x + 50.0, r.y + 8.0) == .AddModelFile

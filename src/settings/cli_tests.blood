@@ -37,8 +37,15 @@ test "settings registry validates all typed keys and rejects invalid slugs clean
     assert validate_setting_kv("cleanup_enabled", "true") == .Ok("1")
     assert validate_setting_kv("cleanup_enabled", "off") == .Ok("0")
     assert validate_setting_kv("hotkey", "right-option-auto") == .Ok("right-option-auto")
-    assert validate_setting_kv("cancel_hotkey", "none") == .Ok("none")
+    for cleared in ["", "none", "off", "disabled", "  NONE "] {
+        assert validate_setting_kv("cancel_hotkey", cleared) == .Ok("none")
+    }
+    for def_esc in ["esc", "escape", "default", "  Esc "] {
+        assert validate_setting_kv("cancel_hotkey", def_esc) == .Ok("esc")
+    }
     assert validate_setting_kv("cancel_hotkey", "custom:tap:ctrl+shift+X") == .Ok("custom:tap:ctrl+shift+X")
+    assert validate_setting_kv("cancel_hotkey", "custom:tap:cmd+shift+I") == .Ok("custom:tap:shift+cmd+I")
+    assert validate_setting_kv("cancel_hotkey", "custom:tap:Esc") is .Err
     assert validate_setting_kv("cancel_hotkey", "bogus-chord") is .Err
     assert is_virtual_loopback_mic("Hex Microphone") && !is_virtual_loopback_mic("Shure MV7")
     assert validate_setting_kv("nonexistent_key", "1") is .Err
@@ -46,6 +53,16 @@ test "settings registry validates all typed keys and rejects invalid slugs clean
 
 test "ctl protocol parses json/get/set/models/stats/diff/undo/retranscribe & escapes JSON cleanly" {
     assert parse_ctl_command("state --json") is .StateJson
+    assert parse_ctl_command("permissions") is .Permissions
+    assert parse_ctl_command("bogus") is .Invalid { message } && message.contains("permissions")
+    assert ctl_hotkey_tap_tag(0, HotkeyTapFlags {}) == "none"
+    assert ctl_hotkey_tap_tag(0, HotkeyTapFlags { active: true, has_keys: true }) == "none"
+    assert ctl_hotkey_tap_tag(1, HotkeyTapFlags { has_keys: true }) == "listen_only"
+    assert ctl_hotkey_tap_tag(1, HotkeyTapFlags {}) == "listen_only_no_keys"
+    assert ctl_hotkey_tap_tag(1, HotkeyTapFlags { active: true, has_keys: true }) == "active"
+    assert ctl_hotkey_tap_tag(1, HotkeyTapFlags { active: true }) == "active_no_keys"
+    assert ctl_render_permissions_line(.Authorized, CtlPermissionFlags { ax: true, screen: true }, "listen_only") == "mic=authorized ax=true listen=false screen=true hotkey_tap=listen_only secure_input=false\n"
+    assert ctl_render_permissions_line(.Authorized, CtlPermissionFlags { ax: true, screen: true }, "active_no_keys") == "mic=authorized ax=true listen=false screen=true hotkey_tap=active_no_keys secure_input=false\n"
     assert parse_ctl_command("settings --json") is .SettingsJson
     assert parse_ctl_command("get sfx_preset") is .GetSetting { key: "sfx_preset" }
     assert parse_ctl_command("set sfx_preset thock") is .SetSetting { key: "sfx_preset", val: "thock" }
@@ -74,6 +91,7 @@ test "ctl protocol parses json/get/set/models/stats/diff/undo/retranscribe & esc
     assert cj.contains("\"live_words_max_width\":420")
     assert cj.contains("\"live_words_rim\":\"sanguine\"")
     assert cj.contains("\"keep_mic_open\":true") && cj.contains("\"show_dock_icon\":true") && cj.contains("\"hud_visible\":true")
+    assert cj.contains("\"cancel_hotkey\":\"esc\"")
     assert cj.contains("\"capture_timer_seconds\":0")
 }
 
@@ -89,9 +107,9 @@ test "companion UI parity: General SFX/Media, History ViewMode/Play/Undo & Vocab
     let r_soft = picker_row_rect(lay_sfx.sfx_list, sfx_preset_picker_index(.Soft))
     assert general_click(mut st, snap, r_soft.x + 40.0, r_soft.y + 14.0) == .SetSfxPreset { preset: .Soft }
     st.picker = .Closed
-    let r_med = general_pref_row(lay, 2)
+    let r_med = general_pref_row(snap, lay, 2)
     assert general_click(mut st, snap, r_med.x + r_med.w - DS_ROW_PX - 12.0, r_med.y + 18.0) == .SetMediaPolicy { policy: .PauseMedia }
-    let r_bt = general_pref_row(lay, 3)
+    let r_bt = general_pref_row(snap, lay, 3)
     let bt_sw = row_switch_rect(r_bt)
     assert general_click(mut st, snap, bt_sw.x + bt_sw.w * 0.5, bt_sw.y + bt_sw.h * 0.5) == .ToggleAvoidBtHfp
 
@@ -124,7 +142,7 @@ test "companion UI parity: General SFX/Media, History ViewMode/Play/Undo & Vocab
     st.vocab_mode = .Snippets
     let vlay = vocab_layout(st)
     assert vocab_click(mut st, vlay.add_btn.x + 10.0, vlay.add_btn.y + 10.0) == .AddSnippet
-    st.snippets = [VoiceSnippet { trigger: "my email", expansion: "a@b.com" }]
+    st.snippets = [hex.core.VoiceSnippet { trigger: "my email", expansion: "a@b.com" }]
     let vlay2 = vocab_layout(st)
     let tr = vocab_trash_rect(group_row_rect(vlay2.list, 0, DS_ROW_H))
     assert vocab_click(mut st, tr.x + 10.0, tr.y + 10.0) == .DeleteSnippet { index: 0 }
@@ -201,7 +219,7 @@ test "Appearance with the waveform: Position, pill height, Motion, switcher and 
     let want_last_anchor = if std.os.macos() { HudAnchor.Notch } else { HudAnchor.TopCenter }
     assert scope_hit_test_at(640.0, top, wave, pos.x + pos.w - 6.0, r1.y + r1.h * 0.5) == .SetAnchor { anchor: .Some(want_last_anchor) }
     let r2 = group_row_rect(c, 2, DS_ROW_H)
-    let seg = row_segmented_rect(r2, ["26", "28", "30"])
+    let seg = row_segmented_rect(r2, ["26 pt", "28 pt", "30 pt"])
     let cy2 = r2.y + r2.h * 0.5
     assert scope_hit_test_at(640.0, top, wave, seg.x + 6.0, cy2) == .SetHeight { height_pt: 26.0 }
     assert scope_hit_test_at(640.0, top, wave, seg.x + seg.w * 0.5, cy2) == .SetHeight { height_pt: 28.0 }
@@ -232,9 +250,9 @@ test "Appearance with the waveform: Position, pill height, Motion, switcher and 
 
 test "Appearance sample phrase: orb beats, a word at a time, then a held sentence" {
     assert appearance_sample_text(0.0) == "" && appearance_sample_text(0.95) == ""
-    assert appearance_sample_text(1.05) == "Let's"
+    assert appearance_sample_text(1.05) == "Let’s"
     let mid = appearance_sample_text(APPEARANCE_OPEN_CLOCK_S)
-    assert mid.len() > 0 && mid.starts_with("Let's ship the beta")
+    assert mid.len() > 0 && mid.starts_with("Let’s ship the beta")
     let full = appearance_sample_text(6.0)
     assert full.ends_with("the team.")
     assert appearance_sample_text(7.5) == ""
@@ -384,7 +402,7 @@ test "ctl framing separates reply status from free-form text" {
     assert !ctl_reply_looks_err("ok\n") && !ctl_reply_looks_err("error-free\n")
 }
 
-test "Other audio hides macOS-only Muffle off macOS while mapping imported Muffle to Duck" {
+test "Other audio hides macOS-only Muffle off macOS while mapping imported Muffle to Lower" {
     let labels = media_labels()
     let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.default())
     let row = ui.Rect.new(0.0, 0.0, 520.0, DS_ROW_H)
@@ -396,7 +414,7 @@ test "Other audio hides macOS-only Muffle off macOS while mapping imported Muffl
         assert media_policy_index(.MuteOutput) == 3 && media_policy_index(.PauseMedia) == 4
     } else {
         assert labels.len() == 4
-        assert labels[0] == "Off" && labels[1] == "Duck" && labels[2] == "Mute" && labels[3] == "Pause"
+        assert labels[0] == "Off" && labels[1] == "Lower" && labels[2] == "Mute" && labels[3] == "Pause"
         assert media_policy_index(.MuffleOutput) == 1
         assert media_policy_index(.MuteOutput) == 2 && media_policy_index(.PauseMedia) == 3
         assert media_policy_at(2) == .MuteOutput && media_policy_at(3) == .PauseMedia
@@ -484,16 +502,8 @@ test "Microphone row clamps long device names so the 3-bar meter clears the labe
     }
 }
 
-test "startup settings default live_words_rim to Sanguine and live_preview on for fresh installs" {
-    assert default_live_preview(false, "")
-    assert default_live_preview(false, "parakeet-unified-en-0.6b-Q8_0.gguf")
-    assert !default_live_preview(false, "cohere-transcribe-2.0-Q8_0.gguf")
-    assert !default_live_preview(false, "fluid-speech-pro-Q8_0.gguf")
-    assert !default_live_preview(false, "parakeet-tdt-0.6b-v3-Q8_0.gguf")
-    assert !default_live_preview(true, "")
-    assert !default_live_preview(true, "parakeet-unified-en-0.6b-Q8_0.gguf")
-
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost } {
+test "startup settings default live_words_rim to Sanguine and live_preview off for fresh installs" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-rim-cfg-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let home = tmp.path()
@@ -502,28 +512,28 @@ test "startup settings default live_words_rim to Sanguine and live_preview on fo
         defer { bsqlite.Database.close(move db) }
 
         let fresh_flags = LiveStartupFlags { model_pinned: true, no_model: false, shader_pending: false, cleanup_available: false }
-        let (_, ls_fresh, hs_fresh) = load_live_startup_settings(mut db, "", home, db_path, .None, .None, "", fresh_flags)
-        assert ls_fresh.live_words_rim == .Sanguine && hs_fresh.live_words_rim == .Sanguine
-        assert ls_fresh.live_preview
+        let (_, ls_fresh, hs_fresh) = load_live_startup_settings(mut db, "parakeet-unified-en-0.6b-Q8_0.gguf", home, db_path, .None, .None, "", fresh_flags)
+        assert hs_fresh.live_words_rim == .Sanguine
+        assert !ls_fresh.live_preview
 
         let no_model_flags = LiveStartupFlags { model_pinned: false, no_model: true, shader_pending: false, cleanup_available: false }
         let (_, ls_nomod, _) = load_live_startup_settings(mut db, "", home, db_path, .None, .None, "", no_model_flags)
         assert !ls_nomod.live_preview
 
-        history_set_setting(mut db, "live_preview", "0")?
+        history_set_setting(mut db, "live_preview", "1")?
         history_set_setting(mut db, "live_words_rim", "garnet")?
         let (_, ls_saved, hs_saved) = load_live_startup_settings(mut db, "parakeet-unified-en-0.6b-Q8_0.gguf", home, db_path, .None, .None, "", fresh_flags)
-        assert !ls_saved.live_preview
-        assert ls_saved.live_words_rim == .Garnet && hs_saved.live_words_rim == .Garnet
+        assert ls_saved.live_preview
+        assert hs_saved.live_words_rim == .Garnet
 
         history_set_setting(mut db, "live_words_rim", "bogus")?
-        let (_, ls_bad, hs_bad) = load_live_startup_settings(mut db, "", home, db_path, .None, .None, "", no_model_flags)
-        assert ls_bad.live_words_rim == .Sanguine && hs_bad.live_words_rim == .Sanguine
+        let (_, _, hs_bad) = load_live_startup_settings(mut db, "", home, db_path, .None, .None, "", no_model_flags)
+        assert hs_bad.live_words_rim == .Sanguine
     }
 }
 
 test "ctl get/set capture_timer_seconds validates, persists, and live-applies" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-cap-timer-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -568,7 +578,7 @@ priv fn test_hk_mods(mask: u32, t_ms: u64) -> PolledHotkeyEvent {
 }
 
 test "drain_hotkeys cancels capture countdown on bare Esc without stealing dictation Esc" {
-    provide { hex_host.HotkeyHost, hex_host.PasteHost } {
+    provide { hex.host.HotkeyHost, hex.host.PasteHost } {
         let opt_auto = HotkeyBinding { opt: .Any, mode: .HoldOrDoubleTap }
         let cap = CaptureSettings { enabled: true }
         let auto_sub = AutoSubmitGate.new()
@@ -577,7 +587,7 @@ test "drain_hotkeys cancels capture countdown on bare Esc without stealing dicta
 
         // Bare non-repeat Esc during countdown sets capture_cancel; modified/repeat Esc do not.
         let ls = test_hk_settings(opt_auto)
-        let idle_m = DictationMachine.new(DictationConfig.default())
+        let idle_m = DictationMachine.new(DictationConfig {})
         for (ev, want) in [(test_hk_esc(MOD_L_OPT, false, 500), false), (test_hk_esc(0, true, 500), false), (test_hk_esc(0, false, 500), true)] {
             let tr = HotkeyTriggers {}
             let evs: Vec<Event> = []
@@ -594,7 +604,7 @@ test "drain_hotkeys cancels capture countdown on bare Esc without stealing dicta
         assert !tr_rk.capture_cancel && (rr is RecorderResult.Cancelled)
 
         // While hands-free dictation is active and NOT counting down, Esc still cancels dictation.
-        let rec_m = DictationMachine.new(DictationConfig.default())
+        let rec_m = DictationMachine.new(DictationConfig {})
         let _ = rec_m.step(Event.StartRequested { is_tap_mode: true, app_bundle: "com.example.app", t_ns: 10 * NS_PER_MS })
         assert rec_m.phase is .Recording
         let ls_rec = test_hk_settings(opt_auto)
@@ -620,12 +630,12 @@ test "drain_hotkeys cancels capture countdown on bare Esc without stealing dicta
 }
 
 test "drain_hotkeys suppresses only new bare-Option Start while capture picker is open" {
-    provide { hex_host.HotkeyHost, hex_host.PasteHost } {
+    provide { hex.host.HotkeyHost, hex.host.PasteHost } {
         let opt_auto = HotkeyBinding { opt: .Any, mode: .HoldOrDoubleTap }
         let cap = CaptureSettings { enabled: true }
         let auto_sub = AutoSubmitGate.new()
         let pg = PasteLastGesture {}
-        let idle_m = DictationMachine.new(DictationConfig.default())
+        let idle_m = DictationMachine.new(DictationConfig {})
         let picking = HotkeyActiveModes { capture_picking: true }
 
         // Quick tap of bare Option during .Picking: no Start, modifier state stays tracked,
@@ -641,7 +651,7 @@ test "drain_hotkeys suppresses only new bare-Option Start while capture picker i
         assert evs.len() == 1 && (evs[0] is Event.StartRequested) && !ls.matcher.locked_hands_free
 
         // Active bare-Option hold started before .Picking still emits Stop on release while .Picking.
-        let rec_m = DictationMachine.new(DictationConfig.default())
+        let rec_m = DictationMachine.new(DictationConfig {})
         let _ = rec_m.step(Event.StartRequested { is_tap_mode: false, app_bundle: "com.example.app", t_ns: 240 * NS_PER_MS })
         let evs_stop: Vec<Event> = []
         let _ = drain_hotkeys_with(0, [test_hk_mods(0, 900)], mut ls, rec_m, 900 * NS_PER_MS, mut auto_sub, cap, mut tr, mut pg, mut evs_stop, picking)
@@ -725,7 +735,7 @@ test "Linux ctl capture, onboarding keyboard, demo history copy, and header/foot
     // On Linux, interactive ctl capture/annotate return an honest unsupported error,
     // while paste-picker opens and closes via the pure-Blood pkg/ui picker.
     if std.os.linux() {
-        provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex.net.WakeNoop, hex.net.Live, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.CleanupHost, hex.host.StatusHost } {
             let db = history_open_memory()?
             defer { bsqlite.Database.close(move db) }
             let app = guide_app(mut db)
@@ -742,4 +752,11 @@ test "Linux ctl capture, onboarding keyboard, demo history copy, and header/foot
             assert !ctl_capture_trigger(mut app, "annotate-status", mut db).starts_with("err ")
         }
     }
+}
+
+test "settings registry accepts spoken_symbols_enabled and stop_phrase settings" {
+    assert validate_setting_kv("spoken_symbols_enabled", "true") == .Ok("1")
+    assert validate_setting_kv("stop_phrase_enabled", "false") == .Ok("0")
+    assert validate_setting_kv("stop_phrase_text", "nope") is .Err
+    assert validate_setting_kv("stop_phrase_text", "stop now please") == .Ok("stop now please")
 }

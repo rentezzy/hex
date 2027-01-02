@@ -1,5 +1,5 @@
 /// Control-socket handlers, provider-policy updates, and calendar/capsule stepping for
-/// Blood Hex Meetings. Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+/// Blood Hex Meetings. Calls `host_*` wrappers only; zero direct `hex.host.*` calls.
 namespace hex
 
 /// Syncs `app.meetings.settings` when `ctl set meetings_*` mutates a persisted Meetings key.
@@ -9,9 +9,45 @@ priv fn sync_meeting_setting_from_ctl(mut app: LiveRuntime, key: str, mut db: bs
     if key.starts_with("meetings_") {
         app.meetings.settings = load_meeting_settings(mut db, db_path)
         app.history.meetings.settings = app.meetings.settings.clone()
+        if key == "meetings_sync_dir" {
+            app.meetings.next_sync_poll_ns = 0
+            let _ = run_meeting_sync_now(mut app, 0)
+        }
         app.history.meetings.needs_refresh = true
         app.history.dirty = true
     }
+}
+
+priv fn meeting_has_transcript_text(lines: [MeetingLine]) -> bool {
+    for line in lines {
+        if line.text.trim().len() > 0 { return true }
+    }
+    false
+}
+
+/// Selects the active or most recent meeting with non-empty transcript lines (matching Hex 3's
+/// `latest_transcript_markdown` ordering: active/in-progress first, then newest completed).
+priv fn latest_meeting_copy_target(
+    meetings_root: str,
+    active_id: Option<str>,
+    active_manifest: Option<MeetingManifest>,
+    active_lines: [MeetingLine],
+) -> Option<(MeetingManifest, Vec<MeetingLine>)> needs { std.sys.Fs } {
+    if active_manifest is .Some(am) && meeting_has_transcript_text(active_lines) {
+        return .Some((am.clone(), active_lines.to_vec()))
+    }
+    let list = meeting_list_headers(meetings_root, active_id)
+    for pass in 0..2 {
+        let want_active = pass == 0
+        for i in 0..list.len() {
+            if list[i].in_progress != want_active { continue }
+            meeting_ensure_lines(mut list[i])
+            if meeting_has_transcript_text(list[i].lines.view_of()) {
+                return .Some((list[i].manifest.clone(), list[i].lines.clone()))
+            }
+        }
+    }
+    .None
 }
 
 /// Handles `CtlCommand` variants belonging to Meetings (`meeting ...` and `meetings`).
@@ -20,7 +56,7 @@ priv fn handle_live_meeting_ctl(
     cmd: CtlCommand,
     now_ns: u64,
     mut db: bsqlite.Database,
-) -> Option<str> needs { ui.WindowHost, hex_host.StatusHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+) -> Option<str> needs { ui.WindowHost, hex.host.StatusHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.AsrHost, std.sys.Fs, std.sys.Stdio, std.os.Libc } {
     let now_ms = host_epoch_ms().to_u64()
     match cmd {
         CtlCommand.OpenMeetings => {
@@ -71,6 +107,36 @@ priv fn handle_live_meeting_ctl(
                 MeetingControlPlan.MeetingMismatch { message } => .Some("err mismatch: ${message}\n")
                 MeetingControlPlan.Busy { message } => .Some("err busy: ${message}\n")
                 _ => .Some("err invalid meeting transition\n")
+            }
+        }
+        CtlCommand.MeetingCopyLast => {
+            let active_m: Option<MeetingManifest> = if app.meetings.menu_state is .Recording { app.meetings.active_manifest.clone() } else { .None }
+            match latest_meeting_copy_target(app.meetings.meetings_root, app.meetings.menu_state.meeting_id(), active_m, app.meetings.live_lines.view_of()) {
+                .Some((manifest, lines)) => {
+                    let md = render_meeting_copy_markdown(manifest, lines.view_of(), app.meetings.settings.speaker_names, meeting_tz_offset_secs(manifest))
+                    if host_paste_copy_user(md) {
+                        app.history.meetings.mark_copied(manifest.id, .Markdown, now_ns)
+                        app.history.status_note = "Copied Markdown"
+                        app.history.dirty = true
+                        .Some("ok Copied the last meeting transcript\n")
+                    } else {
+                        .Some("err couldn't copy transcript to clipboard\n")
+                    }
+                }
+                .None => .Some("err no meeting transcript is available\n")
+            }
+        }
+        CtlCommand.MeetingSync => {
+            if app.meetings.settings.sync_dir.len() == 0 {
+                .Some("ok imported=0 updated=0 skipped=0\n")
+            } else if !(app.meetings.menu_state is .Idle) {
+                .Some("err busy: meeting is active\n")
+            } else {
+                let rep = run_meeting_sync_now(mut app, now_ns)
+                if rep.changed() {
+                    refresh_meetings_ui_with_tz(mut app, now_ms)
+                }
+                .Some("ok imported=${rep.imported} updated=${rep.updated} skipped=${rep.skipped}\n")
             }
         }
         CtlCommand.MeetingList { json } => {
@@ -132,7 +198,7 @@ priv fn step_meeting_calendar_and_capsule(
     now_ms: u64,
     now_ns: u64,
     mut db: bsqlite.Database,
-) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost } {
+) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.os.Libc, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost } {
     // 1. Poll EventKit only when Meetings is enabled and access is already authorized (never prompts).
     if app.meetings.settings.enabled && now_ns >= app.meetings.next_calendar_poll_ns {
         app.meetings.next_calendar_poll_ns = now_ns + 15_000_000_000
@@ -170,7 +236,7 @@ priv fn step_meeting_calendar_and_capsule(
         let raw_tag = if use_blood { meeting_capsule_poll_tag(mut app.meetings, now_ns) } else { host_meeting_capsule_poll() }
         let act = decode_meeting_capsule_tag(raw_tag)
         match act {
-            MeetingCapsuleAction.None => break
+            MeetingCapsuleAction.Noop => break
             MeetingCapsuleAction.Record => {
                 if app.meetings.active_offer is .Some {
                     apply_meeting_ui_action(mut app, .AcceptOffer, now_ns, mut db)
@@ -284,13 +350,20 @@ priv fn step_meeting_calendar_and_capsule(
     let subtitle = ""
     let url = ""
     let level: f32 = 0.0f32
+    let mic_lv: f32 = 0.0f32
+    let sys_lv: f32 = 0.0f32
     let rec_mute = MeetingMute { paused: app.meetings.paused, mic_muted: app.meetings.mic_muted }
     if app.meetings.menu_state is .Recording {
-        let sys_rms = if rec_mute.paused || app.meetings.system_pcm.len() == 0 { 0.0f32 } else { hex_dsp.measure_chunk(app.meetings.system_pcm.view_of()).rms }
-        app.meetings.sys_level = if rec_mute.paused { 0.0f32 } else { hex_dsp.f32_max(sys_rms, app.meetings.sys_level * 0.82f32) }
+        let sys_rms = if rec_mute.paused || app.meetings.system_pcm.len() == 0 { 0.0f32 } else { hex.dsp.measure_chunk(app.meetings.system_pcm.view_of()).rms }
+        app.meetings.sys_level = if rec_mute.paused { 0.0f32 } else { hex.dsp.f32_max(sys_rms, app.meetings.sys_level * 0.82f32) }
     }
     if app.meetings.menu_state is .Recording { id: rt_id, title: rt_title, started_at_ms, .. } {
         elapsed_sec = if now_ms >= started_at_ms { (now_ms - started_at_ms) / 1000 } else { 0 }
+        let dict_rec = app.machine.phase is .Recording || app.machine.phase is .ReleaseTail
+        let mic_src = if dict_rec && app.settings.labs.meeting_exclude_dictation { 0.0f32 } else { app.settings.mic_level }
+        let (ml, sl) = meeting_capsule_split_levels(rec_mute, mic_src, app.meetings.sys_level)
+        mic_lv = ml
+        sys_lv = sl
         if app.meetings.call_ended_deadline_ns > now_ns || app.meetings.call_ended_active {
             kind = 3
             countdown_sec = meeting_countdown_sec(app.meetings.call_ended_deadline_ns, now_ns)
@@ -302,8 +375,10 @@ priv fn step_meeting_calendar_and_capsule(
             let cmd = if app.history.meetings.is_copied_at(rt_id, .Markdown, now_ns) { 4u64 } else { 0u64 }
             let cpr = if app.history.meetings.is_copied_at(rt_id, .AgentPrompt, now_ns) { 8u64 } else { 0u64 }
             cflags = meeting_capsule_flags(rec_mute) | cmd | cpr | 16u64
-            level = meeting_capsule_level(rec_mute, app.settings.mic_level, app.meetings.sys_level)
+            level = meeting_capsule_level(rec_mute, mic_src, app.meetings.sys_level)
         }
+    } else if (app.meetings.menu_state is .Transcribing) && !use_blood && std.os.macos() {
+        kind = MCAP_KIND_SAVING
     } else if app.meetings.active_offer.clone() is .Some(c) {
         kind = 2
         let (of, ot, os, ou) = meeting_offer_capsule_payload(app.meetings, c)
@@ -325,22 +400,49 @@ priv fn step_meeting_calendar_and_capsule(
         title = app.meetings.saved_toast_title.clone()
     }
     let shown_sec = if kind == 3 { countdown_sec } else { elapsed_sec }
-    let meter_due = kind == 1 && now_ns >= app.meetings.capsule_last_meter_ns + 33_000_000
+    let meter_tick = now_ns >= app.meetings.capsule_last_meter_ns + 33_000_000
+    let meter_due = kind == 1 && meter_tick
     let changed = kind != app.meetings.capsule_kind_shown || cflags != app.meetings.capsule_flags_shown || shown_sec != app.meetings.capsule_last_sec || title != app.meetings.capsule_last_title || subtitle != app.meetings.capsule_last_subtitle || url != app.meetings.capsule_last_url
     if changed || meter_due {
         let pushed = if use_blood {
-            meeting_capsule_push_update(mut app.meetings, kind, app.meetings.capsule_corner, cflags, elapsed_sec, countdown_sec, level, title, subtitle, url, !companion_is_light(app.history), now_ns)
+            meeting_capsule_push_update(mut app.meetings, MeetingCapsuleUpdate {
+                kind, corner: app.meetings.capsule_corner, flags: cflags, elapsed_sec, countdown_sec, level,
+                title: title.clone(), subtitle: subtitle.clone(), url: url.clone(), prefer_dark: !companion_is_light(app.history),
+            }, now_ns)
         } else {
             host_meeting_capsule_update(kind, app.meetings.capsule_corner.code(), cflags, elapsed_sec, countdown_sec, level, title, subtitle, url)
         }
         if pushed {
+            if !use_blood && (kind == 1 || kind == 3) {
+                host_meeting_capsule_levels(mic_lv, sys_lv)
+            }
             app.meetings.capsule_kind_shown = kind
             app.meetings.capsule_flags_shown = cflags
             app.meetings.capsule_last_sec = shown_sec
             app.meetings.capsule_last_title = title
             app.meetings.capsule_last_subtitle = subtitle
             app.meetings.capsule_last_url = url
-            if kind == 1 { app.meetings.capsule_last_meter_ns = now_ns }
+            if kind == 1 || kind == 3 { app.meetings.capsule_last_meter_ns = now_ns }
         }
+    } else if !use_blood && kind == 3 && meter_tick && std.os.macos() {
+        host_meeting_capsule_levels(mic_lv, sys_lv)
+        app.meetings.capsule_last_meter_ns = now_ns
     }
+}
+
+/// Steps the shared smoothed mic level once per live-loop tick while either the companion window
+/// or a meeting recording needs it, resetting to zero otherwise so stale peaks never linger.
+@budget(max_heap_allocs: 0)
+priv fn live_step_mic_level(prev: f32, live_peak: f32, active: bool) -> f32 {
+    if !active { return 0.0f32 }
+    hex.dsp.f32_max(live_peak, prev * 0.82f32)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_capsule_split_levels(mute: MeetingMute, mic_level: f32, sys_level: f32) -> (f32, f32) {
+    if mute.paused {
+        return (0.0f32, 0.0f32)
+    }
+    let mic = if mute.mic_muted { 0.0f32 } else { mic_level }
+    (mic, sys_level)
 }

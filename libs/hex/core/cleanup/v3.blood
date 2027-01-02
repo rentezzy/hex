@@ -1,0 +1,258 @@
+/// Pure-Blood Cleanup v3 decoder: action and span CRFs (`crf.blood`), surviving-pair 9x131
+/// linear punctuation readout, and delta renderer (0 `unsafe`).
+namespace hex.core
+
+priv const CLEANUP_NEG_INF_F32: f32 = -1.0e30f32
+
+/// Flattened per-atom 5-head logits produced by `CleanupTaggerV3`.
+pub struct CleanupLogits {
+    n_words: u64
+    action: Vec<f32>   // n_words * 15
+    left: Vec<f32>     // n_words * 64
+    right: Vec<f32>    // n_words * 64
+    casing: Vec<f32>   // n_words * 4
+    span: Vec<f32>     // n_words * 11
+}
+
+/// Allocates zero-filled 5-head logits sized for `n_words` atoms.
+pub fn CleanupLogits.zeros(n_words: u64) -> CleanupLogits {
+    CleanupLogits {
+        n_words,
+        action: Vec.filled(n_words * 15, 0.0f32),
+        left: Vec.filled(n_words * 64, 0.0f32),
+        right: Vec.filled(n_words * 64, 0.0f32),
+        casing: Vec.filled(n_words * 4, 0.0f32),
+        span: Vec.filled(n_words * 11, 0.0f32),
+    }
+}
+
+priv fn softmax_winner(logits: [f32], floor: f64) -> u64 {
+    let peak = logits[0]
+    let best: u64 = 0
+    for i in 1..logits.len() {
+        if logits[i] > peak {
+            peak = logits[i]
+            best = i
+        }
+    }
+    if best == 0 { return 0 }
+    let total: f64 = 0.0
+    for v in logits { total += std.f64.exp((v - peak).to_f64()) }
+    if total > 0.0 && (1.0 / total) >= floor { best } else { 0 }
+}
+
+priv fn apply_casing_edit(move raw: str, edit: u64) -> str {
+    if raw.len() == 0 { return raw }
+    match edit {
+        1 => capitalize(raw)
+        2 => {
+            let n = std.text.scalar_len(raw.byte(0))
+            std.text.concat(std.text.lower(raw[..n]), raw[n..])
+        }
+        3 => std.text.upper(raw)
+        _ => raw
+    }
+}
+
+priv fn sep_has_dash(sep: str) -> bool {
+    if sep == " " || sep.len() == 0 { return false }
+    sep.contains("--") || has_dash(sep)
+}
+
+priv fn core_has_raw_punct(core: str, trailing_sep: str) -> bool {
+    is_punct(char_before(core, rskip_chars(core, 0, core.len(), is_closer))) || sep_has_dash(trailing_sep)
+}
+
+priv const PUNCT_MARKS: [str; 9] = ["", "", ",", ".", "?", "!", ":", "", ""]
+
+/// Appends `core` and `sep` to `out` with punctuation edit `edit` applied, returning whether the
+/// emitted atom and separator end a sentence (or colon/newline) for the next atom's casing gate.
+priv fn push_punct_edit(mut out: str, core: str, sep: str, edit: u64, has_next: bool, next_core: str) -> bool {
+    if edit == 0 || (!has_next && edit >= 7) {
+        out.push(core)
+        out.push(sep)
+        return has_byte(sep, '\n') || core_ends_sentence_or_colon(core)
+    }
+    let end = rskip_chars(core, 0, core.len(), is_closer)
+    let bare = core[..rskip_chars(core, 0, end, |c| is_punct(c) || is_dash(c))]
+    let core_start = out.len()
+    out.push(bare)
+    out.push(PUNCT_MARKS[edit])
+    out.push(core[end..])
+    let core_end = out.len()
+    if edit == 7 {
+        out.push("\n")
+        return true
+    }
+    if edit == 8 {
+        out.push("\n- ")
+        return true
+    }
+    let before = out.len()
+    for c in sep.chars() {
+        if c != '-' && !is_dash(c) { out.push_char(c) }
+    }
+    if out.len() == before && sep.len() > 0 && has_next {
+        let right_cjk = next_core.len() > 0 && is_cjk(std.text.scalar_at(next_core, 0))
+        if !right_cjk && !is_cjk(char_before(bare, bare.len())) { out.push(" ") }
+    }
+    has_byte(out[before..], '\n') || core_ends_sentence_or_colon(out[core_start..core_end])
+}
+
+@derive(Copy)
+priv struct PunctEditContext {
+    punct_asr: bool
+    seam: bool
+    raw_punct: bool
+    has_next: bool
+}
+
+priv fn punct_edit_allowed(edit: u64, context: PunctEditContext) -> bool {
+    if !context.has_next && edit >= 7 { return false }
+    if context.punct_asr {
+        (context.seam || context.raw_punct) && edit <= 4
+    } else {
+        context.seam || (!context.raw_punct && edit >= 2 && edit <= 4)
+    }
+}
+
+/// Scores the punctuation edits in the `allowed` mask. The rest sit at negative infinity.
+priv fn punct_scores(cfg: CleanupConfig, feats: [f32], allowed: u64, mut scores: [f32]) {
+    let pw = cfg.pair_weight.view_of()
+    let pb = cfg.pair_bias.view_of()
+    for c in 0..9u64 {
+        if !crf_has(allowed, c) {
+            scores[c] = CLEANUP_NEG_INF_F32
+            continue
+        }
+        let row = pw[(c * 131)..(c * 131 + 131)]
+        let s = pb[c]
+        for f in 0..131 { s = s + row[f] * feats[f] }
+        scores[c] = s
+    }
+}
+
+priv fn flag(b: bool) -> f32 { if b { 1.0 } else { 0.0 } }
+
+/// Full Schema-3 pure-Blood decode: action CRF + span BIO CRF + permanent safety + closed-grammar
+/// ITN (`span_logits`) + surviving-pair 9x131 punctuation readout + scalar-zero casing + post.
+pub fn cleanup_v3_decode(
+    atoms: CleanupAtoms,
+    logits: CleanupLogits,
+    config: CleanupConfig,
+    asr: CleanupAsr,
+) -> Result<str, CleanupError> {
+    let items = atoms.items.view_of()
+    let n = items.len()
+    if n == 0 { return .Ok(atoms.leading.clone()) }
+    if logits.n_words != n { return .Err(cleanup_err(.AtomCountMismatch, "cleanup v3 atom count mismatch")) }
+
+    let dec = cleanup_decode_for(config, asr)
+    let states = crf_gated_15(
+        config.crf_start, config.crf_end, config.crf_trans,
+        dec.keep_bias, dec.delete_openers, dec.min_span_prob, logits.action, n,
+    )
+    let spans: Vec<u64> = if dec.use_itn { crf_span_viterbi_11(logits.span, n) } else { [] }
+
+    // Survivors, in order.
+    let kept: Vec<u64> = Vec.with_capacity(n)
+    if states.any(|s| s != 0) {
+        let actions = states.map(cleanup_state_action)
+        let paired = states.map(|s| s >= 11)
+        let words = atoms.items.map(|a| a.core.clone())
+        let _ = cleanup_safety_enforce(words, mut actions, paired)
+        for i in 0..n {
+            if !actions[i].is_delete() { kept.push(i) }
+        }
+    } else {
+        for i in 0..n { kept.push(i) }
+    }
+
+    let rendered = std.text.with_capacity(n * 8 + atoms.leading.len())
+    rendered.push(atoms.leading)
+    let feats: [f32; 131] = [0.0; 131]
+    let scores: [f32; 9] = [0.0; 9]
+    let lv = logits.left.view_of()
+    let rv = logits.right.view_of()
+    let cv = logits.casing.view_of()
+    let punct_asr = !(asr is .Parakeet)
+    let prev_ended_sentence = true
+
+    let m: u64 = 0
+    while m < kept.len() {
+        let start = kept[m]
+        let i = start
+        let formatted: Option<str> = .None
+
+        // Closed-grammar Head-5 ITN consumes an intact BIO run of surviving atoms.
+        if dec.use_itn && itn_kind_from_span_id(spans[i]) is .Some(kind) {
+            let end = i + 1
+            while end < n && spans[end] == spans[i] + 1 { end += 1 }
+            let tail = m + (end - i) - 1
+            if tail < kept.len() && kept[tail] == end - 1 {
+                let span_w: Vec<str> = Vec.from_fn(end - i, |k| items[i + k].core.clone())
+                formatted = itn_format_with_punctuation(kind, span_w)
+                if formatted.is_some() {
+                    m = tail
+                    i = end - 1
+                }
+            }
+        }
+
+        let atom = items[i]
+        let has_next = m + 1 < kept.len()
+        let right = if has_next { kept[m + 1] } else { n }
+        let seam = right > i + 1
+        let has_fmt = formatted.is_some()
+        let core = formatted ?? atom.core.clone()
+
+        let lock = cleanup_lock(core)
+        if has_fmt {
+            for k in start..(i + 1) {
+                let l = cleanup_lock(items[k].core)
+                if l is .Surface || lock is .Free { lock = l }
+            }
+        }
+
+        let punct_edit: u64 = 0
+        if !(lock is .Surface) {
+            let edit_context = PunctEditContext {
+                punct_asr,
+                seam,
+                raw_punct: core_has_raw_punct(atom.core, atom.trailing_sep),
+                has_next,
+            }
+            let allowed: u64 = 1
+            for edit in 1..9u64 {
+                if punct_edit_allowed(edit, edit_context) { allowed |= 1u64 << edit }
+            }
+            let fl = if punct_asr && !seam { dec.min_nonseam_punct_edit_prob } else { dec.min_punct_edit_prob }
+            // Eight masked edits tie, so none can reach a probability above 1/8.
+            if allowed != 1 || !(fl > 0.125) {
+                let _ = std.slice.copy_from(mut feats[0..64], lv[(i * 64)..(i * 64 + 64)])
+                if has_next {
+                    let _ = std.slice.copy_from(mut feats[64..128], rv[(right * 64)..(right * 64 + 64)])
+                } else {
+                    std.slice.fill(mut feats[64..128], 0.0f32)
+                }
+                feats[128] = flag(seam)
+                feats[129] = flag(atom.core.ends_with(",") || sep_has_dash(atom.trailing_sep))
+                feats[130] = flag(items[(i + 1)..right].any(|a| core_ends_terminal(a.core)))
+                punct_scores(config, feats, allowed, mut scores)
+                punct_edit = softmax_winner(scores, fl)
+            }
+        }
+        let case_edit = if lock is .Free {
+            let edit = softmax_winner(cv[(start * 4)..(start * 4 + 4)], dec.min_case_edit_prob)
+            if !prev_ended_sentence && edit == 1 { 0 } else { edit }
+        } else {
+            0
+        }
+        let cased = apply_casing_edit(move core, case_edit)
+        let sep_at = if !has_next && seam { n - 1 } else { i }
+        let next_core = if has_next { items[right].core } else { "" }
+        prev_ended_sentence = push_punct_edit(mut rendered, cased, items[sep_at].trailing_sep, punct_edit, has_next, next_core)
+        m += 1
+    }
+    .Ok(cleanup_post(move rendered, dec.use_itn))
+}

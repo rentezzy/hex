@@ -1,16 +1,16 @@
 /// Tests can never reach a real headset: only the live layer names the hardware service, only the live loop
 /// provides that layer, and no test file mentions either. `hfp_mac.m` also stays inert outside an
-/// app bundle (`libs/hex_host/mac/tests/hfp_host_tests.m`).
+/// app bundle (`libs/hex/host/mac/tests/hfp_host_tests.m`).
 namespace hex
 
 test "only the live app can reach the Stereo HFP hardware" {
     // Spelled apart so this file does not name them.
     let host = "Hfp${"Host"}"
     let layer = "Live${"HfpHw"}"
-    let may_name_host: Vec<str> = ["src/host/hfp_mac.blood", "src/bluetooth/live.blood", "src/live/app.blood", "src/main.blood", "cmd/hex/main.blood", "libs/hex_host/hfp.blood"]
+    let may_name_host: Vec<str> = ["src/host/hfp_mac.blood", "src/bluetooth/live.blood", "src/live/app.blood", "src/live/startup.blood", "src/live/tick.blood", "src/main.blood", "cmd/hex/main.blood", "libs/hex/host/hfp.blood"]
     let may_name_layer: Vec<str> = ["src/host/hfp_mac.blood", "src/bluetooth/live.blood"]
     provide { std.sys.Host } {
-        let stack: Vec<str> = ["src", "cmd", "libs/hex_host", "tools"]
+        let stack: Vec<str> = ["src", "cmd", "libs/hex/host", "tools"]
         let named: u64 = 0
         while !stack.is_empty() {
             let dir = stack.pop() ?? ""

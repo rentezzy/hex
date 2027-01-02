@@ -2,11 +2,18 @@
 /// Zero AppKit calls here; `status_mac.m` is a stateless renderer of the serialized menu spec.
 namespace hex
 
+/// Preference and live-activity inputs for `status_icon_shown`.
+@derive(Copy, Eq, Show)
+priv struct StatusIconVisibility {
+    hide_when_idle: bool = false
+    activity_active: bool = false
+}
+
 /// Whether the macOS menu bar icon should be shown: always, unless `Labs › Hide menu bar icon`
 /// is enabled and neither a meeting nor a screen/annotation recording clip is active.
 @budget(max_heap_allocs: 0)
-priv fn status_icon_shown(hide: bool, activity_active: bool) -> bool {
-    !hide || activity_active
+priv fn status_icon_shown(vis: StatusIconVisibility) -> bool {
+    !vis.hide_when_idle || vis.activity_active
 }
 
 /// True when a meeting (starting, recording, or transcribing) or a screen/annotation recording
@@ -45,6 +52,8 @@ priv const MENU_TAG_STOP_SCREEN_REC: u64 = 26
 priv const MENU_TAG_RESTORE_CAPTURE: u64 = 27
 priv const MENU_TAG_OPEN_SHOTS_DIR: u64 = 28
 priv const MENU_TAG_OPEN_RECS_DIR: u64 = 29
+priv const MENU_TAG_PAUSE_SCREEN_REC: u64 = 30
+priv const MENU_TAG_CAP_PREV_AREA: u64 = 31
 priv const MENU_TAG_RECENT_BASE: u64 = 1_000
 priv const MENU_TAG_MODEL_BASE: u64 = 2_000
 priv const MENU_TAG_MIC_DEFAULT: u64 = 2_999
@@ -58,7 +67,7 @@ priv const RECENT_CAPTURE_TAG_SLOTS: u64 = 16
 
 @derive(Copy, Eq, Show)
 priv enum MenuBarAction {
-    None
+    Idle
     ToggleDictate
     TranscribeFile
     PasteLast
@@ -71,7 +80,9 @@ priv enum MenuBarAction {
     StopMeeting
     TakeScreenshot
     StopScreenRecording
+    TogglePauseScreenRecording
     CaptureArea
+    CapturePreviousArea
     CaptureWindow
     CaptureScreen
     CaptureOcr
@@ -101,14 +112,16 @@ priv enum MenuBarAction {
 /// Decodes a raw `NSStatusItem` tag from `hex_mac_status_poll` into a typed `MenuBarAction`.
 @budget(max_heap_allocs: 0)
 priv fn decode_menu_bar_tag(tag: u64) -> MenuBarAction {
-    if tag == 0 { return .None }
+    if tag == 0 { return .Idle }
     if tag == MENU_TAG_TOGGLE_DICTATE { return .ToggleDictate }
     if tag == MENU_TAG_TRANSCRIBE_FILE { return .TranscribeFile }
     if tag == MENU_TAG_MEETINGS { return .OpenMeetings }
     if tag == MENU_TAG_MEETING_STOP { return .StopMeeting }
     if tag == MENU_TAG_TAKE_SCREENSHOT { return .TakeScreenshot }
     if tag == MENU_TAG_STOP_SCREEN_REC { return .StopScreenRecording }
+    if tag == MENU_TAG_PAUSE_SCREEN_REC { return .TogglePauseScreenRecording }
     if tag == MENU_TAG_CAP_AREA { return .CaptureArea }
+    if tag == MENU_TAG_CAP_PREV_AREA { return .CapturePreviousArea }
     if tag == MENU_TAG_CAP_WINDOW { return .CaptureWindow }
     if tag == MENU_TAG_CAP_SCREEN { return .CaptureScreen }
     if tag == MENU_TAG_CAP_OCR { return .CaptureOcr }
@@ -153,7 +166,7 @@ priv fn decode_menu_bar_tag(tag: u64) -> MenuBarAction {
     if tag >= MENU_TAG_CAP_RECENT_OPEN_BASE && tag < MENU_TAG_CAP_RECENT_OPEN_BASE + RECENT_CAPTURE_TAG_SLOTS {
         return .OpenRecentCapture { index: tag - MENU_TAG_CAP_RECENT_OPEN_BASE }
     }
-    .None
+    .Idle
 }
 
 @derive(Eq, Show)
@@ -165,25 +178,183 @@ priv struct RecentCaptureMenuEntry {
     tag_slot: Option<u64> = Option<u64>.None
 }
 
+@derive(Eq, Show)
+priv struct MenuKeyEq {
+    key: str = ""
+    mods: str = ""
+}
+
+@derive(Eq, Show)
+priv struct CaptureMenuShortcuts {
+    toolbar: MenuKeyEq = MenuKeyEq {}
+    history: MenuKeyEq = MenuKeyEq {}
+    ocr: MenuKeyEq = MenuKeyEq {}
+    record: MenuKeyEq = MenuKeyEq {}
+    area: MenuKeyEq = MenuKeyEq {}
+    repeat: MenuKeyEq = MenuKeyEq {}
+    window: MenuKeyEq = MenuKeyEq {}
+    screen: MenuKeyEq = MenuKeyEq {}
+    annotate: MenuKeyEq = MenuKeyEq {}
+}
+
+/// Maps a macOS ANSI virtual keycode to a printable TSV menu key equivalent:
+/// lowercase single ASCII character, `"Space"`, or `"F1"`..`"F20"` (matching Rust Hex `menu_key`).
+priv fn menu_key_for_code(code: u16) -> Option<str> {
+    match code {
+        49 => return .Some("Space")
+        106 => return .Some("F16")
+        64 => return .Some("F17")
+        79 => return .Some("F18")
+        80 => return .Some("F19")
+        90 => return .Some("F20")
+        _ => ()
+    }
+    let name = key_code_name(code)
+    if name.len() == 1 {
+        let b = name.byte(0)
+        if b >= 0x21u8 && b <= 0x7eu8 {
+            return .Some(std.text.lower(name))
+        }
+        return .None
+    }
+    if is_function_keycode(code) && name.starts_with("F") {
+        return .Some(name)
+    }
+    .None
+}
+
+/// Converts a `HotkeyBinding` into a TSV `(key, mods)` pair (`mods` uses `^`/`o`/`s`/`c`).
+/// Returns `.None` for modifier-only, Fn-requiring, bare non-function, or unnameable keys.
+priv fn menu_key_eq_for_binding(b: HotkeyBinding) -> Option<MenuKeyEq> {
+    if b.fn_key { return .None }
+    let .Some(code) = b.key_code else { return .None }
+    let .Some(key) = menu_key_for_code(code) else { return .None }
+    let mods = ""
+    if !(b.ctrl is .Off) { mods.push("^") }
+    if !(b.opt is .Off) { mods.push("o") }
+    if !(b.shift is .Off) { mods.push("s") }
+    if !(b.cmd is .Off) { mods.push("c") }
+    if mods.len() == 0 && !is_function_keycode(code) { return .None }
+    .Some(MenuKeyEq { key, mods })
+}
+
+priv fn menu_key_eq_seen(seen: [MenuKeyEq], cand: MenuKeyEq) -> bool {
+    for k in seen {
+        if k.key == cand.key && k.mods == cand.mods { return true }
+    }
+    false
+}
+
+priv fn menu_reserve_binding(b: HotkeyBinding, mut seen_b: Vec<HotkeyBinding>, mut seen_k: Vec<MenuKeyEq>) {
+    seen_b.push(b)
+    if menu_key_eq_for_binding(b) is .Some(eq) {
+        seen_k.push(eq)
+    }
+}
+
+priv fn menu_claim_capture_key(
+    opt_b: Option<HotkeyBinding>,
+    mut seen_b: Vec<HotkeyBinding>,
+    mut seen_k: Vec<MenuKeyEq>,
+) -> MenuKeyEq {
+    let .Some(b) = opt_b else { return MenuKeyEq {} }
+    let chord_clash = hotkey_conflicts_any(b, seen_b.view_of())
+    seen_b.push(b)
+    if chord_clash { return MenuKeyEq {} }
+    let .Some(eq) = menu_key_eq_for_binding(b) else { return MenuKeyEq {} }
+    if menu_key_eq_seen(seen_k.view_of(), eq) { return MenuKeyEq {} }
+    seen_k.push(MenuKeyEq { key: eq.key.clone(), mods: eq.mods.clone() })
+    eq
+}
+
+/// Resolves the dynamic `Paste Last` menu shortcut from the user's configured binding.
+/// Returns an empty shortcut when shortcuts are paused, no binding is set, or the binding
+/// clashes with static menu shortcuts (`⌘,`, `⌘Q`), dictation, extra, or cancel shortcuts.
+priv fn resolve_paste_last_menu_shortcut(
+    paste_last: Option<HotkeyBinding>,
+    primary: HotkeyBinding,
+    extras: [HotkeyBinding],
+    cancel: Option<HotkeyBinding>,
+    shortcuts_paused: bool,
+) -> MenuKeyEq {
+    if shortcuts_paused { return MenuKeyEq {} }
+    let .Some(pb) = paste_last else { return MenuKeyEq {} }
+    let seen_b: Vec<HotkeyBinding> = []
+    let seen_k: Vec<MenuKeyEq> = [
+        MenuKeyEq { key: ",", mods: "c" },
+        MenuKeyEq { key: "q", mods: "c" },
+    ]
+    menu_reserve_binding(primary, mut seen_b, mut seen_k)
+    for eb in extras {
+        menu_reserve_binding(eb, mut seen_b, mut seen_k)
+    }
+    if cancel is .Some(cb) { menu_reserve_binding(cb, mut seen_b, mut seen_k) }
+    let claimed = menu_claim_capture_key(.Some(pb), mut seen_b, mut seen_k)
+    claimed
+}
+
+/// Resolves active, non-clashing menu-bar key equivalents for Capture items in `drain_hotkeys`
+/// precedence order (`toolbar`, `history`, `area`, `repeat`, `window`, `screen`, `text`, `record`, `annotate`).
+/// Skips unset, inactive (disabled/paused), and bindings clashing with dictation, paste-last,
+/// cancel, static menu shortcuts (`⌘,`, `⌘Q`), or earlier capture shortcuts.
+priv fn resolve_capture_menu_shortcuts(
+    cap_cfg: CaptureSettings,
+    primary: HotkeyBinding,
+    extras: [HotkeyBinding],
+    paste_last: Option<HotkeyBinding>,
+    cancel: Option<HotkeyBinding>,
+    shortcuts_paused: bool,
+) -> CaptureMenuShortcuts {
+    if !cap_cfg.enabled || shortcuts_paused { return CaptureMenuShortcuts {} }
+    let seen_b: Vec<HotkeyBinding> = []
+    let seen_k: Vec<MenuKeyEq> = [
+        MenuKeyEq { key: ",", mods: "c" },
+        MenuKeyEq { key: "q", mods: "c" },
+    ]
+    menu_reserve_binding(primary, mut seen_b, mut seen_k)
+    for eb in extras {
+        menu_reserve_binding(eb, mut seen_b, mut seen_k)
+    }
+    if paste_last is .Some(pb) { menu_reserve_binding(pb, mut seen_b, mut seen_k) }
+    if cancel is .Some(cb) { menu_reserve_binding(cb, mut seen_b, mut seen_k) }
+    let toolbar = menu_claim_capture_key(cap_cfg.toolbar_hotkey, mut seen_b, mut seen_k)
+    let history = menu_claim_capture_key(cap_cfg.history_hotkey, mut seen_b, mut seen_k)
+    let area = menu_claim_capture_key(cap_cfg.area_hotkey, mut seen_b, mut seen_k)
+    let repeat = menu_claim_capture_key(cap_cfg.repeat_area_hotkey, mut seen_b, mut seen_k)
+    let window = menu_claim_capture_key(cap_cfg.window_hotkey, mut seen_b, mut seen_k)
+    let screen = menu_claim_capture_key(cap_cfg.screen_hotkey, mut seen_b, mut seen_k)
+    let ocr = menu_claim_capture_key(cap_cfg.text_hotkey, mut seen_b, mut seen_k)
+    let record = menu_claim_capture_key(cap_cfg.record_hotkey, mut seen_b, mut seen_k)
+    let annotate = menu_claim_capture_key(cap_cfg.annotate_hotkey, mut seen_b, mut seen_k)
+    CaptureMenuShortcuts { toolbar, history, ocr, record, area, repeat, window, screen, annotate }
+}
+
+/// True when the screenshots and recordings folders normalize to the same non-empty path.
+priv fn capture_folders_same(shots_dir: str, recs_dir: str) -> bool {
+    let a = capture_strip_trailing_slashes(shots_dir.trim())
+    let b = capture_strip_trailing_slashes(recs_dir.trim())
+    a.len() > 0 && a == b
+}
+
 priv struct StatusMenuSnapshot {
     status_line: str
     is_dictating: bool
     recording_meeting: bool = false
     call_offer: bool = false
     has_last_transcript: bool
-    hotkey_label: str
-    cleanup_enabled: bool
-    sfx_enabled: bool
-    launch_at_login: bool
-    recents: Vec<str>
+    paste_last_shortcut: MenuKeyEq = MenuKeyEq {}
+    meetings_enabled: bool = false
     model_names: Vec<str>
     active_model_idx: Option<u64>
-    mic_names: Vec<str>
-    active_mic_idx: Option<u64>
     upcoming_meetings: Vec<str> = []
     recording_screen: bool = false
+    recording_screen_paused: bool = false
+    recording_screen_can_pause: bool = false
     recording_screen_elapsed: str = ""
     capture_enabled: bool = true
+    capture_shortcuts: CaptureMenuShortcuts = CaptureMenuShortcuts {}
+    same_capture_folder: bool = false
+    has_last_area: bool = false
     can_restore_capture: bool = false
     recent_captures: Vec<RecentCaptureMenuEntry> = []
     shortcuts_paused: bool = false
@@ -193,7 +364,7 @@ priv struct StatusMenuSnapshot {
 }
 
 priv fn sanitize_menu_field(s: str) -> str {
-    let flat = format_single_line(s, 52)
+    let flat = hex.core.format_single_line(s, 52)
     let out = Vec.with_capacity<u8>(flat.len())
     for i in 0..flat.len() {
         let b = flat.byte(i)
@@ -268,6 +439,8 @@ priv fn menu_flag(b: bool) -> str {
 }
 
 /// Builds a concise single-line menu status header from live app state.
+/// Healthy idle (`.Hidden` with a model, no warming or secure input) returns `""` so the
+/// menu omits its header row.
 priv fn build_status_header_line(
     mode: HudMode,
     model_name: str,
@@ -289,7 +462,7 @@ priv fn build_status_header_line(
         HudMode.Listening => "Listening… · ${model_name}"
         HudMode.Processing => "Transcribing… · ${model_name}"
         HudMode.Error => "Error · ${model_name}"
-        HudMode.Hidden => "Ready · ${model_name}"
+        HudMode.Hidden => ""
     }
 }
 
@@ -302,71 +475,18 @@ priv fn build_status_menu_spec(snap: StatusMenuSnapshot) -> str {
         } else {
             "00:00"
         }
-        out.push("H\tRecording screen · ${elapsed}\n")
-        out.push("I\t${MENU_TAG_STOP_SCREEN_REC}\t0\t1\t\t\tStop Screen Recording\tstop.circle.fill\tred\n")
+        let hdr_prefix = if snap.recording_screen_paused { "Recording paused" } else { "Recording screen" }
+        out.push("H\t${hdr_prefix} · ${elapsed}\n")
+        if snap.recording_screen_can_pause {
+            let p_lbl = if snap.recording_screen_paused { "Resume Recording" } else { "Pause Recording" }
+            let p_sym = if snap.recording_screen_paused { "play.circle" } else { "pause.circle" }
+            out.push("I\t${MENU_TAG_PAUSE_SCREEN_REC}\t0\t1\t\t\t${p_lbl}\t${p_sym}\n")
+        }
+        let rk = snap.capture_shortcuts.record.key
+        let rm = snap.capture_shortcuts.record.mods
+        out.push("I\t${MENU_TAG_STOP_SCREEN_REC}\t0\t1\t${rk}\t${rm}\tStop Screen Recording\tstop.circle.fill\tred\n")
         out.push("S\n")
     }
-    out.push("H\t${sanitize_menu_field(snap.status_line)}\n")
-    if snap.recording_meeting {
-        out.push("I\t${MENU_TAG_MEETING_STOP}\t0\t1\t\t\tStop Meeting Recording\tstop.circle\n")
-    }
-    let dict_title = if snap.is_dictating {
-        "Stop Dictation"
-    } else if snap.hotkey_label.len() > 0 {
-        "Start Dictation (${snap.hotkey_label})"
-    } else {
-        "Start Dictation"
-    }
-    out.push("I\t${MENU_TAG_TOGGLE_DICTATE}\t0\t1\t\t\t${sanitize_menu_field(dict_title)}\twaveform\n")
-    out.push("I\t${MENU_TAG_TRANSCRIBE_FILE}\t0\t1\t\t\tTranscribe Audio File…\twaveform.circle\n")
-    if snap.capture_enabled {
-        out.push("I\t${MENU_TAG_CAP_ANNOTATE}\t0\t1\t\t\tAnnotate Screen…\tpencil.tip.crop.circle\n")
-    }
-    out.push("S\n")
-
-    let has_last = menu_flag(snap.has_last_transcript)
-    out.push("I\t${MENU_TAG_PASTE_LAST}\t0\t${has_last}\tV\tos\tPaste Last Transcript\tdoc.on.clipboard\n")
-    out.push("I\t${MENU_TAG_PASTE_PICKER}\t0\t1\t\t\tPaste Last Picker…\tlist.bullet\n")
-    out.push("I\t${MENU_TAG_COPY_LAST}\t0\t${has_last}\t\t\tCopy Last Transcript\ttext.alignleft\n")
-
-    if snap.recents.len() > 0 {
-        out.push("B\tRecent Transcripts\tclock.arrow.circlepath\n")
-        let limit = if snap.recents.len() > 5 { 5 } else { snap.recents.len() }
-        for i in 0..limit {
-            let tag = MENU_TAG_RECENT_BASE + i
-            out.push("I\t${tag}\t0\t1\t\t\t${sanitize_menu_field(snap.recents[i])}\n")
-        }
-        out.push("E\n")
-    }
-    out.push("S\n")
-
-    if snap.model_names.len() > 0 {
-        out.push("B\tSpeech Model\twaveform.badge.mic\n")
-        for i in 0..snap.model_names.len() {
-            let is_act = snap.active_model_idx == .Some(i)
-            let tag = MENU_TAG_MODEL_BASE + i
-            out.push("I\t${tag}\t${menu_flag(is_act)}\t1\t\t\t${sanitize_menu_field(snap.model_names[i])}\n")
-        }
-        out.push("E\n")
-    }
-
-    out.push("B\tMicrophone\tmic\n")
-    let def_act = snap.active_mic_idx is .None
-    out.push("I\t${MENU_TAG_MIC_DEFAULT}\t${menu_flag(def_act)}\t1\t\t\tSystem Default\n")
-    for i in 0..snap.mic_names.len() {
-        let is_act = snap.active_mic_idx == .Some(i)
-        let tag = MENU_TAG_MIC_BASE + i
-        out.push("I\t${tag}\t${menu_flag(is_act)}\t1\t\t\t${sanitize_menu_field(snap.mic_names[i])}\n")
-    }
-    out.push("E\n")
-
-    out.push("I\t${MENU_TAG_TOGGLE_CLEANUP}\t${menu_flag(snap.cleanup_enabled)}\t1\t\t\tSmart Cleanup\n")
-    out.push("I\t${MENU_TAG_TOGGLE_SFX}\t${menu_flag(snap.sfx_enabled)}\t1\t\t\tSound Effects\n")
-    let pause_lbl = if snap.shortcuts_paused { "Resume Shortcuts" } else { "Pause Shortcuts" }
-    let pause_sym = if snap.shortcuts_paused { "play.circle" } else { "pause.circle" }
-    out.push("I\t${MENU_TAG_TOGGLE_PAUSE}\t${menu_flag(snap.shortcuts_paused)}\t1\t\t\t${pause_lbl}\t${pause_sym}\n")
-    out.push("S\n")
-
     if snap.upcoming_meetings.len() > 0 {
         out.push("H\tUpcoming\n")
         let ulim = if snap.upcoming_meetings.len() > 3 { 3 } else { snap.upcoming_meetings.len() }
@@ -376,36 +496,75 @@ priv fn build_status_menu_spec(snap: StatusMenuSnapshot) -> str {
         }
         out.push("S\n")
     }
-    let meetings = if snap.call_offer { "Call Detected · Meetings…" } else { "Meetings…" }
-    out.push("I\t${MENU_TAG_MEETINGS}\t0\t1\t\t\t${meetings}\tmic\n")
-    out.push("I\t${MENU_TAG_HISTORY}\t0\t1\t\t\tHistory\tclock.arrow.circlepath\n")
-    out.push("I\t${MENU_TAG_VOCAB}\t0\t1\t\t\tVocabulary\ttext.book.closed\n")
-
-    if snap.capture_enabled {
+    if snap.status_line.trim().len() > 0 {
+        out.push("H\t${sanitize_menu_field(snap.status_line)}\n")
+    }
+    if snap.recording_meeting {
+        out.push("I\t${MENU_TAG_MEETING_STOP}\t0\t1\t\t\tStop Meeting Recording\tstop.circle\n")
         out.push("S\n")
-        out.push("I\t${MENU_TAG_TAKE_SCREENSHOT}\t0\t1\t\t\tTake Screenshot\tviewfinder\n")
-        out.push("I\t${MENU_TAG_CAP_OCR}\t0\t1\t\t\tCopy Text (OCR)\ttext.viewfinder\n")
+    } else if snap.meetings_enabled || snap.call_offer {
+        let meetings = if snap.call_offer { "Call Detected · Meetings…" } else { "Meetings…" }
+        out.push("I\t${MENU_TAG_MEETINGS}\t0\t1\t\t\t${meetings}\tmic\n")
+        out.push("S\n")
+    }
+    if snap.is_dictating {
+        out.push("I\t${MENU_TAG_TOGGLE_DICTATE}\t0\t1\t\t\tStop Dictation\twaveform\n")
+    }
+    if snap.shortcuts_paused {
+        out.push("I\t${MENU_TAG_TOGGLE_PAUSE}\t0\t1\t\t\tResume Shortcuts\tplay.circle\n")
+    }
+    if snap.capture_enabled {
+        let ak = snap.capture_shortcuts.annotate.key
+        let am = snap.capture_shortcuts.annotate.mods
+        out.push("I\t${MENU_TAG_CAP_ANNOTATE}\t0\t1\t${ak}\t${am}\tAnnotate\tpencil.tip.crop.circle\n")
+    }
+    let has_last = menu_flag(snap.has_last_transcript)
+    let pk = snap.paste_last_shortcut.key
+    let pm = snap.paste_last_shortcut.mods
+    out.push("I\t${MENU_TAG_PASTE_LAST}\t0\t${has_last}\t${pk}\t${pm}\tPaste Last\tdoc.on.clipboard\n")
+    out.push("B\tSpeech Model\twaveform.badge.mic\n")
+    if snap.model_names.len() == 0 {
+        out.push("H\tNo downloaded models\n")
+    } else {
+        for i in 0..snap.model_names.len() {
+            let is_act = snap.active_model_idx == .Some(i)
+            let tag = MENU_TAG_MODEL_BASE + i
+            out.push("I\t${tag}\t${menu_flag(is_act)}\t1\t\t\t${sanitize_menu_field(snap.model_names[i])}\n")
+        }
+    }
+    out.push("S\n")
+    out.push("I\t${MENU_TAG_SETTINGS}\t0\t1\t\t\tManage Models…\n")
+    out.push("E\n")
+    if snap.capture_enabled {
+        let sc = snap.capture_shortcuts
+        out.push("S\n")
+        out.push("I\t${MENU_TAG_TAKE_SCREENSHOT}\t0\t1\t${sc.toolbar.key}\t${sc.toolbar.mods}\tTake Screenshot\tviewfinder\n")
+        out.push("I\t${MENU_TAG_CAP_OCR}\t0\t1\t${sc.ocr.key}\t${sc.ocr.mods}\tCopy Text (OCR)\ttext.viewfinder\n")
         if !snap.recording_screen {
-            out.push("I\t${MENU_TAG_CAP_RECORD}\t0\t1\t\t\tRecord Screen\tvideo\n")
+            out.push("I\t${MENU_TAG_CAP_RECORD}\t0\t1\t${sc.record.key}\t${sc.record.mods}\tRecord Screen\tvideo\n")
         }
         out.push("B\tMore Capture\n")
-        out.push("I\t${MENU_TAG_CAP_AREA}\t0\t1\t\t\tCapture Area\trectangle.dashed\n")
-        out.push("I\t${MENU_TAG_CAP_WINDOW}\t0\t1\t\t\tCapture Window\tmacwindow\n")
-        out.push("I\t${MENU_TAG_CAP_SCREEN}\t0\t1\t\t\tCapture Full Screen\tdisplay\n")
+        out.push("I\t${MENU_TAG_CAP_AREA}\t0\t1\t${sc.area.key}\t${sc.area.mods}\tCapture Area\trectangle.dashed\n")
+        out.push("I\t${MENU_TAG_CAP_PREV_AREA}\t0\t${menu_flag(snap.has_last_area)}\t${sc.repeat.key}\t${sc.repeat.mods}\tCapture Previous Area\tarrow.clockwise\n")
+        out.push("I\t${MENU_TAG_CAP_WINDOW}\t0\t1\t${sc.window.key}\t${sc.window.mods}\tCapture Window\tmacwindow\n")
+        out.push("I\t${MENU_TAG_CAP_SCREEN}\t0\t1\t${sc.screen.key}\t${sc.screen.mods}\tCapture Full Screen\tdisplay\n")
         out.push("S\n")
         out.push("I\t${MENU_TAG_RESTORE_CAPTURE}\t0\t${menu_flag(snap.can_restore_capture)}\t\t\tRestore Last Capture\tarrow.uturn.backward.square\n")
-        out.push("I\t${MENU_TAG_CAPTURES}\t0\t1\t\t\tScreenshot History…\tclock.arrow.circlepath\n")
-        out.push("I\t${MENU_TAG_OPEN_SHOTS_DIR}\t0\t1\t\t\tOpen Screenshots Folder\tfolder\n")
-        out.push("I\t${MENU_TAG_OPEN_RECS_DIR}\t0\t1\t\t\tOpen Recordings Folder\tfolder\n")
+        let cap_lim = if snap.recent_captures.len() > MAX_RECENT_CAPTURES {
+            MAX_RECENT_CAPTURES
+        } else {
+            snap.recent_captures.len()
+        }
+        if cap_lim == 0 {
+            out.push("I\t${MENU_TAG_CAPTURES}\t0\t1\t${sc.history.key}\t${sc.history.mods}\tScreenshot History…\tclock.arrow.circlepath\n")
+        }
+        if !snap.same_capture_folder {
+            out.push("I\t${MENU_TAG_OPEN_RECS_DIR}\t0\t1\t\t\tOpen Recordings Folder\n")
+        }
         out.push("E\n")
 
-        if snap.recent_captures.len() > 0 {
+        if cap_lim > 0 {
             out.push("S\n")
-            let cap_lim = if snap.recent_captures.len() > MAX_RECENT_CAPTURES {
-                MAX_RECENT_CAPTURES
-            } else {
-                snap.recent_captures.len()
-            }
             for i in 0..cap_lim {
                 let is_rec = snap.recent_captures[i].is_recording
                 let kind = if is_rec { CaptureKind.Recording } else { CaptureKind.Screenshot }
@@ -419,18 +578,15 @@ priv fn build_status_menu_spec(snap: StatusMenuSnapshot) -> str {
                 let m = sanitize_menu_field(snap.recent_captures[i].meta)
                 out.push("R\t${c_tag}\t${p_tag}\t${r_tag}\t${rec_flag}\t${p}\t${t}\t${m}\n")
             }
-            out.push("I\t${MENU_TAG_CAPTURES}\t0\t1\t\t\tView History\n")
+            out.push("I\t${MENU_TAG_CAPTURES}\t0\t1\t${sc.history.key}\t${sc.history.mods}\tView History\n")
         }
+        out.push("I\t${MENU_TAG_OPEN_SHOTS_DIR}\t0\t1\t\t\tOpen Screenshots Folder\n")
     }
-
     out.push("S\n")
-    out.push("I\t${MENU_TAG_SCOPE}\t0\t1\t\t\tAppearance\n")
     out.push("I\t${MENU_TAG_SETTINGS}\t0\t1\t,\tc\tSettings…\n")
-    out.push("I\t${MENU_TAG_TOGGLE_LOGIN}\t${menu_flag(snap.launch_at_login)}\t1\t\t\tLaunch at Login\n")
     if snap.update_item_label.len() > 0 {
         out.push("I\t${MENU_TAG_UPDATE}\t0\t${menu_flag(snap.update_item_enabled)}\t\t\t${sanitize_menu_field(snap.update_item_label)}\n")
     }
-    out.push("S\n")
     let app_lbl = if snap.app_name.len() > 0 { sanitize_menu_field(snap.app_name) } else { "Blood Hex" }
     out.push("I\t${MENU_TAG_QUIT}\t0\t1\tq\tc\tQuit ${app_lbl}\n")
     out

@@ -11,16 +11,11 @@ source "$ROOT/scripts/lib.sh"
 # `--hot` hands off to the resident Blood watcher (instant shader reload, incremental rebuild).
 if [ "${1:-}" = "--hot" ]; then
   shift
-  DB="${BLOOD_DB:-${B2_DB:-$ROOT/.blood/store}}"
-  BRANCH="${BLOOD_BRANCH:-main}"
   [ -x "$BLOOD" ] || { echo "dev.sh: run ./scripts/bootstrap.sh first" >&2; exit 1; }
   HOT_BIN="$ROOT/.build/hot-dev"
   if [ ! -x "$HOT_BIN" ] || [ "$ROOT/tools/hot_dev/main.blood" -nt "$HOT_BIN" ] || [ "$ROOT/tools/hot_dev/package.blood" -nt "$HOT_BIN" ]; then
     mkdir -p "$ROOT/.build"
-    if [ ! -d "$DB" ]; then
-      "$BLOOD" --db "$DB" --store-branch "$BRANCH" load "$ROOT"
-    fi
-    "$BLOOD" --db "$DB" --store-branch "$BRANCH" build hot_dev.main -o "$HOT_BIN"
+    "$BLOOD" build hot_dev.main -o "$HOT_BIN"
   fi
   exec "$HOT_BIN" --root "$ROOT" "$@"
 fi
@@ -28,7 +23,7 @@ fi
 SOCK="${BLOOD_HEX_SOCKET:-$HOME/.blood-hex-dev/ctl.sock}"
 SHADERS=("${HEX_WATCHED_SHADERS[@]}")
 # Keep in exact sync with `watched_roots()` in tools/hot_dev/main.blood (checked by test).
-WATCH_ROOTS=(cmd/hex src libs/hex_dsp libs/hex_asr libs/hex_net libs/hex_host)
+WATCH_ROOTS=(cmd/hex src libs/hex/dsp libs/hex/asr libs/hex/core libs/hex/net libs/hex/host)
 
 if [ "$(uname -s)" = "Darwin" ]; then
   STAT_MTIME_ARGS=(-f '%Fm')

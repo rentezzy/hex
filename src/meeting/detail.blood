@@ -18,7 +18,7 @@ priv const MEETING_DETAIL_ICON_SZ: f32 = 22.0
 
 @derive(Copy, Eq)
 priv enum MeetingPillKind {
-    None
+    Hidden
     Recording
     Transcribing
     Interrupted
@@ -43,7 +43,7 @@ priv fn meeting_master_x(w_pt: f32) -> f32 { meeting_pane_x(w_pt) }
 priv fn meeting_master_w(w_pt: f32) -> f32 {
     let pw = meeting_pane_w(w_pt)
     if !meeting_is_split(w_pt) { return pw }
-    hex_dsp.f32_clamp(pw * 0.40, 250.0, 316.0)
+    hex.dsp.f32_clamp(pw * 0.40, 250.0, 316.0)
 }
 
 @budget(max_heap_allocs: 0)
@@ -58,7 +58,7 @@ priv fn meeting_detail_rect(st: HistoryUiState) -> ui.Rect {
     let right = meeting_pane_x(st.width) + meeting_pane_w(st.width)
     let top = MEETING_SEARCH_Y
     let bot = meeting_card_bottom(st)
-    ui.Rect.new(dx, top, hex_dsp.f32_max(right - dx, 0.0), hex_dsp.f32_max(bot - top, 0.0))
+    ui.Rect.new(dx, top, hex.dsp.f32_max(right - dx, 0.0), hex.dsp.f32_max(bot - top, 0.0))
 }
 
 /// Side-by-side Recordings workspace (wide window, list subview, not first-run setup).
@@ -82,7 +82,7 @@ priv fn meeting_detail_visible(st: HistoryUiState) -> bool {
 @budget(max_heap_allocs: 0)
 priv fn meeting_sheet_inner(st: HistoryUiState) -> ui.Rect {
     let s = page_body_rect(st.width, st.height)
-    ui.Rect.new(s.x + 1.0, s.y + 1.0, hex_dsp.f32_max(s.w - 2.0, 0.0), hex_dsp.f32_max(s.h - 2.0, 0.0))
+    ui.Rect.new(s.x + 1.0, s.y + 1.0, hex.dsp.f32_max(s.w - 2.0, 0.0), hex.dsp.f32_max(s.h - 2.0, 0.0))
 }
 
 @budget(max_heap_allocs: 0)
@@ -99,7 +99,7 @@ priv fn meeting_detail_bar_h(st: HistoryUiState) -> f32 {
 priv fn meeting_detail_body_clip(st: HistoryUiState) -> ui.Rect {
     let dr = meeting_detail_rect(st)
     let bh = meeting_detail_bar_h(st)
-    let body = ui.Rect.new(dr.x - 2.0, dr.y + bh, dr.w + 4.0, hex_dsp.f32_max(dr.h - bh, 0.0))
+    let body = ui.Rect.new(dr.x - 2.0, dr.y + bh, dr.w + 4.0, hex.dsp.f32_max(dr.h - bh, 0.0))
     rect_intersect(body, meeting_sheet_inner(st))
 }
 
@@ -130,8 +130,13 @@ priv fn meeting_detail_action_slot(st: HistoryUiState, base: u64) -> u64 {
 }
 
 @budget(max_heap_allocs: 0)
+priv fn meeting_detail_back_label(st: HistoryUiState) -> str {
+    if st.width < 760.0 { "Meetings" } else { "Back to Meetings" }
+}
+
+@budget(max_heap_allocs: 0)
 priv fn meeting_detail_back_rect(st: HistoryUiState) -> ui.Rect {
-    let bw = push_button_w("chevron.left", "All")
+    let bw = push_button_w("chevron.left", meeting_detail_back_label(st))
     let y = MEETING_SEARCH_Y - st.page_scroll + (MEETING_DETAIL_BAR_H - DS_SEG_COMPACT_H) * 0.5
     ui.Rect.new(pane_content_x(st.width), y, bw, DS_SEG_COMPACT_H)
 }
@@ -202,7 +207,7 @@ priv fn meeting_rename_field_rect(st: HistoryUiState) -> ui.Rect {
     let y = meeting_detail_doc_top(st)
     let sw = push_button_w("", "Save")
     let cw = push_button_w("", "Cancel")
-    let fw = hex_dsp.f32_max(min_f32(w - sw - cw - 12.0, 320.0), 48.0)
+    let fw = hex.dsp.f32_max(min_f32(w - sw - cw - 12.0, 320.0), 48.0)
     ui.Rect.new(x, y, fw, MEETING_HDR_CTRL_H)
 }
 
@@ -225,7 +230,7 @@ priv fn meeting_detail_clip(st: HistoryUiState) -> ui.Rect {
     if meeting_split_active(st) { return meeting_detail_body_clip(st) }
     let inner = meeting_sheet_inner(st)
     let top = MEETING_SEARCH_Y - 2.0
-    ui.Rect.new(inner.x, top, inner.w, hex_dsp.f32_max(inner.y + inner.h - top, 0.0))
+    ui.Rect.new(inner.x, top, inner.w, hex.dsp.f32_max(inner.y + inner.h - top, 0.0))
 }
 
 
@@ -250,9 +255,9 @@ priv fn clamp_meeting_detail_scroll(mut st: HistoryUiState) {
         st.meetings.detail_scroll_y = 0.0
         return
     }
-    let body_h = hex_dsp.f32_max(meeting_detail_body_clip(st).h, 40.0)
-    let max_s = hex_dsp.f32_max(meeting_detail_content_height(st) - body_h, 0.0)
-    st.meetings.detail_scroll_y = hex_dsp.f32_clamp(st.meetings.detail_scroll_y, 0.0, max_s)
+    let body_h = hex.dsp.f32_max(meeting_detail_body_clip(st).h, 40.0)
+    let max_s = hex.dsp.f32_max(meeting_detail_content_height(st) - body_h, 0.0)
+    st.meetings.detail_scroll_y = hex.dsp.f32_clamp(st.meetings.detail_scroll_y, 0.0, max_s)
 }
 
 // --- Shared Document Measurement & Helpers ----------------------------------------------------
@@ -399,21 +404,21 @@ priv fn meeting_pill_kind(st: HistoryUiState, m: LoadedMeeting) -> MeetingPillKi
         MeetingStatus.Recording => if stopping { .Transcribing } else { .Recording }
         MeetingStatus.Starting => .Recording
         MeetingStatus.Transcribing => .Transcribing
-        MeetingStatus.Complete => if m.in_progress { .Recording } else { .None }
+        MeetingStatus.Complete => if m.in_progress { .Recording } else { .Hidden }
         MeetingStatus.Interrupted => .Interrupted
         MeetingStatus.Failed => .Failed
     }
 }
 
 priv fn meeting_draw_status_pill(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, x: f32, cy: f32, clip: ui.Rect, kind: MeetingPillKind, pal: Palette) -> f32 {
-    if kind is .None { return 0.0 }
+    if kind is .Hidden { return 0.0 }
     let light = pal_is_light(pal)
     let (lbl, fill, dot_col) = match kind {
         MeetingPillKind.Recording => ("Recording", color_with_alpha(pal.danger_fill, if light { 0.12 } else { 0.26 }), pal.danger)
         MeetingPillKind.Transcribing => ("Transcribing", color_with_alpha(pal.accent, if light { 0.12 } else { 0.20 }), pal.accent_ink)
         MeetingPillKind.Failed => ("Failed", color_with_alpha(pal.danger_fill, if light { 0.12 } else { 0.22 }), pal.danger)
         MeetingPillKind.Interrupted => ("Interrupted", pal.control_well, pal.label_secondary)
-        MeetingPillKind.None => ("", ui.Color.clear(), pal.label_secondary)
+        MeetingPillKind.Hidden => ("", ui.Color.clear(), pal.label_secondary)
     }
     let txt_col = if (kind is .Recording) && !light { pal.label_primary } else { dot_col }
     let tw = approx_text_w(lbl, DS_FONT_CAPTION) * 1.07
@@ -426,16 +431,13 @@ priv fn meeting_draw_status_pill(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>
     pw
 }
 
-priv fn meeting_detail_meta_line(m: LoadedMeeting, now_ms: i64, now_tz_offset_secs: i64) -> str {
-    meeting_detail_meta_fit(m, now_ms, now_tz_offset_secs, 1.0e9)
-}
 
 /// Pinned-bar metadata that fits `avail` by dropping whole trailing facts instead of clipping
 /// mid-phrase (`Slack huddles · Today…`): a live recording drops its length first (the header
 /// timer already shows it), a finished one its start time, then the other; only then truncates.
 priv fn meeting_detail_meta_fit(m: LoadedMeeting, now_ms: i64, now_tz_offset_secs: i64, avail: f32) -> str {
     let now_u = if now_ms > 0 { now_ms.to_u64() } else { 0u64 }
-    let day = meeting_day_label_offset(m.manifest.created_at_ms, now_u, m.tz_offset_secs, now_tz_offset_secs)
+    let day = meeting_day_heading_offset(m.manifest.created_at_ms, now_u, m.tz_offset_secs, now_tz_offset_secs)
     let clk = format_meeting_clock_12h_offset(m.manifest.created_at_ms, m.tz_offset_secs)
     let len_s = meeting_format_length(meeting_elapsed(m, now_u))
     let app_prefix = match m.manifest.app {
@@ -460,10 +462,25 @@ priv fn draw_meeting_meta_strip(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>,
         meeting_draw_source_tile(mut fb, mut tb, tile, clip, 3.5, m.manifest.app, MeetingTileTone.Muted, pal)
         mx += MEETING_SOURCE_TILE + 6.0
     }
-    let avail = hex_dsp.f32_max(right_limit - mx, 0.0)
+    let avail = hex.dsp.f32_max(right_limit - mx, 0.0)
     if avail > 12.0 {
-        let meta = meeting_detail_meta_fit(m, now_ms, st.meetings.now_tz_offset_secs, avail)
-        push_text(mut fb, mut tb, text_line(mx, cy, avail, DS_FONT_SUB), clip, meta, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+        if meeting_split_active(st) && st.meetings.detail_scroll_y > MEETING_TITLE_LH + 4.0 && !st.meetings.renaming {
+            let title = hex.core.flatten_single_line(meeting_display_title(m.manifest))
+            let now_u = if now_ms > 0 { now_ms.to_u64() } else { 0u64 }
+            let dur_s = " · ${meeting_format_length(meeting_elapsed(m, now_u))}"
+            let title_w = approx_text_w(title, DS_FONT_SUB) * 1.08
+            let dur_w = approx_text_w(dur_s, DS_FONT_SUB) * 1.02
+            if !m.in_progress && title_w + dur_w + 6.0 <= avail {
+                push_text(mut fb, mut tb, text_line(mx, cy, title_w + 4.0, DS_FONT_SUB), clip, title, DS_FONT_SUB, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
+                push_text(mut fb, mut tb, text_line(mx + title_w + 2.0, cy, avail - title_w - 2.0, DS_FONT_SUB), clip, dur_s, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_tertiary)
+            } else {
+                let fit = meeting_truncate_w(title, avail, DS_FONT_SUB, 1.08)
+                push_text(mut fb, mut tb, text_line(mx, cy, avail, DS_FONT_SUB), clip, fit, DS_FONT_SUB, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
+            }
+        } else {
+            let meta = meeting_detail_meta_fit(m, now_ms, st.meetings.now_tz_offset_secs, avail)
+            push_text(mut fb, mut tb, text_line(mx, cy, avail, DS_FONT_SUB), clip, meta, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+        }
     }
 }
 
@@ -593,9 +610,16 @@ priv fn draw_meetings_detail_turns(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u
         let row = ui.Rect.new(doc_x, cur_y, doc_w, th)
         if row.y + row.h >= clip.y && row.y <= clip.y + clip.h {
             let spk = if !st.meetings.settings.speaker_names && turn.source is .System { "Them" } else { turn.label.clone() }
-            let spk_w = approx_text_w(spk, DS_FONT_SUB) * 1.07
+            let spk_w = approx_text_w(spk, DS_FONT_SUB) * 1.10
+            let spk_col = if turn.source is .Microphone {
+                color_lerp(pal.label_secondary, pal.label_primary, 0.55)
+            } else if pal_is_light(pal) {
+                pal.accent
+            } else {
+                color_lerp(pal.accent, pal.label_primary, 0.42)
+            }
             let ts = format_meeting_duration(turn.start_ms)
-            push_text(mut fb, mut tb, ui.Rect.new(row.x, row.y, spk_w + 4.0, 16.0), clip, spk, DS_FONT_SUB, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_secondary)
+            push_text(mut fb, mut tb, ui.Rect.new(row.x, row.y, spk_w + 4.0, 16.0), clip, spk, DS_FONT_SUB, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, spk_col)
             push_text(mut fb, mut tb, ui.Rect.new(row.x + spk_w + 8.0, row.y + 0.5, 68.0, 15.0), clip, ts, DS_FONT_MICRO, ui.FACE_TABULAR_MONO, TEXT_ALIGN_LEFT, pal.label_tertiary)
             for li in 0..lines.len() {
                 let ly = row.y + MEETING_TURN_HDR_H + li.to_f32() * MEETING_TURN_LH
@@ -623,7 +647,7 @@ priv fn draw_meetings_detail(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st
     let clip = meeting_detail_clip(st)
     let ptr = if st.pointer.pointer_inside && rect_contains(clip, st.pointer.hover_x, st.pointer.hover_y) { st.pointer } else { Pointer {} }
     let back_r = meeting_detail_back_rect(st)
-    draw_push_button(mut fb, mut tb, back_r, clip, "chevron.left", "All", ButtonTone.Plain, ptr.on(back_r), pal)
+    draw_push_button(mut fb, mut tb, back_r, clip, "chevron.left", meeting_detail_back_label(st), ButtonTone.Plain, ptr.on(back_r), pal)
     if !st.meetings.renaming && !st.meetings.trash_confirm {
         let _ = draw_meeting_detail_actions(mut fb, mut tb, st, m, ptr, clip, pal)
     }
@@ -643,7 +667,7 @@ priv fn draw_meetings_split_detail(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u
     let div_x = meeting_divider_x(st.width)
     let div_top = MEETING_SEARCH_Y - 2.0
     let div_bot = st.height - DS_BODY_INSET
-    fill_rect(mut fb, ui.Rect.new(div_x, div_top, 1.0, hex_dsp.f32_max(div_bot - div_top, 0.0)), full, 0.0, color_with_alpha(pal.split_divider, 0.85))
+    fill_rect(mut fb, ui.Rect.new(div_x, div_top, 1.0, hex.dsp.f32_max(div_bot - div_top, 0.0)), full, 0.0, color_with_alpha(pal.split_divider, 0.85))
 
     let dr = meeting_detail_rect(st)
     if dr.w < 120.0 || dr.h < 80.0 { return }
@@ -651,7 +675,7 @@ priv fn draw_meetings_split_detail(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u
         let cy = dr.y + dr.h * 0.42
         let has_q = st.meetings.search.value.trim().len() > 0
         let msg = if has_q { "No meetings match" } else { "Select a meeting" }
-        push_symbol(mut fb, mut tb, ui.Rect.new(dr.x + dr.w * 0.5 - 12.0, cy - 30.0, 24.0, 24.0), full, if has_q { "magnifyingglass" } else { "person.2.wave.2" }, 18.0, ICON_WEIGHT_REGULAR, pal.label_tertiary)
+        push_symbol(mut fb, mut tb, ui.Rect.new(dr.x + dr.w * 0.5 - 12.0, cy - 30.0, 24.0, 24.0), full, if has_q { "magnifyingglass" } else { "person.2" }, 18.0, ICON_WEIGHT_REGULAR, pal.label_tertiary)
         push_text(mut fb, mut tb, text_line(dr.x, cy + 8.0, dr.w, DS_FONT_SUB), full, msg, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_tertiary)
         return
     }
@@ -668,5 +692,10 @@ priv fn draw_meetings_split_detail(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u
     if st.meetings.trash_confirm {
         draw_meeting_trash_confirm(mut fb, mut tb, st, hptr, hdr_clip, pal)
     }
-    draw_meetings_document(mut fb, mut tb, st, m, dr.x, dr.w, meeting_detail_doc_top(st), meeting_detail_body_clip(st), pal)
+    let body_clip = meeting_detail_body_clip(st)
+    draw_meetings_document(mut fb, mut tb, st, m, dr.x, dr.w, meeting_detail_doc_top(st), body_clip, pal)
+    if st.meetings.detail_scroll_y > 0.5 {
+        draw_scroll_top_edge(mut fb, dr.x, body_clip.y, dr.w, body_clip, pal)
+    }
+    draw_companion_scrollbar(mut fb, st, .MeetingsDetail, meeting_sheet_inner(st), pal)
 }

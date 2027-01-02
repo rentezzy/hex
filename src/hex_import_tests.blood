@@ -181,13 +181,10 @@ test "hex settings import: camelCase soundsLike and boolean flags" {
     assert pv.avoid_bt_hfp is .Some(true)
     assert pv.save_audio is .Some(true)
     assert pv.screen_vocabulary is .Some(true)
-    let camel_hits: u64 = 0
-    let canonical_hits: u64 = 0
-    for r in pv.replacements {
-        if r.find == "open coat" && r.replace == "OpenCode" { camel_hits += 1 }
-        if r.find == "opencode" && r.replace == "OpenCode" { canonical_hits += 1 }
-    }
-    assert camel_hits == 1 && canonical_hits == 1
+    assert pv.replacements.len() == 0
+    assert pv.vocab_terms.len() == 1
+    assert pv.vocab_terms[0u64].term == "OpenCode"
+    assert pv.vocab_terms[0u64].sounds_like.len() == 1 && pv.vocab_terms[0u64].sounds_like[0u64] == "open coat"
 }
 
 test "hex settings import: unicode escapes, long/reordered outputs and null sounds_like" {
@@ -214,13 +211,11 @@ test "hex settings import: unicode escapes, long/reordered outputs and null soun
 
     let nulls = "{\"vocabulary\":[{\"term\":\"Alpha\",\"sounds_like\":null},{\"term\":\"Beta\",\"sounds_like\":[\"beta sound\"]}]}"
     let np = parse_hex_settings_json(nulls)
-    let wrong: u64 = 0
-    let beta_ok: u64 = 0
-    for r in np.replacements {
-        if r.find == "beta sound" && r.replace == "Alpha" { wrong += 1 }
-        if r.find == "beta sound" && r.replace == "Beta" { beta_ok += 1 }
-    }
-    assert wrong == 0 && beta_ok == 1
+    assert np.replacements.len() == 0
+    assert np.vocab_terms.len() == 2
+    assert np.vocab_terms[0u64].term == "Alpha" && np.vocab_terms[0u64].sounds_like.len() == 0
+    assert np.vocab_terms[1u64].term == "Beta" && np.vocab_terms[1u64].sounds_like.len() == 1
+    assert np.vocab_terms[1u64].sounds_like[0u64] == "beta sound"
 
     let wpm = parse_hex_settings_json("{\"typing_wpm\":9999999999999999999999999}")
     assert wpm.typing_wpm is .None
@@ -248,6 +243,7 @@ test "hex settings import: malformed or truncated JSON returns empty preview wit
     let truncated = "{\"clean_up_what_i_say\":true,\"commands_enabled\":false,\"recording_audio_behavior\":\"duck\",\"sound_effects\":true,\"history_retention\":\"30_days\",\"transcription_device\":\"metal\",\"typing_wpm\":72,\"avoid_bluetooth_microphone\":true,\"keep_recordings\":true,\"screen_vocabulary\":true,\"replacements\":[{\"matched_phrase\":\"hi\",\"output\":\"Hi\"}],\"vocabulary\":[\"OpenCode\"]"
     let p = parse_hex_settings_json(truncated)
     assert p.replacements.len() == 0
+    assert p.vocab_terms.len() == 0
     assert p.media_policy is .None
     assert p.sfx_preset is .None
     assert p.cleanup_enabled is .None
@@ -515,8 +511,8 @@ test "apply_hex_import_preview persists every parsed HexImportPreview field and 
         let db = history_open_memory()?
         defer { bsqlite.Database.close(move db) }
 
-        history_set_setting(mut db, "replacements", serialize_replacements_setting([
-            Replacement { find: "open code", replace: "ExistingOC", whole_word: true },
+        history_set_setting(mut db, "replacements", hex.core.serialize_replacements_setting([
+            hex.core.Replacement { find: "open code", replace: "ExistingOC", whole_word: true },
         ]))?
         history_set_setting(mut db, "history_retention", "7d")?
         let sample = r#"{"clean_up_what_i_say":false,"commands_enabled":false,"recording_audio_behavior":"duck","sound_effects":true,"sound_theme":"thock","history_retention":"30_days","transcription_device":"cpu","typing_wpm":88,"avoid_bluetooth_microphone":false,"keep_recordings":true,"screen_vocabulary":false,"replacements":[{"matched_phrase":"OPEN CODE","output":"OpenCode"},{"matched_phrase":"blood hacks","output":"Blood Hex"}]}"#
@@ -574,7 +570,7 @@ test "import_hex_history_from_path uses bounded fd read for missing, dir, valid,
 }
 
 test "load_live_startup_settings reloads imported typing_wpm and falls back to 45 when missing or invalid" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-himp-wpm-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let home = tmp.path()
@@ -606,7 +602,7 @@ test "load_live_startup_settings reloads imported typing_wpm and falls back to 4
 }
 
 test "ImportFromHex surfaces compute_device swap warning when staging fails" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex.net.WakeNoop, hex.net.Live, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.CleanupHost, hex.host.StatusHost, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("bh-himp-swap-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let home = tmp.path()
@@ -619,7 +615,7 @@ test "ImportFromHex surfaces compute_device swap warning when staging fails" {
         let flags = LiveStartupFlags { model_pinned: false, no_model: true, shader_pending: false, cleanup_available: false }
         let (_, ls, hs) = load_live_startup_settings(mut db, "", home, "${home}/history.sqlite", .None, .None, "", flags)
         let app = LiveRuntime {
-            machine: DictationMachine.new(DictationConfig.default()),
+            machine: DictationMachine.new(DictationConfig {}),
             settings: move ls,
             models: WarmModelPool.new(0, "", .Auto, "auto"),
             cleanup: .None,
@@ -717,7 +713,7 @@ test "hex import maps release_microphone_while_idle and indicator_position" {
 }
 
 test "live hex import handles history-only, combined without pruning, and idempotent re-import" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex.net.WakeNoop, hex.net.Live, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.CleanupHost, hex.host.StatusHost, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("bh-himp-live-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let home = tmp.path()

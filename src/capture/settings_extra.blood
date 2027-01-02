@@ -1,0 +1,143 @@
+/// Rust Hex `screenshots.*` still/export settings: `ScreenshotDestination`,
+/// `ExportSize`, legacy `copy_only`, still `image_1x`, recording
+/// `record_open_editor`, and editor `export_size`/`export_folder` helpers.
+/// Persistence lives in `settings_store.blood`. Zero `hex.host` imports.
+namespace hex
+
+@derive(Copy, Eq, Show)
+pub enum ScreenshotDestination {
+    Off
+    Markup
+    Pin
+}
+
+pub fn ScreenshotDestination.code(d: ScreenshotDestination) -> u64 {
+    match d {
+        ScreenshotDestination.Off => 0
+        ScreenshotDestination.Markup => 1
+        ScreenshotDestination.Pin => 2
+    }
+}
+
+pub fn ScreenshotDestination.from_code(code: u64) -> ScreenshotDestination {
+    if code == 1 { ScreenshotDestination.Markup }
+    else if code == 2 { ScreenshotDestination.Pin }
+    else { ScreenshotDestination.Off }
+}
+
+pub fn ScreenshotDestination.slug(d: ScreenshotDestination) -> str {
+    match d {
+        ScreenshotDestination.Off => "none"
+        ScreenshotDestination.Markup => "markup"
+        ScreenshotDestination.Pin => "pin"
+    }
+}
+
+pub fn ScreenshotDestination.try_from_slug(raw: str) -> Option<ScreenshotDestination> {
+    match std.text.lower(raw.trim()) {
+        "none" => .Some(ScreenshotDestination.Off)
+        "markup" => .Some(ScreenshotDestination.Markup)
+        "pin" => .Some(ScreenshotDestination.Pin)
+        _ => .None
+    }
+}
+
+pub fn ScreenshotDestination.from_slug(raw: str) -> ScreenshotDestination {
+    ScreenshotDestination.try_from_slug(raw) ?? ScreenshotDestination.Off
+}
+
+@derive(Copy, Eq, Show)
+pub enum ExportSize {
+    Original
+    P1080
+    P720
+}
+
+pub fn ExportSize.code(e: ExportSize) -> u64 {
+    match e {
+        ExportSize.Original => 0
+        ExportSize.P1080 => 1
+        ExportSize.P720 => 2
+    }
+}
+
+pub fn ExportSize.from_code(code: u64) -> ExportSize {
+    if code == 1 { ExportSize.P1080 }
+    else if code == 2 { ExportSize.P720 }
+    else { ExportSize.Original }
+}
+
+pub fn ExportSize.slug(e: ExportSize) -> str {
+    match e {
+        ExportSize.Original => "original"
+        ExportSize.P1080 => "1080p"
+        ExportSize.P720 => "720p"
+    }
+}
+
+pub fn ExportSize.try_from_slug(raw: str) -> Option<ExportSize> {
+    match std.text.lower(raw.trim()) {
+        "original" => .Some(ExportSize.Original)
+        "1080p" => .Some(ExportSize.P1080)
+        "720p" => .Some(ExportSize.P720)
+        _ => .None
+    }
+}
+
+pub fn ExportSize.from_slug(raw: str) -> ExportSize {
+    ExportSize.try_from_slug(raw) ?? ExportSize.Original
+}
+
+/// Long-edge cap sent to the native Recording Editor export menu (`0` keeps Original).
+pub fn ExportSize.size_cap(e: ExportSize) -> u64 {
+    match e {
+        ExportSize.Original => 0u64
+        ExportSize.P1080 => 1080u64
+        ExportSize.P720 => 720u64
+    }
+}
+
+pub fn ExportSize.from_size_cap(cap: u64) -> Option<ExportSize> {
+    if cap == 1080 { .Some(ExportSize.P1080) }
+    else if cap == 720 { .Some(ExportSize.P720) }
+    else if cap == 0 { .Some(ExportSize.Original) }
+    else { .None }
+}
+
+/// Pushes editor export defaults (preferred resolution cap + folder) to the native host.
+priv fn cap_sync_rec_editor_export_defaults(s: CaptureSettings) needs { hex.host.StatusHost } {
+    let _ = host_rec_editor_set_export_defaults(s.export_size.size_cap(), s.export_folder)
+}
+
+/// Effective still outputs: legacy `copy_only` forces clipboard-only delivery
+/// (no file, card, history, or automatic destination), matching Rust Hex's
+/// `StillPlan::from_settings`.
+@budget(max_heap_allocs: 0)
+priv fn cap_still_save_file(s: CaptureSettings) -> bool {
+    !s.copy_only && s.save_file
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cap_still_copy_file(s: CaptureSettings) -> bool {
+    s.copy_only || s.copy_file
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cap_still_quick_access(s: CaptureSettings) -> bool {
+    !s.copy_only && s.quick_access
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cap_still_destination(s: CaptureSettings) -> ScreenshotDestination {
+    if s.copy_only { ScreenshotDestination.Off } else { s.destination }
+}
+
+/// Canonical persisted export folder: empty/`none`/`default` means unset.
+priv fn cap_parse_export_folder(raw: str) -> str {
+    let t = raw.trim()
+    if t.len() == 0 { return "" }
+    return match capture_validate_folder(t) {
+        .Some(clean) => clean
+        .None => ""
+    }
+}

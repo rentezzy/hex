@@ -6,10 +6,7 @@ namespace hex
 priv fn set_binding(nb: HotkeyBinding, active: bool, mut ls: LiveSettings, mut hist_st: HistoryUiState, mut db: bsqlite.Database) needs { std.sys.Fs } {
     ls.recorder.cancel()
     ls.shortcut_key_down = false
-    ls.binding = nb
-    ls.matcher = HotkeyMatcher.synced(nb, active)
-    ls.matcher.cancel_any_mode = ls.labs.cancel_any_mode
-    save_setting_quiet(mut db, "hotkey", nb.slug())
+    apply_live_primary_hotkey(mut ls, nb, active, .Persist, mut db)
     hist_st.status_note = ""
     hist_st.dirty = true
 }
@@ -22,7 +19,7 @@ priv fn apply_recorder_result(mut app: LiveRuntime, r: RecorderResult, mut db: b
     }
     let active = app.machine.is_active()
     match r {
-        RecorderResult.None => ()
+        RecorderResult.Unchanged => ()
         RecorderResult.Changed => app.history.dirty = true
         RecorderResult.Cancelled => app.history.dirty = true
         RecorderResult.ResetDefault => set_binding(hotkey_default_like(app.settings.binding), active, mut app.settings, mut app.history, mut db)
@@ -38,13 +35,13 @@ priv fn apply_recorder_result(mut app: LiveRuntime, r: RecorderResult, mut db: b
 }
 
 /// Every rule except index `skip` and any whose spoken form equals `find` (case-insensitive).
-priv fn rules_without(rules: Vec<Replacement>, skip: Option<u64>, find: str) -> Vec<Replacement> {
+priv fn rules_without(rules: Vec<hex.core.Replacement>, skip: Option<u64>, find: str) -> Vec<hex.core.Replacement> {
     let key = find
-    let out: Vec<Replacement> = []
+    let out: Vec<hex.core.Replacement> = []
     for i in 0..rules.len() {
         let r = rules[i]
         if skip == .Some(i) || (key.len() > 0 && std.text.eq_fold(r.find, key)) { continue }
-        out.push(Replacement { find: r.find.clone(), replace: r.replace.clone(), whole_word: r.whole_word })
+        out.push(hex.core.Replacement { find: r.find.clone(), replace: r.replace.clone(), whole_word: r.whole_word })
     }
     out
 }
@@ -60,11 +57,11 @@ priv struct HistoryDecode {
 }
 
 priv fn queue_history_decode(mut app: LiveRuntime, row_id: i64, path: str, ctl: u64, now_ns: u64) -> bool
-    needs { hex_host.AsrHost, std.sys.Fs }
+    needs { hex.host.AsrHost, std.sys.Fs }
 {
     let _ = labs_ensure_model_loaded(mut app, now_ns)
     let asr = app.models.active_handle
-    if app.machine.is_active() || app.retranscribe is .Some || asr == 0 { return false }
+    if asr == 0 || !live_asr_idle_for_swap(app) { return false }
     let .Some(clip) = history_load_audio_clip(path) else { return false }
     let pcm = wav_to_16k(move clip)
     let job_id = app.machine.gen + 1
@@ -72,18 +69,18 @@ priv fn queue_history_decode(mut app: LiveRuntime, row_id: i64, path: str, ctl: 
     app.machine.gen = job_id
     let deadline_ns = now_ns + app.machine.cfg.offline_deadline_ms.to_u64() * NS_PER_MS
     app.retranscribe = .Some(HistoryDecode { job_id, row_id, deadline_ns, ctl })
-    app.history.status_note = "Re-transcribing…"
+    app.history.status_note = "Transcribing again…"
     app.history.dirty = true
     true
 }
 
 priv fn finish_history_decode(mut app: LiveRuntime, job: HistoryDecode, ok: bool, text: str, ms: i64, mut db: bsqlite.Database)
-    needs { hex_net.Ctl, std.sys.Fs, std.sys.Stdio }
+    needs { hex.net.Ctl, std.sys.Fs, std.sys.Stdio }
 {
     app.retranscribe = .None
     let saved = false
     let response = if ok {
-        let processed = process_transcript(text, app.machine.replacements.view_of(), ContinuationState.new(), 0, "")
+        let processed = hex.core.process_transcript(text, app.machine.replacements.view_of(), hex.core.ContinuationState.new(), 0, "")
         saved = (try history_update_retranscribed(mut db, job.row_id, text, processed, app.settings.model_label, ms)).ok() ?? false
         if saved {
             app.menu.recents_dirty = true
@@ -95,7 +92,7 @@ priv fn finish_history_decode(mut app: LiveRuntime, job: HistoryDecode, ok: bool
     } else {
         "err asr: ${text}\n"
     }
-    app.history.status_note = if saved { "Re-transcribed (${ms} ms)" } else { "Re-transcribe failed" }
+    app.history.status_note = if saved { "Transcribed again (${ms} ms)" } else { "Could not transcribe again" }
     app.history.dirty = true
     if job.ctl != 0 { host_ctl_reply(job.ctl, response) }
 }
@@ -109,15 +106,20 @@ priv fn format_hex_import_note(res: HexLiveImportResult) -> str {
     if res.replacements_added > 0 {
         parts.push(plural(res.replacements_added.to_i64(), "replacement", "replacements"))
     }
+    if res.vocab_added > 0 {
+        parts.push(plural(res.vocab_added.to_i64(), "vocabulary term", "vocabulary terms"))
+    }
     if res.modes_added > 0 {
         parts.push(plural(res.modes_added.to_i64(), "mode", "modes"))
     }
-    if res.settings_applied > 0 && (res.replacements_added == 0 || res.history.imported > 0 || res.modes_added > 0 || res.hotkey_applied) {
+    if res.settings_applied > 0 && ((res.replacements_added == 0 && res.vocab_added == 0) || res.history.imported > 0 || res.modes_added > 0 || res.hotkey_applied) {
         parts.push(plural(res.settings_applied.to_i64(), "setting", "settings"))
     }
     let skip_tail = if skipped > 0 { " (${skipped} skipped)" } else { "" }
     let base = if parts.len() > 0 {
         "Imported ${std.text.join(parts, ", ")} from Hex${skip_tail}."
+    } else if res.vocab_changed {
+        "Updated vocabulary from Hex${skip_tail}."
     } else if skipped > 0 {
         "No new items in Hex (${plural(skipped.to_i64(), "transcript", "transcripts")} skipped)."
     } else if res.saw_history {
@@ -138,7 +140,7 @@ priv fn format_hex_import_note(res: HexLiveImportResult) -> str {
 }
 
 priv fn run_ui_import_from_hex(mut app: LiveRuntime, mut db: bsqlite.Database)
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio }
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.StatusHost, std.sys.Fs, std.sys.Stdio }
 {
     match import_live_from_hex_dir(mut app, live_hex_data_dir(app.settings), mut db) {
         .Err(.Read(e)) => {
@@ -161,7 +163,7 @@ priv fn run_ui_import_from_hex(mut app: LiveRuntime, mut db: bsqlite.Database)
     }
 }
 
-priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>) needs { ui.WindowHost, hex_host.StatusHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>) needs { ui.WindowHost, hex.host.StatusHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc } {
     let active = app.machine.is_active()
     let tick = app.hud.haptics_enabled
     if app.history.tab is .AppIcon && !app.history.icons_loaded { load_icon_shelf(mut app.history, mut app.companion) }
@@ -178,6 +180,8 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
             cancel_hotkey_recording(mut app)
             host_file_drop_detach()
             app.history.drop_hovering = false
+            let _ = captures_release_thumbs(mut app.history.captures, mut app.companion)
+            companion_restore_unscaled_size(mut app.history, app.companion.ui_scale(), std.os.macos())
             app.companion.close()
             app.history.window_active = false
             app.history_open = false
@@ -186,6 +190,7 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
         HistoryUiAction.Quit => {
             let _ = request_live_quit(mut app, events.view_of())
         }
+        HistoryUiAction.SetUiZoom { step } => apply_companion_zoom(mut app, step, mut db)
         HistoryUiAction.SetBloodTheme { enabled } => {
             app.history.blood_theme = enabled
             app.history.dirty = true
@@ -227,15 +232,21 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
                     host_play_stop()
                     app.history.playing_id = -1
                 }
-                let res: Result<bool, str> = try {
-                    .Ok(history_remove_audio(mut db, del_id, app.settings.recordings_dir)?)
+                let res: Result<HistoryRemoveOutcome, str> = try {
+                    .Ok(history_remove_audio_checked(mut db, del_id, app.settings.recordings_dir)?)
                 } catch {
                     err => .Err(bsqlite.error_text(err))
                 }
                 match res {
-                    .Ok(ok) => {
-                        if ok {
-                            app.history.status_note = "Deleted 1 transcript"
+                    .Ok(outcome) => {
+                        if outcome.removed {
+                            app.history.status_note = if outcome.cleanup.failed.len() > 0 {
+                                "Deleted transcript, but could not remove its audio file (will retry)"
+                            } else if outcome.cleanup.skipped.len() > 0 {
+                                "Deleted transcript, but left an unmanaged audio file on disk"
+                            } else {
+                                "Deleted 1 transcript"
+                            }
                             app.menu.recents_dirty = true
                             refresh_history_state(mut app.history, mut db, app.settings.typing_wpm)
                         }
@@ -248,9 +259,7 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
             }
         }
         HistoryUiAction.SetScope { style } => {
-            app.hud.scope_style = style
-            save_setting_quiet(mut db, "scope", style.slug())
-            app.history.dirty = true
+            apply_live_scope(mut app, style, true, mut db)
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
         }
         HistoryUiAction.SetHotkey { preset } => {
@@ -273,77 +282,57 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
         HistoryUiAction.CancelRecordHotkey => cancel_hotkey_recording(mut app)
         HistoryUiAction.ResetHotkey => set_binding(hotkey_default_like(app.settings.binding), active, mut app.settings, mut app.history, mut db)
         HistoryUiAction.SetMotion { preset } => {
-            app.hud.motion_preset = preset
-            save_setting_quiet(mut db, "hud_motion", preset.slug())
+            apply_live_hud_motion(mut app, preset, true, mut db)
             // Replay even an already-selected motion so it can be watched again on the stage.
             app.history.appearance.motion_replay_s = 0.001
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
-            app.history.dirty = true
         }
         HistoryUiAction.SetLiveWordsRim { rim } => {
-            app.settings.live_words_rim = rim
-            app.hud.live_words_rim = rim
-            save_setting_quiet(mut db, "live_words_rim", rim.slug())
+            apply_live_words_rim(mut app, rim, true, mut db)
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
-            app.history.dirty = true
         }
         HistoryUiAction.SetHeight { height_pt } => {
-            app.hud.pill_height_pt = clamp_pill_height(height_pt)
-            save_setting_quiet(mut db, "hud_height", "${app.hud.pill_height_pt.to_i64()}")
+            let _ = apply_live_hud_height(mut app, height_pt, true, mut db)
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
-            app.history.dirty = true
         }
         HistoryUiAction.SetSfxPreset { preset } => {
             apply_live_sfx_preset(mut app, preset, SfxApplyOptions { persist: true, preview_cue: true }, mut db)
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
         }
         HistoryUiAction.SetMediaPolicy { policy } => {
-            app.settings.media_policy = policy
-            save_setting_quiet(mut db, "while_dictating_media", policy.slug())
+            apply_live_media_policy(mut app, policy, true, mut db)
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
-            app.history.dirty = true
         }
         HistoryUiAction.SetAnchor { anchor } => {
-            app.hud.anchor_pref = anchor
+            let norm = normalize_anchor_for_os(anchor)
+            app.hud.anchor_pref = norm
             app.hud.screen_follow.request_poll()
-            save_setting_quiet(mut db, "anchor", match anchor { .Some(a) => a.slug(), .None => "auto" })
+            save_setting_quiet(mut db, "anchor", match norm { .Some(a) => a.slug(), .None => "auto" })
             app.history.dirty = true
         }
         HistoryUiAction.ToggleAvoidBtHfp => {
             let next = !app.settings.avoid_bt_hfp
-            apply_live_avoid_bt_hfp(mut app, next)
-            save_bool_setting(mut db, "avoid_bt_hfp", next)
-            app.history.dirty = true
+            set_live_avoid_bt_hfp(mut app, next, .Persist, mut db)
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
         }
         HistoryUiAction.ToggleKeepMicOpen => {
             let next = !app.settings.keep_mic_open
-            apply_live_keep_mic_open(mut app, next)
-            save_bool_setting(mut db, "keep_mic_open", next)
-            app.history.dirty = true
+            set_live_keep_mic_open(mut app, next, .Persist, mut db)
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
         }
         HistoryUiAction.ToggleSaveAudio => {
             let next = !app.settings.save_audio_enabled
-            let val = bool_setting_val(next)
-            let saved = try {
-                history_set_setting(mut db, "save_audio", val)?
-                ""
-            } catch { err => bsqlite.error_text(err) }
-            if saved.len() > 0 {
-                app.history.status_note = "Could not save setting: ${saved}"
-            } else {
-                app.settings.save_audio_enabled = next
+            if save_live_setting_checked(mut app, "save_audio", bool_setting_val(next), mut db) is .None {
+                let _ = apply_live_bool(mut app, "save_audio", next, .MemoryOnly, mut db)
                 if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
             }
-            app.history.dirty = true
         }
         HistoryUiAction.AcceptSuggestion => {
             if app.history.suggestion is .Some(sug) {
                 let wrong = sug.wrong.clone()
                 let right = sug.right.clone()
                 let next = rules_without(app.history.rules, .None, wrong)
-                next.push(Replacement { find: wrong.clone(), replace: right.clone(), whole_word: true })
+                next.push(hex.core.Replacement { find: wrong.clone(), replace: right.clone(), whole_word: true })
                 if !persist_rules(next, mut app.history, mut app.machine, mut db) { return }
                 app.history.suggestion = .None
                 hist_clamp_both(mut app.history)
@@ -364,19 +353,12 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
         }
         HistoryUiAction.SetHudStyle { index } => {
             if index == 0 || index == 1 {
-                let live = index == 0
-                app.settings.hud_visible = true
-                app.settings.live_preview = live
-                save_bool_setting(mut db, "hud_visible", true)
-                save_bool_setting(mut db, "live_preview", live)
+                apply_live_hud_visibility(mut app, .Some(true), .Some(index == 0), true, mut db)
             } else {
                 // Switching to Off preserves `live_preview` for when the indicator is re-enabled.
-                app.settings.hud_visible = false
-                save_bool_setting(mut db, "hud_visible", false)
+                apply_live_hud_visibility(mut app, .Some(false), .None, true, mut db)
             }
-            sync_live_preview_mode(mut app)
-            clamp_page_scroll(mut app.history, companion_snap(app.hud, app.settings, app.models.active_handle, now_ns))
-            app.history.dirty = true
+            clamp_page_scroll(mut app.history, companion_snap(app.hud, app.settings, app.models, now_ns))
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
         }
         HistoryUiAction.SetPreviewState { index } => {
@@ -389,9 +371,7 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
         }
         HistoryUiAction.ToggleShowDockIcon => {
             let next = !app.settings.show_dock_icon
-            apply_live_show_dock_icon(mut app, next)
-            save_bool_setting(mut db, "show_dock_icon", next)
-            app.history.dirty = true
+            set_live_show_dock_icon(mut app, next, .Persist, mut db)
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
         }
         HistoryUiAction.OpenPrivacy { pane } => {
@@ -403,14 +383,20 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
             app.settings.perms_checked_ns = 0
         }
         HistoryUiAction.OpenOpenCode => { let _ = host_open_opencode_site() }
-        HistoryUiAction.RefreshDevices => refresh_devices(mut app.history, app.settings, app.audio)
+        HistoryUiAction.RefreshDevices => refresh_devices(mut app.history, app.settings, mut app.audio, app.models, mut db)
         HistoryUiAction.SelectModel { path } => {
             let _ = stage_model_swap(path, mut app.models, mut app.settings, mut app.history)
         }
         HistoryUiAction.AddModelFile => add_live_model_file(mut app)
+        HistoryUiAction.DeleteModel { path } => apply_model_delete_action(mut app, path)
+        HistoryUiAction.SetModelLang { lang } => {
+            apply_live_model_lang(mut app, lang, app.models.active_handle, true, mut db)
+            if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+        }
         HistoryUiAction.ModelDownload { act: da } => apply_model_download_action(mut app, da)
         HistoryUiAction.UpdaterAction => request_updater_action(mut app)
         HistoryUiAction.SelectMic { uid } => select_live_mic(mut app, uid, mut db)
+        HistoryUiAction.SelectBackupMic { uid } => select_live_backup_mic(mut app, uid, mut db)
         HistoryUiAction.ToggleAutoSubmitApp { bit } => {
             app.settings.auto_submit_mask = app.settings.auto_submit_mask ^ bit
             save_setting_quiet(mut db, "auto_submit_apps", auto_submit_encode(app.settings.auto_submit_mask, app.settings.auto_submit_extra.view_of()))
@@ -453,7 +439,7 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
                     let row_id = row.id
                     let path = row.audio_path.clone()
                     if !queue_history_decode(mut app, row_id, path, 0, now_ns) && app.retranscribe is .None {
-                        app.history.status_note = "Re-transcribe failed"
+                        app.history.status_note = "Could not transcribe again"
                     }
                 }
                 app.history.dirty = true
@@ -474,12 +460,7 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
             let rules = rules_without(app.history.rules, .Some(index), "")
             if persist_rules(rules, mut app.history, mut app.machine, mut db) { clamp_vocab_scroll(mut app.history) }
         }
-        HistoryUiAction.SetRetention { retention } => {
-            app.settings.retention = retention
-            save_setting_quiet(mut db, "history_retention", retention.slug())
-            prune_history(mut db, retention, app.settings.recordings_dir)
-            refresh_history_state(mut app.history, mut db, app.settings.typing_wpm)
-        }
+        HistoryUiAction.SetRetention { retention } => apply_live_retention(mut app, retention, true, mut db)
         HistoryUiAction.ClearHistory => {
             if app.history.playing_id >= 0 {
                 host_play_stop()
@@ -503,7 +484,7 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
             }
         }
         HistoryUiAction.Meeting { act: mact } => apply_meeting_ui_action(mut app, mact, now_ns, mut db)
-        HistoryUiAction.SetThemeMode { mode } => set_live_theme_mode(mut app, mode, mut db)
+        HistoryUiAction.SetThemeMode { mode } => apply_live_theme_mode(mut app, mode, true, mut db)
         HistoryUiAction.FindOpened => apply_find_opened(mut app)
         HistoryUiAction.Find { act: fact } => {
             apply_find_action(mut app, fact, mut db)
@@ -532,12 +513,52 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
 /// Suppresses Live Words streaming when the selected stream handle is loaded/ready on a build
 /// that reports `supports_streaming == false`.
 @budget(max_heap_allocs: 0)
-priv fn resolve_live_words_mode(base: StreamMode, stream_ready: bool, supports_streaming: bool) -> StreamMode {
-    if stream_ready && !supports_streaming { StreamMode.Off } else { base }
+priv fn resolve_live_words_mode(base: StreamMode, stream: StreamHandleStatus) -> StreamMode {
+    if stream.ready && !stream.supports_streaming { StreamMode.Off } else { base }
+}
+
+/// Selects the Appearance note for Live Words when a non-streaming final model relies on a draft.
+priv fn resolve_live_words_note(avail: bool, models: WarmModelPool, model_lang: str) -> LiveWordsNote {
+    if models.active_handle == 0 || models.active_streams { return .Hidden }
+    if avail {
+        if models.draft_path.len() > 0 && hex.core.model_is_english_only(models.draft_path)
+            && hex.core.lang_is_auto_or_empty(model_lang) && !hex.core.model_is_english_only(models.active_path)
+        {
+            return .EnglishOnlyDraft
+        }
+        return .Hidden
+    }
+    if !hex.core.lang_allows_english_only_draft(model_lang) {
+        return .UnavailableForLanguage
+    }
+    .Hidden
+}
+
+/// Resolves the language hint requested for a streaming draft worker, honoring single-language final models.
+priv fn resolve_draft_language(active_path: str, model_lang: str) -> str {
+    let single_lang = model_single_non_english_lang(active_path)
+    if single_lang.len() > 0 { single_lang } else { model_lang.clone() }
+}
+
+/// Returns `.Some(runtime_lang)` when `models.draft_handle` needs `host_asr_set_language` applied
+/// (initial sync or language change), avoiding redundant calls when already synced.
+priv fn pending_draft_runtime_language(models: WarmModelPool, draft_lang: str) -> Option<str> {
+    if models.draft_handle == 0 || models.draft_path.len() == 0 { return .None }
+    let want = runtime_language_for_model(models.draft_path, draft_lang)
+    if want == models.draft_lang { .None } else { .Some(want) }
+}
+
+/// Pushes the resolved runtime language hint to the streaming draft worker when it changed.
+priv fn sync_draft_worker_language(mut models: WarmModelPool, draft_lang: str) needs { hex.host.AsrHost } {
+    if pending_draft_runtime_language(models, draft_lang) is .Some(want) {
+        if host_asr_set_language(models.draft_handle, want) {
+            models.draft_lang = want
+        }
+    }
 }
 
 /// Use a separate Parakeet handle only when the final model can't stream drafts.
-priv fn sync_live_preview_mode(mut app: LiveRuntime) needs { hex_host.AsrHost, std.sys.Fs } {
+priv fn sync_live_preview_mode(mut app: LiveRuntime) needs { hex.host.AsrHost, std.sys.Fs } {
     // All callers, including model-ready callbacks, must preserve the stream of an active take.
     if app.machine.is_active() {
         app.hud.preview_sync_pending = true
@@ -549,36 +570,54 @@ priv fn sync_live_preview_mode(mut app: LiveRuntime) needs { hex_host.AsrHost, s
     }
     if !app.settings.hud_visible || !app.settings.live_preview {
         let old_draft = app.models.take_draft_handle()
-        if old_draft != 0 { host_asr_free(old_draft) }
+        if old_draft != 0 {
+            host_asr_free(old_draft)
+            sync_installed_model_deletable(mut app.history, app.settings, app.models)
+        }
         let caps = host_asr_get_caps(app.models.active_handle)
         let allow = app.settings.user_streaming && caps.supports_streaming && app.models.active_family.allows_live_stream()
         app.machine.set_stream_mode(if allow { StreamMode.Authoritative } else { StreamMode.Off })
         return
     }
+    let prev_draft = app.models.draft_handle
+    let draft_lang = resolve_draft_language(app.models.active_path, app.settings.model_lang)
     if app.models.active_streams {
         let old_draft = app.models.take_draft_handle()
         if old_draft != 0 { host_asr_free(old_draft) }
-    } else if app.models.active_handle != 0 && app.models.draft_handle == 0 && !app.models.draft_failed {
-        // A separate streaming-capable Parakeet worker leaves the final model free for offline chunks.
-        if discover_streaming_draft_path_in(live_hex_models_dir(app.settings), app.settings.blood_hex_home) is .Some(dp) {
-            if !path_eq(dp, app.models.active_path) {
-                let dh = host_asr_load_async(dp, app.settings.compute_device.use_gpu(), 0)
-                if dh != 0 {
-                    app.models.draft_handle = dh
-                    app.models.draft_path = dp
-                    app.models.draft_ready = false
+    } else {
+        if app.models.draft_handle != 0 && !hex.core.draft_matches_language(app.models.draft_path, draft_lang) {
+            let old_draft = app.models.take_draft_handle()
+            if old_draft != 0 { host_asr_free(old_draft) }
+        }
+        if app.models.active_handle != 0 && app.models.draft_handle == 0 && !app.models.draft_failed {
+            // A separate streaming-capable Parakeet worker leaves the final model free for offline chunks.
+            if discover_streaming_draft_path_for_lang(live_hex_models_dir(app.settings), app.settings.blood_hex_home, draft_lang) is .Some(dp) {
+                if !path_eq(dp, app.models.active_path) && hex.core.draft_matches_language(dp, draft_lang) {
+                    let dh = host_asr_load_async(dp, app.settings.compute_device.use_gpu(), 0)
+                    if dh != 0 {
+                        app.models.draft_handle = dh
+                        app.models.draft_path = dp
+                        app.models.draft_lang = ""
+                        app.models.draft_ready = false
+                    }
                 }
             }
         }
+        sync_draft_worker_language(mut app.models, draft_lang)
     }
     let sh = app.models.stream_handle()
     let sh_ready = sh != 0 && host_asr_ready_state(sh) is .Ready
     let sh_streams = !sh_ready || host_asr_get_caps(sh).supports_streaming
-    let mode = resolve_live_words_mode(app.models.live_words_mode(), sh_ready, sh_streams)
+    let mode = resolve_live_words_mode(app.models.live_words_mode(), StreamHandleStatus { ready: sh_ready, supports_streaming: sh_streams })
     let avail = !(mode is .Off)
-    if avail != app.settings.live_words_available {
+    let note = resolve_live_words_note(avail, app.models, draft_lang)
+    if avail != app.settings.live_words_available || note != app.settings.live_words_note {
         app.settings.live_words_available = avail
+        app.settings.live_words_note = note
         app.history.dirty = true
+    }
+    if app.models.draft_handle != prev_draft {
+        sync_installed_model_deletable(mut app.history, app.settings, app.models)
     }
     app.machine.set_stream_mode(mode)
 }

@@ -18,7 +18,7 @@ priv fn make_test_speech_chunk(idx: u64, samples_len: u64) -> MeetingChunk {
 }
 
 test "meetings: >16-chunk backlog spools to disk, preserves FIFO order, and cleans up" {
-    provide { std.sys.Fs = std.sys.MemFs } {
+    provide { std.sys.Fs = std.sys.MemFs, std.os.Libc } {
         let dir = "/m/backlog"
         std.sys.Fs.make_dir_all(dir)?
         let m = MeetingManifest { id: "backlog", title: "Long Call", created_at_ms: 1_000, status: .Recording }
@@ -59,7 +59,7 @@ test "meetings: >16-chunk backlog spools to disk, preserves FIFO order, and clea
         assert spooled == total - MEETING_HOT_QUEUE_MAX
 
         // Drain all 25 chunks in FIFO order, verifying lossless PCM round-trip on spooled chunks.
-        let rules: Vec<Replacement> = []
+        let rules: Vec<hex.core.Replacement> = []
         for i in 0..total {
             assert meeting_ensure_front_loaded(mut rt)
             assert rt.pending_chunks[0].samples.len() == 4_000
@@ -88,7 +88,7 @@ test "meetings: >16-chunk backlog spools to disk, preserves FIFO order, and clea
 }
 
 test "meetings: single-chunk failure retries once, skips only that chunk, and publishes remaining lines" {
-    provide { std.sys.Fs = std.sys.MemFs } {
+    provide { std.sys.Fs = std.sys.MemFs, std.os.Libc } {
         let dir = "/m/partial"
         std.sys.Fs.make_dir_all(dir)?
         let m = MeetingManifest { id: "partial", title: "Partial Call", created_at_ms: 2_000, status: .Transcribing }
@@ -102,7 +102,7 @@ test "meetings: single-chunk failure retries once, skips only that chunk, and pu
         queue_live_chunk(mut rt, .System, make_test_speech_chunk(0, 4_000))
         queue_live_chunk(mut rt, .Microphone, make_test_speech_chunk(1, 4_000))
         queue_live_chunk(mut rt, .System, make_test_speech_chunk(2, 4_000))
-        let rules: Vec<Replacement> = []
+        let rules: Vec<hex.core.Replacement> = []
 
         // Chunk 0 succeeds.
         rt.in_flight = .Some(1)
@@ -203,7 +203,7 @@ test "meetings: EchoTrack stays bounded across long runs and multi-hour sleep ga
 }
 
 test "meetings: streaming WAV reader matches wav_parse and feeds transcribe_meeting_wav_files" {
-    provide { std.sys.Fs = std.sys.MemFs, hex_host.AsrHost } {
+    provide { std.sys.Fs = std.sys.MemFs, hex.host.AsrHost } {
         std.sys.Fs.make_dir_all("/in")?
         // 5 seconds of 16 kHz IEEE-float WAV with two speech bursts separated by silence.
         let pcm: Vec<f32> = []
@@ -274,7 +274,7 @@ test "meetings: streaming WAV reader matches wav_parse and feeds transcribe_meet
             ended_at_ms: 1_765_735_205_000,
             title: .Some("Streamed Sync"),
         }
-        let rules: Vec<Replacement> = []
+        let rules: Vec<hex.core.Replacement> = []
         let .Ok(done) = transcribe_meeting_wav_files(spec, .Some("/in/sys.wav"), .Some("/in/mic.wav"), 0, rules.view_of()) else {
             assert false
             return
@@ -286,6 +286,104 @@ test "meetings: streaming WAV reader matches wav_parse and feeds transcribe_meet
         assert meeting_file_exists("/out/stream-1/system.wav")
         assert meeting_file_exists("/out/stream-1/microphone.wav")
         assert meeting_file_exists("/out/stream-1/${MEETING_FINAL_NDJSON_FILE}")
+    }
+}
+
+/// Streams `pcm` through an offline `MeetingWavTrackStream` in `window`-frame reads. Returns the
+/// saved 16 kHz track and appends the PCM of every speech chunk it produced to `chunked`.
+priv fn import_test_track(dir: str, pcm: [f32], rate: u32, window: u64, mut chunked: Vec<f32>) -> Vec<f32>
+    needs { std.sys.Fs } fails { std.sys.IoError }
+{
+    std.sys.Fs.make_dir_all(dir)?
+    let src = "${dir}/in.wav"
+    let .Ok(bytes) = meeting_wav_encode_float(pcm, rate) else {
+        assert false
+        return []
+    }
+    std.sys.Fs.write(src, bytes)?
+    let .Ok(st) = MeetingWavTrackStream.open(.System, "system.wav", .Some(src)) else {
+        assert false
+        return []
+    }
+    let env = EchoEnvelope.new()
+    while !st.done {
+        let .Ok(chunks) = st.next_chunks(dir, mut env, window) else {
+            assert false
+            return []
+        }
+        for ch in chunks {
+            for s in ch.samples { chunked.push(s) }
+        }
+    }
+    let unused = MeetingTrackAccumulator.new("microphone.wav")
+    let totals = flush_dual_meeting_tracks(dir, mut st.acc, mut unused)
+    assert totals.error is .None
+    let saved = std.sys.Fs.read("${dir}/system.wav")?
+    let .Ok(clip) = wav_parse(saved.view_of()) else {
+        assert false
+        return []
+    }
+    assert clip.sample_rate == 16_000u32
+    assert clip.samples.len() == totals.system.samples
+    clip.samples
+}
+
+priv fn assert_same_pcm(got: [f32], want: [f32]) {
+    assert got.len() == want.len()
+    for i in 0..want.len() { assert got[i] == want[i] }
+}
+
+test "meetings: windowed offline WAV imports match whole-clip resampling" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        let rates: [u32; 3] = [48_000, 44_100, 16_000]
+        let windows: [u64; 3] = [0, 1_001, 211]
+        for rate in rates {
+            // Just over half a second, so the chunker emits a tail and the length is not round.
+            let n = rate.to_u64() / 2 + 37
+            let pcm = synth_speech_wave(n, 0.3, 150.0, 1.0)
+            let want: Vec<f32> = if rate == 16_000 {
+                pcm.clone()
+            } else {
+                hex.dsp.resample_clip_to_16k(pcm.view_of(), rate) ?? []
+            }
+            assert want.len() == (n * 16_000 + rate.to_u64() - 1) / rate.to_u64()
+            for win in windows {
+                let chunked: Vec<f32> = []
+                let got = import_test_track("/m/${rate}-${win}", pcm.view_of(), rate, win, mut chunked)?
+                assert_same_pcm(got.view_of(), want.view_of())
+                assert_same_pcm(chunked.view_of(), want.view_of())
+            }
+        }
+
+        // Windows and whole tracks shorter than the 16-sample filter delay.
+        let short: [u64; 2] = [20, 481]
+        for n in short {
+            let pcm = synth_speech_wave(n, 0.3, 150.0, 1.0)
+            let want = hex.dsp.resample_clip_to_16k(pcm.view_of(), 44_100u32) ?? []
+            let chunked: Vec<f32> = []
+            let got = import_test_track("/m/short-${n}", pcm.view_of(), 44_100u32, 9, mut chunked)?
+            assert_same_pcm(got.view_of(), want.view_of())
+        }
+    }
+}
+
+test "meetings: offline WAV import keeps an impulse in the last millisecond" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        let pcm = Vec.filled<f32>(480, 0.0)
+        pcm[477] = 0.9
+        let want = hex.dsp.resample_clip_to_16k(pcm.view_of(), 48_000u32) ?? []
+        let windows: [u64; 3] = [0, 100, 11]
+        for win in windows {
+            let chunked: Vec<f32> = []
+            let got = import_test_track("/m/impulse-${win}", pcm.view_of(), 48_000u32, win, mut chunked)?
+            assert got.len() == 160
+            let peak: u64 = 0
+            for i in 0..got.len() {
+                if got[i] > got[peak] { peak = i }
+            }
+            assert peak == 159 && got[159] > 0.25
+            assert_same_pcm(got.view_of(), want.view_of())
+        }
     }
 }
 

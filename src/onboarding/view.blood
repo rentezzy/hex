@@ -40,16 +40,16 @@ priv fn OnbFacts.of(st: HistoryUiState, snap: SettingsSnap) -> OnbFacts {
         verb: onb_verb(snap.hotkey)
         model
         why: onb_failure(model, st.status_note)
-        granted: snap.perms.mic_ok && snap.perms.ax_ok
+        granted: onb.perms_satisfied(OnboardingEnv { perms: snap.perms })
         login: OnbLogin.of(snap)
         options
     }
 }
 
 /// What the practice says around its messages.
-priv fn onb_game_look(onb: OnboardingState, snap: SettingsSnap, f: OnbFacts) -> OnbGameLook {
+priv fn onb_game_look(onb: OnboardingState, f: OnbFacts) -> OnbGameLook {
     let holds = f.verb == "Hold"
-    let offer = holds && onb.stage.game.taps >= TAPS_BEFORE_OFFER && hotkey_tap_allowed(snap.hotkey)
+    let offer = holds && onb.stage.game.taps >= TAPS_BEFORE_OFFER
     let hint = if offer { "Rather not hold it? Tap to start, tap again to stop." } else {
         match onb.practice {
             .TooShort if holds => "Keep holding the shortcut while you talk, then let go."
@@ -116,7 +116,7 @@ priv fn OnboardingState.backs(s: OnboardingState, page: OnbPage) -> bool {
 @budget(max_heap_allocs: 0)
 priv fn onb_top_row_y(st: HistoryUiState) -> f32 {
     if !std.os.windows() { return TOP_ROW_Y }
-    let k = hex_dsp.f32_max(onb_scale(st.width, st.height), 0.1)
+    let k = hex.dsp.f32_max(onb_scale(st.width, st.height), 0.1)
     (DS_WIN_TITLEBAR_H + 4.0) / k
 }
 
@@ -161,7 +161,7 @@ priv fn onb_spots(st: HistoryUiState, snap: SettingsSnap, v: OnbCanvas) -> Vec<O
         .Models => onb_models(v, f.options.len()).spots(f.options.view_of())
         .Microphone | .Accessibility => onb_permits(v, onb, snap.perms, page is .Accessibility, f.brand).spots()
         .Ready => onb_ready(v, f.login, f.brand).spots()
-        .Game => onb_game_spots(v, onb.stage.game, onb_game_look(onb, snap, f))
+        .Game => onb_game_spots(v, onb.stage.game, onb_game_look(onb, f))
         .Demo => {
             let (skip, up) = onb_demo_skip(st, v, f)
             if up >= 0.0 { [skip] } else { [] }
@@ -201,9 +201,10 @@ priv fn onboarding_answer(mut st: HistoryUiState, ev: ui.engine.HostEvent) -> bo
     if !(st.onboarding.stage.page is .Game) { return false }
     let now = st.onboarding.stage.now()
     if ev.kind == ui.engine.EV_SCROLL {
-        let game = st.onboarding.stage.game
-        if game.playing() { return false }
-        st.onboarding.stage.game.scroll = hex_dsp.f32_clamp(game.scroll - ev.b.to_f32() / 16.0, 0.0, game.scroll_room())
+        if st.onboarding.stage.game.playing() { return false }
+        let dy_down = 0.0 - (ev.b.to_f32() / 16.0)
+        let max_s = st.onboarding.stage.game.scroll_room()
+        let _ = wheel_apply_event(mut st.wheel.onboarding, mut st.wheel.kind, mut st.onboarding.stage.game.scroll, ev, dy_down, max_s, st.height, st.height, st.wheel.scale, st.wheel.reduce_motion)
         return true
     }
     if (ev.mods & 15u32 & ~2u32) != 0u32 { return false }
@@ -275,7 +276,7 @@ priv fn draw_onb_page(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Histo
         .Setup | .Waiting => draw_onb_setup(mut fb, mut tb, v, onb_setup_page(st, v, f, page), f.model, pill.scope, f.brand, f.why, f.model.remaining(onb.pace))
         .Models => draw_onb_models(mut fb, mut tb, v, onb_models(v, f.options.len()), onb, f.options.view_of(), f.model, f.brand)
         .Demo => {
-            if g.play is .Some(play) { draw_onb_demo(mut fb, mut tb, v.p, play, pill, v.w * 0.5, demo_y(v), f.labels, onb_deck_keys(snap.hotkey), f.verb, f.brand, v.now, v.still) }
+            if g.play is .Some(play) { draw_onb_demo(mut fb, mut tb, v, play, pill, demo_y(v), f, onb_deck_keys(snap.hotkey)) }
             let (skip, up) = onb_demo_skip(st, v, f)
             if up >= 0.0 {
                 let m = onb_mark(fb)
@@ -285,7 +286,7 @@ priv fn draw_onb_page(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Histo
         }
         .Microphone | .Accessibility => draw_onb_permits(mut fb, mut tb, v, onb_permits(v, onb, snap.perms, page is .Accessibility, f.brand), if g.page == page { g.clock - g.granted } else { ONB_NEVER })
         .Sketch => { if g.sketch is .Some(scene) { draw_onb_sketch(mut fb, mut tb, v, scene, g.sketch_t(), f.brand) } }
-        .Game => draw_onb_game(mut fb, mut tb, v, g.game, onb_game_look(onb, snap, f), pill)
+        .Game => draw_onb_game(mut fb, mut tb, v, g.game, onb_game_look(onb, f), pill)
         .Ready => {
             let mark = onb_corner_pill_rect(v, f.model)
             let from: Option<ui.Rect> = if v.from is .Some { .Some(ui.Rect.new(mark.x + 9.0, mark.y + 7.0, 16.0, 16.0)) } else { .None }
@@ -311,22 +312,22 @@ priv fn draw_onb_sketch(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: OnbC
 
 /// The quiet lines at the foot of a page: where your voice goes, or why the mic shows as on.
 @derive(Copy, Eq)
-priv enum OnbNote { None, Voice, Mic }
+priv enum OnbNote { Hidden, Voice, Mic }
 
 @budget(max_heap_allocs: 0)
 priv fn onb_note(f: OnbFacts, page: OnbPage) -> OnbNote {
-    if f.model.failed { return .None }
+    if f.model.failed { return .Hidden }
     match page {
         .Setup | .Models | .Microphone => .Voice
         .Game | .Ready => .Mic
-        _ => .None
+        _ => .Hidden
     }
 }
 
 priv fn draw_onb_note(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: OnbCanvas, f: OnbFacts, note: OnbNote, shown: f32) {
     let m = onb_mark(fb)
     match note {
-        .None => ()
+        .Hidden => ()
         .Voice => onb_foot(mut fb, mut tb, v, .Lock, "${f.brand} hears you on this computer. Your voice never leaves it.", "")
         .Mic => {
             let keys = onb_join_keys(f.labels, KeycapPlatform.current())
@@ -372,7 +373,7 @@ priv fn draw_onboarding_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st
     let bar = OnbCanvas { p: p.at(120), ..v }
     // A note that two pages share stays where it is.
     let note = onb_note(f, g.page)
-    let last_note = if g.last == g.page { OnbNote.None } else { onb_note(f, g.last) }
+    let last_note = if g.last == g.page { OnbNote.Hidden } else { onb_note(f, g.last) }
     let turned = onb_spring(v.now, 0.3, 0.0)
     draw_onb_note(mut fb, mut tb, bar, f, note, if note == last_note { 1.0 } else { turned })
     if g.leaving() && note != last_note { draw_onb_note(mut fb, mut tb, bar, f, last_note, 1.0 - turned) }

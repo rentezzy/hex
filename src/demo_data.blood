@@ -1,6 +1,6 @@
 /// Deterministic sample data and inspection states for offscreen companion renders
 /// (`--headless-render PNG --settings-view --demo model,banner --pointer 420,180`). Nothing here
-/// touches the user's history, models or devices. Zero hex_host imports.
+/// touches the user's history, models or devices. Zero hex.host imports.
 namespace hex
 
 /// Optional UI states to show in an offscreen companion render.
@@ -34,6 +34,16 @@ priv struct CompanionDemo {
     hud_off: bool = false
     no_stream: bool = false
     hex_import: bool = false
+    shortcut_reset: bool = false
+    labs_reset: bool = false
+    /// Captures › Settings: both folds open, master switch off, microphone popup open, and the
+    /// card scrolled into view (0 none, 1 Screenshots, 2 After capture).
+    cap_expanded: bool = false
+    cap_off: bool = false
+    cap_popup: bool = false
+    cap_scroll: u8 = 0
+    /// Backup-mic demo: 0 off, 1 collapsed, 2 drawer open, 3 popup menu open, 4 missing primary.
+    mic_demo: u8 = 0
     scroll_end: bool = false
     /// Bluetooth audio scrolled into view: 0 none, 1 off, then on and active, idle, waiting, at
     /// 24 kHz, or blocked.
@@ -42,9 +52,16 @@ priv struct CompanionDemo {
     pointer: Pointer = Pointer {}
 }
 
+/// Why parsing a `--demo` state list failed.
+@derive(Eq, Show)
+pub struct DemoParseError {
+    pub message: str
+}
+
 /// Parses `--demo` tokens: model, mic, banner, recording, blood, custom, confirm, field, edit, empty, loading,
-/// shortcuts, find, find-hotkey, diff, and the Appearance stage's waveform and processing.
-pub fn CompanionDemo.parse(spec: str) -> Result<CompanionDemo, str> {
+/// shortcuts, find, find-hotkey, diff, the Appearance stage's waveform and processing, and the
+/// Captures › Settings states expanded, screenshots, after, off and popup.
+pub fn CompanionDemo.parse(spec: str) -> Result<CompanionDemo, DemoParseError> {
     let d = CompanionDemo {}
     let start: u64 = 0
     for i in 0..(spec.len() + 1) {
@@ -52,6 +69,10 @@ pub fn CompanionDemo.parse(spec: str) -> Result<CompanionDemo, str> {
             let tok = spec[start..i].trim()
             if tok == "model" { d.picker = .Model }
             else if tok == "mic" { d.picker = .Mic }
+            else if tok == "mic-backup" { d.mic_demo = 1 }
+            else if tok == "mic-open" { d.mic_demo = 2 }
+            else if tok == "mic-menu" { d.mic_demo = 3 }
+            else if tok == "mic-missing" { d.mic_demo = 4 }
             else if tok == "banner" { d.banner = true }
             else if tok == "recording" { d.recording = true }
             else if tok == "blood" { d.blood = true }
@@ -80,9 +101,16 @@ pub fn CompanionDemo.parse(spec: str) -> Result<CompanionDemo, str> {
             else if tok == "bluetooth-waiting" { d.bluetooth = 4 }
             else if tok == "bluetooth-low" { d.bluetooth = 5 }
             else if tok == "bluetooth-blocked" { d.bluetooth = 6 }
+            else if tok == "shortcut-reset" { d.shortcut_reset = true }
+            else if tok == "labs-reset" { d.labs_reset = true }
+            else if tok == "expanded" { d.cap_expanded = true }
+            else if tok == "screenshots" { d.cap_scroll = 1 }
+            else if tok == "after" { d.cap_scroll = 2 }
+            else if tok == "off" { d.cap_off = true }
+            else if tok == "popup" { d.cap_popup = true }
             else if tok == "bottom" { d.scroll_end = true }
             else if tok == "processing" { d.preview_state = 1 }
-            else if tok.len() > 0 { return .Err("unknown --demo state '${tok}' (model|mic|banner|recording|blood|light|release|still|custom|confirm|field|edit|empty|loading|shortcuts|find|find-hotkey|diff|onboarding[-PAGE[-TWIST]][@SECONDS]|meeting-capsule-STATE|waveform|hud-off|no-stream|hex-import|bluetooth[-off|-idle|-waiting|-low|-blocked]|bottom|processing)") }
+            else if tok.len() > 0 { return .Err(DemoParseError { message: "unknown --demo state '${tok}' (model|mic|mic-backup|mic-open|mic-menu|mic-missing|banner|recording|blood|light|release|still|custom|confirm|field|edit|empty|loading|shortcuts|find|find-hotkey|diff|onboarding[-PAGE[-TWIST]][@SECONDS]|meeting-capsule-STATE|waveform|hud-off|no-stream|hex-import|bluetooth[-off|-idle|-waiting|-low|-blocked]|shortcut-reset|labs-reset|expanded|screenshots|after|off|popup|bottom|processing)" }) }
             start = i + 1
         }
     }
@@ -130,7 +158,7 @@ priv fn sample_history_entries(model_label: str, now_ms: i64) -> Vec<TranscriptE
 }
 
 priv fn sample_model(file: str, size_mb: u64, active_file: str) -> InstalledModel {
-    InstalledModel { path: "/models/${file}", filename: file.clone(), display_name: model_display_name(file), size_mb, active: file == active_file }
+    InstalledModel { path: "/models/${file}", filename: file.clone(), display_name: model_display_name(file), size_mb, active: file == active_file, supports_streaming: model_name_streams(file) }
 }
 
 /// Fills an offscreen companion state with sample models, inputs, rules and transcripts plus the
@@ -147,7 +175,7 @@ priv fn apply_companion_demo(mut st: HistoryUiState, mut snap: SettingsSnap, dem
         AudioDevice { uid: "usb-mic", name: "USB Podcast Mic", is_default: false },
     ]
     if !demo.empty {
-        st.rules = parse_replacements_setting("open code=>OpenCode\nblood hex=>Blood Hex\npara keet=>Parakeet\nhex dsp=>hex_dsp")
+        st.rules = hex.core.parse_replacements_setting("open code=>OpenCode\nblood hex=>Blood Hex\npara keet=>Parakeet\nhex dsp=>hex_dsp")
         if st.entries.len() == 0 {
             let rows = sample_history_entries(model_label, now_ms)
             st.set_entries(move rows, 3, 34)
@@ -172,8 +200,8 @@ priv fn apply_companion_demo(mut st: HistoryUiState, mut snap: SettingsSnap, dem
     st.theme_mode = if demo.light { .Light } else { .Dark }
     if !demo.empty && st.modes.modes.len() == 0 {
         st.modes.modes = [
-            DictationMode { id: "global", name: "Global", is_global: true, style: DictationStyle.Polished, cjk_spacing: true, cleanup_enabled: true },
-            DictationMode { id: "chat", name: "Chat", is_global: false, apps: ["Slack"], style: DictationStyle.Casual, cjk_spacing: false, cleanup_enabled: true },
+            DictationMode { id: "global", name: "Global", is_global: true, style: hex.core.DictationStyle.Polished, cjk_spacing: true, cleanup_enabled: true },
+            DictationMode { id: "chat", name: "Chat", is_global: false, apps: ["Slack"], style: hex.core.DictationStyle.Casual, cjk_spacing: false, cleanup_enabled: true },
         ]
     }
     st.picker = demo.picker
@@ -209,7 +237,7 @@ priv fn apply_companion_demo(mut st: HistoryUiState, mut snap: SettingsSnap, dem
     if demo.custom || demo.recording {
         snap.hotkey = HotkeyBinding.from_preset("custom:ctrl+opt+K") ?? snap.hotkey
     }
-    if demo.recording && !(st.tab is .Meetings) {
+    if demo.recording && !(st.tab is .Meetings) && !(st.tab is .Captures) {
         snap.recording_hotkey = true
         snap.recorder_mask = MOD_L_CTRL | MOD_L_OPT
     }
@@ -221,6 +249,8 @@ priv fn apply_companion_demo(mut st: HistoryUiState, mut snap: SettingsSnap, dem
         snap.labs.signature_enabled = true
         st.labs_ui.sig_field.set("— sent with Blood Hex")
     }
+    if demo.labs_reset { st.labs_ui.reset_confirm = true }
+    if demo.mic_demo > 0 { apply_mic_backup_demo(mut st, snap, demo.mic_demo) }
     if demo.shortcuts { st.shortcuts.open_reset() }
     if demo.find > 0 {
         st.find.open_reset()
@@ -235,6 +265,36 @@ priv fn apply_companion_demo(mut st: HistoryUiState, mut snap: SettingsSnap, dem
     apply_meetings_demo(mut st, demo, now_ms)
 }
 
+priv fn apply_mic_backup_demo(mut st: HistoryUiState, snap: SettingsSnap, kind: u8) {
+    let devs: Vec<AudioDevice> = [
+        AudioDevice { uid: "airpods-bt", name: "Airpods", is_default: true, is_bluetooth: true },
+        AudioDevice { uid: "studio-display", name: "Studio Display Microphone", is_default: false },
+    ]
+    if kind != 4 {
+        devs.push(AudioDevice { uid: "wireless-rx", name: "Wireless Mic Rx", is_default: false })
+    }
+    devs.push(AudioDevice { uid: "rode-nt-usb", name: "RODE NT-USB", is_default: false })
+    devs.push(AudioDevice { uid: "mbp-mic", name: "MacBook Pro Microphone", is_default: false, is_builtin: true })
+    st.mics = move devs
+    st.mic_uid = "wireless-rx"
+    st.mic_name = "Wireless Mic Rx"
+    st.active_mic_uid = if kind == 4 { "studio-display" } else { "wireless-rx" }
+    st.backup_mic_uid = "studio-display"
+    st.backup_mic_name = "Studio Display Microphone"
+    if kind >= 2 {
+        st.picker = .Mic
+        let lay = general_layout(st.width, snap, general_open_target(st))
+        if kind == 3 {
+            st.page_scroll = hex.dsp.f32_max(lay.prefs.y - DS_HEADER_H - 22.0, 0.0)
+            clamp_page_scroll(mut st, snap)
+            st.backup_menu.open_reset()
+        } else if lay.mic_list.y + lay.mic_list.h + 48.0 > st.height {
+            st.page_scroll = lay.mic_list.y + lay.mic_list.h + 48.0 - st.height
+            clamp_page_scroll(mut st, snap)
+        }
+    }
+}
+
 priv fn sample_captures_rows() -> Vec<CapturesUiRow> {
     [
         CapturesUiRow {
@@ -243,6 +303,8 @@ priv fn sample_captures_rows() -> Vec<CapturesUiRow> {
             path: "/demo/captures/shot-1.png",
             detail: "Screenshot · 2880 × 1800",
             age: "2m ago",
+            size_bytes: 1_468_006,
+            is_private: true,
         },
         CapturesUiRow {
             kind: CaptureKind.Annotation,
@@ -250,6 +312,7 @@ priv fn sample_captures_rows() -> Vec<CapturesUiRow> {
             path: "/demo/captures/annot-1.hexannotation",
             detail: "Annotation · 0:18",
             age: "20m ago",
+            duration_ms: 18_000,
         },
         CapturesUiRow {
             kind: CaptureKind.Recording,
@@ -257,6 +320,8 @@ priv fn sample_captures_rows() -> Vec<CapturesUiRow> {
             path: "/demo/captures/rec-1.mp4",
             detail: "Screen recording · 0:42",
             age: "48m ago",
+            size_bytes: 12_897_484,
+            duration_ms: 42_000,
         },
         CapturesUiRow {
             kind: CaptureKind.Screenshot,
@@ -264,20 +329,153 @@ priv fn sample_captures_rows() -> Vec<CapturesUiRow> {
             path: "/demo/captures/shot-2.png",
             detail: "Screenshot · 2880 × 1800",
             age: "1d ago",
+            size_bytes: 982_400,
         },
     ]
 }
 
+/// Scrolls a Captures › Settings card to the top of the page, keeping its section label visible.
+priv fn demo_scroll_to_card(mut st: HistoryUiState, card: Option<ui.Rect>) {
+    let .Some(r) = card else { return }
+    st.page_scroll = hex.dsp.f32_max(r.y - (DS_HEADER_H + DS_SECTION_DY + DS_SPACE_2), 0.0)
+}
+
+priv fn demo_seed_capture_hotkeys(mut cfg: CaptureSettings) {
+    if cfg.toolbar_hotkey is .Some { return }
+    cfg.toolbar_hotkey = .Some(cap_default_toolbar_hotkey())
+    cfg.area_hotkey = .Some(cap_default_area_hotkey())
+    cfg.text_hotkey = .Some(cap_default_text_hotkey())
+    cfg.window_hotkey = .Some(cap_default_window_hotkey())
+    cfg.screen_hotkey = .Some(cap_default_screen_hotkey())
+    cfg.history_hotkey = .Some(cap_default_history_hotkey())
+    cfg.record_hotkey = .Some(cap_default_record_hotkey())
+}
+
 priv fn apply_captures_demo(mut st: HistoryUiState, demo: CompanionDemo) {
-    if demo.banner && st.tab is .Captures { st.captures.screen_rec_missing = true }
-    if demo.custom && st.tab is .Captures { st.captures.settings_open = true }
+    st.captures.settings_data.cfg.intro_seen = true
+    if demo.banner && st.tab is .Captures {
+        st.captures.screen_rec_missing = true
+        st.captures.settings_data.screen_rec_missing = true
+    }
+    let cap_state = demo.cap_expanded || demo.cap_off || demo.cap_popup || demo.cap_scroll > 0
+    if (demo.custom || demo.shortcut_reset || cap_state) && st.tab is .Captures {
+        st.captures.settings_open = true
+        if demo.custom {
+            demo_seed_capture_hotkeys(mut st.captures.settings_data.cfg)
+            st.captures.settings_data.cfg.format = CaptureFormat.Jpeg
+        }
+        if demo.cap_off { st.captures.settings_data.cfg.enabled = false }
+        if demo.cap_expanded {
+            st.captures.settings_data.ui.direct_shortcuts_open = true
+            st.captures.settings_data.ui.picker_window_open = true
+        }
+        if demo.cap_popup && !demo.cap_off {
+            st.captures.settings_data.mics = [
+                CsvMicEntry { uid: "builtin-mic", name: if std.os.macos() { "MacBook Pro Microphone" } else { "Studio Microphone" }, is_default: true },
+                CsvMicEntry { uid: "usb-mic", name: "USB Podcast Mic" },
+            ]
+            CsvPopupState.open_for(mut st.captures.settings_data.ui.popup, CsvPopupKind.Microphone)
+        }
+        if demo.shortcut_reset {
+            st.captures.settings_data.ui.direct_shortcuts_open = true
+            st.captures.settings_data.cfg.toolbar_hotkey = .Some(cap_default_toolbar_hotkey())
+            st.captures.settings_data.cfg.area_hotkey = .None
+            st.captures.settings_data.cfg.repeat_area_hotkey = .None
+            st.captures.settings_data.cfg.window_hotkey = .Some(cap_macos_area_hotkey())
+            st.captures.settings_data.cfg.screen_hotkey = .Some(cap_default_screen_hotkey())
+            st.captures.settings_data.cfg.text_hotkey = .Some(cap_default_text_hotkey())
+            st.captures.settings_data.cfg.history_hotkey = .None
+            st.captures.settings_data.cfg.record_hotkey = .Some(cap_default_record_hotkey())
+            st.captures.settings_data.cfg.annotate_hotkey = .None
+        } else if demo.edit || demo.confirm {
+            st.captures.settings_data.cfg.history_enabled = true
+            st.captures.settings_data.private_count = if demo.empty { 0u64 } else { 3u64 }
+            st.captures.settings_data.clear_private_confirm = demo.confirm && !demo.empty
+        }
+        let lay = csv_layout_data(st.width, capv_settings_base_y, st.captures.settings_data)
+        if demo.shortcut_reset {
+            demo_scroll_to_card(mut st, lay.shortcuts)
+        } else if demo.cap_popup {
+            demo_scroll_to_card(mut st, lay.recording)
+        } else if demo.confirm {
+            if lay.after is .Some(r) { st.page_scroll = hex.dsp.f32_max(r.y + r.h + DS_BOTTOM_MARGIN - st.height, 0.0) }
+        } else if demo.cap_scroll == 1 {
+            demo_scroll_to_card(mut st, lay.screenshots)
+        } else if demo.cap_scroll == 2 {
+            demo_scroll_to_card(mut st, lay.after)
+        }
+        clamp_scroll_bottom(mut st, captures_page_content_bottom(st.captures))
+    } else if demo.edit && st.tab is .Captures {
+        st.captures.inspector_open = true
+    }
     if demo.custom && st.tab is .Captures { stage_annot_ui(mut st, demo.field, demo.edit) }
     if demo.empty || st.captures.rows.len() > 0 { return }
     st.captures.rows = sample_captures_rows()
     st.captures.rows_rev += 1
-    st.captures.selected_idx = 0
+    st.captures.selected_idx = if demo.recording && st.tab is .Captures { 2u64 } else { 0u64 }
+    if demo.confirm && !st.captures.settings_open && st.tab is .Captures {
+        st.captures.settings_data.confirm_delete = true
+        st.captures.confirm_trash_path = st.captures.rows[st.captures.selected_idx].path.clone()
+    }
     st.captures.loaded_once = true
     st.captures.needs_refresh = false
+}
+
+priv fn demo_chan_u8(v: f32) -> u8 {
+    (hex.dsp.f32_clamp(v, 0.0, 1.0) * 255.0).to_u8()
+}
+
+/// Uploads deterministic synthetic preview textures (derived from `Palette` tokens) for offscreen
+/// `--captures-view` renders so screenshot thumbnails and recording poster overlays are inspectable.
+priv fn seed_captures_demo_thumbs(mut cs: CapturesUiState, mut sh: ui.Window, light: bool) needs { ui.WindowHost } {
+    if !sh.is_open() || cs.settings_open || cs.rows.is_empty() { return }
+    let pal = if light { Palette.light() } else { Palette.dark() }
+    let w: u32 = 256
+    let h: u32 = 160
+    for i in 0..cs.rows.len() {
+        let kind = cs.rows[i].kind
+        if kind is CaptureKind.Annotation { continue }
+        let tint = capv_thumb_tint(kind, pal)
+        let base = if light { color_lerp(pal.group_bg, tint, 0.22) } else { color_lerp(pal.control_well, tint, 0.30) }
+        let hi = color_lerp(base, tint, 0.45)
+        let card_c = if light { pal.group_bg } else { color_lerp(pal.group_bg, pal.label_primary, 0.08) }
+        let bar_c = color_lerp(card_c, tint, 0.35)
+        let px: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4)
+        for y in 0..h {
+            let fy = y.to_f32() / h.to_f32()
+            for x in 0..w {
+                let fx = x.to_f32() / w.to_f32()
+                let in_win = x >= 24 && x < w - 24 && y >= 18 && y < h - 18
+                let in_bar = in_win && y < 34
+                let in_side = in_win && !in_bar && x < 72
+                let c = if in_bar {
+                    bar_c
+                } else if in_side {
+                    color_lerp(card_c, base, 0.35)
+                } else if in_win {
+                    card_c
+                } else {
+                    color_lerp(base, hi, fx * 0.6 + fy * 0.4)
+                }
+                px.push(demo_chan_u8(c.r))
+                px.push(demo_chan_u8(c.g))
+                px.push(demo_chan_u8(c.b))
+                px.push(255u8)
+            }
+        }
+        let tex = sh.upload_image(px.view_of(), w.to_u64(), h.to_u64())
+        if tex.is_none() { continue }
+        let key = if kind is CaptureKind.Recording { "/demo/posters/rec-${i}.png" } else { cs.rows[i].path.clone() }
+        cs.rows[i].preview_path = key.clone()
+        let (ow, oh) = if kind is CaptureKind.Screenshot { (2880u32, 1800u32) } else { (480u32, 300u32) }
+        cs.thumb_clock += 1
+        cs.thumbs.push(CaptureThumbEntry {
+            path: key,
+            at_ms: cs.rows[i].at_ms,
+            thumb: PastePickerThumb { tex, orig_w: ow, orig_h: oh, tex_w: w, tex_h: h },
+            last_use: cs.thumb_clock,
+        })
+    }
 }
 
 priv fn sample_meetings_library(now_ms: i64) -> Vec<LoadedMeeting> {

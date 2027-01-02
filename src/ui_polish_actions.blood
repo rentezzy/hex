@@ -17,82 +17,113 @@ priv fn is_blood_editable_image_path(path: str) -> bool {
     low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg")
 }
 
-priv fn open_capture_or_editor(path: str) needs { hex_host.StatusHost, hex_host.PasteHost } {
+priv fn open_capture_or_editor(settings: CaptureSettings, path: str) -> bool needs { hex.host.StatusHost, hex.host.PasteHost } {
     if path.contains(".hexannotation/") && path.ends_with("/contact-sheet.png") {
         let _ = host_reveal_path(path, true)
-        return
+        return false
     }
-    if is_editable_image_path(path) && host_shot_editor_open(path) { return }
-    if is_editable_video_path(path) && host_rec_editor_open(path) { return }
+    if is_editable_image_path(path) && host_shot_editor_open(path) { return true }
+    if is_editable_video_path(path) {
+        cap_sync_rec_editor_export_defaults(settings)
+        if host_rec_editor_open(path) { return true }
+    }
     let _ = host_reveal_path(path, true)
+    false
 }
 
 /// Opens an image in the pure-Blood Shot Editor when enabled, falling back to the native
 /// editor (for unsupported formats such as TIFF/HEIC or when disabled) and then file reveal.
 priv fn open_live_capture_or_editor(mut app: LiveRuntime, path: str)
-    needs { ui.WindowHost, hex_host.StatusHost, hex_host.PasteHost, std.sys.Fs }
+    needs { ui.WindowHost, hex.host.StatusHost, hex.host.PasteHost, std.sys.Fs }
 {
     if path.contains(".hexannotation/") && path.ends_with("/contact-sheet.png") {
         let _ = host_reveal_path(path, true)
         return
     }
     if app.capture.use_blood_shot_editor && is_blood_editable_image_path(path) && open_blood_shot_editor(mut app, path) {
+        qa_mark_thumb_editor_open(mut app.capture, path)
         return
     }
-    open_capture_or_editor(path)
+    if open_capture_or_editor(app.capture.settings, path) { qa_mark_thumb_editor_open(mut app.capture, path) }
 }
 
 /// Queues a Blood Shot Editor open for `step_blood_shot_editor` so `step_live_capture`
 /// stays free of `ui.WindowHost` (keeping headless capture tests unchanged).
 priv fn queue_or_open_capture(mut app: LiveRuntime, path: str)
-    needs { hex_host.StatusHost, hex_host.PasteHost }
+    needs { hex.host.StatusHost, hex.host.PasteHost }
 {
     let is_sheet = path.contains(".hexannotation/") && path.ends_with("/contact-sheet.png")
     if !is_sheet && app.capture.use_blood_shot_editor && app.capture.shot_editor_allow_window && is_blood_editable_image_path(path) {
         app.capture.pending_editor_path = path.clone()
         return
     }
-    open_capture_or_editor(path)
+    if open_capture_or_editor(app.capture.settings, path) { qa_mark_thumb_editor_open(mut app.capture, path) }
+}
+
+priv const PIN_ACTION_EDIT: u64 = 1
+
+/// Applies a single polled pinned-screenshot action (returns true when handled).
+priv fn cap_handle_pin_action(mut app: LiveRuntime, act: u64, path: str) -> bool
+    needs { hex.host.StatusHost, hex.host.PasteHost }
+{
+    if act == PIN_ACTION_EDIT && path.len() > 0 {
+        queue_or_open_capture(mut app, path)
+        return true
+    }
+    false
+}
+
+/// Drains queued actions emitted by floating pinned-screenshot panels.
+priv fn cap_poll_pin_actions(mut app: LiveRuntime)
+    needs { hex.host.StatusHost, hex.host.PasteHost }
+{
+    loop {
+        let (act, path) = host_pin_poll()
+        if act == 0 { break }
+        let _ = cap_handle_pin_action(mut app, act, path)
+    }
 }
 
 priv fn companion_ui_theme(st: HistoryUiState) -> ui.tokens.Theme {
     if companion_is_light(st) { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
 }
 
-priv fn set_live_theme_mode(mut app: LiveRuntime, mode: ThemeMode, mut db: bsqlite.Database) needs { ui.WindowHost, hex_host.StatusHost, std.sys.Fs } {
-    app.history.theme_mode = mode
-    app.history.system_dark = host_system_is_dark()
-    let _ = app.companion.set_theme(companion_ui_theme(app.history))
-    app.history.dirty = true
-    save_setting_quiet(mut db, "appearance", mode.slug())
-}
-
-priv fn apply_find_opened(mut app: LiveRuntime) needs { std.sys.Fs, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost, hex_host.HotkeyHost, hex_host.AsrHost } {
+priv fn apply_find_opened(mut app: LiveRuntime) needs { std.sys.Fs, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.HotkeyHost, hex.host.AsrHost } {
     if app.history.captures.needs_refresh || !app.history.captures.loaded_once { refresh_captures_ui_at(mut app, host_epoch_ms().to_u64()) }
     if app.history.meetings.needs_refresh || !app.history.meetings.loaded_once { refresh_meetings_ui_with_tz(mut app, host_epoch_ms().to_u64()) }
     if app.history.theme_mode is .System { app.history.system_dark = host_system_is_dark() }
     app.settings.hex_import_available = hex_import_source_exists(live_hex_data_dir(app.settings))
     app.history.hex_import_available = app.settings.hex_import_available
+    app.history.updater_enabled = app.settings.updater.enabled
     app.history.dirty = true
 }
 
 priv fn apply_find_action(mut app: LiveRuntime, act: FindAction, mut db: bsqlite.Database)
-    needs { ui.WindowHost, hex_host.StatusHost, hex_host.PasteHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.AsrHost, std.sys.Fs, std.sys.Stdio }
+    needs { ui.WindowHost, hex.host.StatusHost, hex.host.PasteHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.AsrHost, std.sys.Fs, std.sys.Stdio }
 {
     match act {
         FindAction.SwitchTab { tab } => { let _ = set_tab(mut app.history, tab) }
         FindAction.OpenAppIcon => {
             let _ = set_tab(mut app.history, .AppIcon)
-            let snap = companion_snap(app.hud, app.settings, app.models.active_handle, host_now_ns())
+            let snap = companion_snap(app.hud, app.settings, app.models, host_now_ns())
             app.history.page_scroll = appearance_icon_scroll_for(appearance_pill_mode(snap))
             clamp_page_scroll(mut app.history, snap)
+        }
+        FindAction.OpenUpdates => {
+            let _ = set_tab(mut app.history, .General)
+            let snap = companion_snap(app.hud, app.settings, app.models, host_now_ns())
+            if snap.updater.enabled {
+                wheel_cancel_all(mut app.history.wheel)
+                app.history.page_scroll = general_updates_scroll_for(app.history, snap)
+                clamp_page_scroll(mut app.history, snap)
+            }
         }
         FindAction.TriggerCapture { mode } => { let _ = trigger_live_capture(mut app, mode) }
         FindAction.TriggerAnnotate => { let _ = trigger_live_annotate(mut app, host_epoch_ms().to_u64()) }
         FindAction.OpenPastePicker => { let _ = open_live_paste_picker(mut app, mut db, host_epoch_ms()) }
         FindAction.CycleAppearance => {
             let next = if companion_is_light(app.history) { ThemeMode.Dark } else { ThemeMode.Light }
-            set_live_theme_mode(mut app, next, mut db)
+            apply_live_theme_mode(mut app, next, true, mut db)
         }
         FindAction.OpenShortcuts => {
             app.history.shortcuts.open_reset()
@@ -138,11 +169,10 @@ priv fn toggle_live_shortcuts_pause(mut app: LiveRuntime, now_ns: u64, mut event
     let neutral = app.settings.held_keys.is_neutral(app.settings.mod_mask)
     if app.settings.pause.toggle(now_ns, neutral) is .Paused {
         if app.machine.is_active() {
-            app.settings.matcher.cancel_active(app.settings.mod_mask)
+            hk_cancel_all_active(mut app.settings, app.settings.mod_mask)
             events.push(Event.CancelRequested { t_ns: now_ns })
         }
-        app.settings.matcher.clear_lock()
-        app.settings.matcher.chord_held = false
+        hk_clear_all_locks(mut app.settings)
         app.auto_submit.cancel()
         app.settings.pending_click = .None
         app.paste_picker.gesture.cancel()
@@ -152,31 +182,11 @@ priv fn toggle_live_shortcuts_pause(mut app: LiveRuntime, now_ns: u64, mut event
 }
 
 priv fn upa_slot_visible(st: HistoryUiState, slot: ShortcutSlot) -> bool {
+    if st.shortcuts.open { return true }
     match slot {
-        ShortcutSlot.Primary | ShortcutSlot.PasteLast | ShortcutSlot.Cancel => st.tab is .General
+        ShortcutSlot.Primary | ShortcutSlot.Extra { .. } | ShortcutSlot.PasteLast | ShortcutSlot.Cancel => st.tab is .General
         _ => st.tab is .Captures && st.captures.settings_open
     }
-}
-
-/// Updates in-memory capture settings fields with zero filesystem I/O.
-priv fn sync_captures_panel_mem(mut app: LiveRuntime) {
-    let root = capture_root_dir(app.capture)
-    let folder = if app.capture.settings.folder.trim().len() > 0 { app.capture.settings.folder.trim().clone() } else { root.clone() }
-    app.history.captures.settings_data.cfg = app.capture.settings.clone()
-    app.history.captures.annot_ui.sync_saved(app.annot.clip_template)
-    app.history.captures.settings_data.folder_label = format_single_line(folder, 34)
-    app.history.captures.settings_data.recording_hotkey = app.settings.recorder.active
-    app.history.captures.settings_data.recording_slot = app.settings.recording_slot
-}
-
-/// Refreshes both in-memory capture settings and on-disk annotation router summary.
-priv fn sync_captures_panel_data(mut app: LiveRuntime) needs { std.sys.Fs } {
-    sync_captures_panel_mem(mut app)
-    let rdir = router_dir_for_root(capture_root_dir(app.capture))
-    let cfg = router_load_config(rdir)
-    let retries = router_list_retries(rdir)
-    app.history.captures.settings_data.router_enabled = cfg.send_captures && !(cfg.auto_send is .Never)
-    app.history.captures.settings_data.router_retries = retries.len()
 }
 
 priv fn cancel_hotkey_recording(mut app: LiveRuntime) {
@@ -198,8 +208,15 @@ priv fn upa_begin_slot_record(mut app: LiveRuntime, slot: ShortcutSlot) {
         cancel_hotkey_recording(mut app)
         return
     }
+    let mode = match slot {
+        ShortcutSlot.Extra { index } => match app.settings.extra_hotkeys.binding_at(index.to_u64()) {
+            .Some(b) => b.mode
+            .None => HotkeyMode.HoldOrDoubleTap
+        }
+        _ => HotkeyMode.Tap
+    }
     app.settings.recording_slot = slot
-    app.settings.recorder.begin(HotkeyMode.Tap)
+    app.settings.recorder.begin(mode)
     app.history.status_note = "Press a key shortcut for ${slot.label()} (Esc to cancel)"
     sync_captures_panel_mem(mut app)
     app.history.dirty = true
@@ -212,17 +229,25 @@ priv fn upa_save_text_ok(mut db: bsqlite.Database, key: str, val: str) -> bool n
 priv fn upa_store_slot_binding(mut app: LiveRuntime, slot: ShortcutSlot, b: Option<HotkeyBinding>, mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
     let enc = format_paste_last_setting(b)
     let saved = match slot {
-        ShortcutSlot.Primary => true
+        ShortcutSlot.Primary | ShortcutSlot.Extra { .. } => true
         ShortcutSlot.PasteLast => {
             app.settings.paste_last_binding = b
             upa_save_text_ok(mut db, "paste_last_hotkey", enc)
         }
         ShortcutSlot.Cancel => {
-            app.settings.cancel_binding = b
+            apply_live_cancel_hotkey(mut app, b, false)
             upa_save_text_ok(mut db, "cancel_hotkey", enc)
+        }
+        ShortcutSlot.CapToolbar => {
+            app.capture.settings.toolbar_hotkey = b
+            persist_live_capture_settings(mut app, mut db)
         }
         ShortcutSlot.CapArea => {
             app.capture.settings.area_hotkey = b
+            persist_live_capture_settings(mut app, mut db)
+        }
+        ShortcutSlot.CapRepeatArea => {
+            app.capture.settings.repeat_area_hotkey = b
             persist_live_capture_settings(mut app, mut db)
         }
         ShortcutSlot.CapWindow => {
@@ -237,6 +262,10 @@ priv fn upa_store_slot_binding(mut app: LiveRuntime, slot: ShortcutSlot, b: Opti
             app.capture.settings.text_hotkey = b
             persist_live_capture_settings(mut app, mut db)
         }
+        ShortcutSlot.CapHistory => {
+            app.capture.settings.history_hotkey = b
+            persist_live_capture_settings(mut app, mut db)
+        }
         ShortcutSlot.CapRecord => {
             app.capture.settings.record_hotkey = b
             persist_live_capture_settings(mut app, mut db)
@@ -249,26 +278,126 @@ priv fn upa_store_slot_binding(mut app: LiveRuntime, slot: ShortcutSlot, b: Opti
     app.history.status_note = if !saved {
         "Could not save ${slot.label()} shortcut (active until restart)"
     } else if b is .Some(nb) {
-        "${slot.label()}: ${nb.label()}"
+        "${slot.label()}: ${hotkey_verb_keys(nb)}"
     } else {
         "Cleared ${slot.label()} shortcut"
+    }
+    sync_captures_panel_mem(mut app)
+    app.menu.captures_dirty = true
+    app.history.dirty = true
+    saved
+}
+
+priv fn upa_reset_cancel_hotkey(mut app: LiveRuntime, mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
+    apply_live_cancel_hotkey(mut app, .None, true)
+    let saved = upa_save_text_ok(mut db, "cancel_hotkey", "esc")
+    app.history.status_note = if saved {
+        "${ShortcutSlot.Cancel.label()}: Esc"
+    } else {
+        "Could not save ${ShortcutSlot.Cancel.label()} shortcut (active until restart)"
     }
     sync_captures_panel_mem(mut app)
     app.history.dirty = true
     saved
 }
 
-/// Applies a recorded shortcut to a secondary (Paste Last / Cancel / Capture) slot.
+priv fn upa_store_extra_hotkey(mut app: LiveRuntime, index: u8, b: HotkeyBinding, mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
+    let idx = index.to_u64()
+    if extra_hotkey_conflict(b, app.settings, app.capture.settings, .Some(idx)) is .Some(who) {
+        app.history.status_note = "Already used by ${who}"
+        sync_captures_panel_mem(mut app)
+        app.history.dirty = true
+        return false
+    }
+    let list = app.settings.extra_hotkeys.bindings()
+    if idx < list.len() {
+        list[idx] = b
+    } else if list.len() < EXTRA_DICTATION_HOTKEYS_MAX {
+        list.push(b)
+    } else {
+        app.history.status_note = "At most ${EXTRA_DICTATION_HOTKEYS_MAX} extra dictation shortcuts"
+        sync_captures_panel_mem(mut app)
+        app.history.dirty = true
+        return false
+    }
+    let saved = set_live_extra_hotkeys(mut app, list.view_of(), mut db)
+    let lbl = ShortcutSlot.Extra { index }.label()
+    app.history.status_note = if saved { "${lbl}: ${hotkey_verb_keys(b)}" } else { "Could not save ${lbl} (active until restart)" }
+    sync_captures_panel_mem(mut app)
+    app.history.dirty = true
+    saved
+}
+
+priv fn upa_remove_extra_hotkey(mut app: LiveRuntime, index: u8, mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
+    let idx = index.to_u64()
+    let cur = app.settings.extra_hotkeys.bindings()
+    if idx >= cur.len() { return false }
+    let next: Vec<HotkeyBinding> = []
+    for i in 0..cur.len() {
+        if i != idx { next.push(cur[i]) }
+    }
+    let saved = set_live_extra_hotkeys(mut app, next.view_of(), mut db)
+    let lbl = ShortcutSlot.Extra { index }.label()
+    app.history.status_note = if saved { "Removed ${lbl}" } else { "Could not save ${lbl} removal (active until restart)" }
+    sync_captures_panel_mem(mut app)
+    app.history.dirty = true
+    saved
+}
+
+priv fn upa_set_extra_hotkey_mode(mut app: LiveRuntime, index: u8, mode: HotkeyMode, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    let idx = index.to_u64()
+    let list = app.settings.extra_hotkeys.bindings()
+    if idx >= list.len() { return }
+    let b = list[idx]
+    if b.mode == mode { return }
+    b.mode = mode
+    list[idx] = b
+    let saved = set_live_extra_hotkeys(mut app, list.view_of(), mut db)
+    if !saved {
+        app.history.status_note = "Could not save ${ShortcutSlot.Extra { index }.label()} mode (active until restart)"
+    }
+    app.history.dirty = true
+}
+
+/// Applies a recorded shortcut to a secondary (Extra / Paste Last / Cancel / Capture) slot.
 priv fn apply_slot_recorder_result(mut app: LiveRuntime, r: RecorderResult, mut db: bsqlite.Database) needs { ui.WindowHost, std.sys.Fs } {
     let slot = app.settings.recording_slot
+    if slot is ShortcutSlot.Extra { index } {
+        match r {
+            RecorderResult.Unchanged => ()
+            RecorderResult.Changed => app.history.dirty = true
+            RecorderResult.Cancelled => cancel_hotkey_recording(mut app)
+            RecorderResult.ResetDefault => {
+                app.settings.recorder.cancel()
+                app.settings.recording_slot = .Primary
+                if !upa_remove_extra_hotkey(mut app, index, mut db) {
+                    app.history.status_note = ""
+                    sync_captures_panel_mem(mut app)
+                    app.history.dirty = true
+                }
+            }
+            RecorderResult.Committed { binding } => {
+                app.settings.recorder.cancel()
+                app.settings.recording_slot = .Primary
+                if upa_store_extra_hotkey(mut app, index, binding, mut db) && app.hud.haptics_enabled {
+                    let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT)
+                }
+            }
+        }
+        return
+    }
     match r {
-        RecorderResult.None => ()
+        RecorderResult.Unchanged => ()
         RecorderResult.Changed => app.history.dirty = true
         RecorderResult.Cancelled => cancel_hotkey_recording(mut app)
         RecorderResult.ResetDefault => {
             app.settings.recording_slot = .Primary
-            let def: Option<HotkeyBinding> = if slot is .PasteLast { .Some(HotkeyBinding.paste_last_default()) } else { .None }
-            let _ = upa_store_slot_binding(mut app, slot, def, mut db)
+            if slot is .Cancel {
+                let _ = upa_reset_cancel_hotkey(mut app, mut db)
+            } else {
+                let def: Option<HotkeyBinding> = if slot is .PasteLast { .Some(HotkeyBinding.paste_last_default()) } else { .None }
+                let _ = upa_store_slot_binding(mut app, slot, def, mut db)
+            }
         }
         RecorderResult.Committed { binding } => {
             app.settings.recording_slot = .Primary
@@ -288,43 +417,51 @@ priv fn apply_slot_recorder_result(mut app: LiveRuntime, r: RecorderResult, mut 
 }
 
 priv fn apply_extra_settings_action(mut app: LiveRuntime, act: ExtraSettingsAction, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>)
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio }
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs, std.sys.Stdio }
 {
     match act {
         ExtraSettingsAction.ToggleCommands => {
-            app.settings.commands_enabled = !app.settings.commands_enabled
-            save_setting_quiet(mut db, "commands_enabled", if app.settings.commands_enabled { "1" } else { "0" })
+            let next = !app.settings.commands_enabled
+            set_live_bool_setting(mut app, "commands_enabled", next, mut db)
         }
         ExtraSettingsAction.ToggleContinuation => {
-            app.settings.ax_continuation_enabled = !app.settings.ax_continuation_enabled
-            save_setting_quiet(mut db, "ax_continuation_enabled", if app.settings.ax_continuation_enabled { "1" } else { "0" })
+            let next = !app.settings.ax_continuation_enabled
+            set_live_bool_setting(mut app, "ax_continuation_enabled", next, mut db)
         }
         ExtraSettingsAction.ToggleScreenVocab => {
-            app.settings.screen_vocab_enabled = !app.settings.screen_vocab_enabled
-            save_setting_quiet(mut db, "screen_vocab_enabled", if app.settings.screen_vocab_enabled { "1" } else { "0" })
+            let next = !app.settings.screen_vocab_enabled
+            set_live_bool_setting(mut app, "screen_vocab_enabled", next, mut db)
         }
         ExtraSettingsAction.ToggleAppModes => {
-            app.settings.app_modes_enabled = !app.settings.app_modes_enabled
-            save_setting_quiet(mut db, "app_modes_enabled", if app.settings.app_modes_enabled { "1" } else { "0" })
+            let next = !app.settings.app_modes_enabled
+            set_live_bool_setting(mut app, "app_modes_enabled", next, mut db)
         }
         ExtraSettingsAction.ToggleShortcutsPaused => toggle_live_shortcuts_pause(mut app, now_ns, mut events)
         ExtraSettingsAction.ToggleCapsLockDictation => {
-            app.settings.caps_lock_dictation = !app.settings.caps_lock_dictation
-            save_setting_quiet(mut db, "caps_lock_dictation", if app.settings.caps_lock_dictation { "1" } else { "0" })
+            let next = !app.settings.caps_lock_dictation
+            set_live_bool_setting(mut app, "caps_lock_dictation", next, mut db)
         }
         ExtraSettingsAction.ToggleMiddleMouseDictation => {
-            app.settings.middle_mouse_dictation = !app.settings.middle_mouse_dictation
-            if !app.settings.middle_mouse_dictation { app.settings.aux.reset_transient() }
-            save_setting_quiet(mut db, "middle_mouse_dictation", if app.settings.middle_mouse_dictation { "1" } else { "0" })
+            let next = !app.settings.middle_mouse_dictation
+            set_live_bool_setting(mut app, "middle_mouse_dictation", next, mut db)
         }
         ExtraSettingsAction.BeginRecordSlot { slot } => upa_begin_slot_record(mut app, slot)
         ExtraSettingsAction.ClearSlot { slot } => {
             cancel_hotkey_recording(mut app)
             let _ = upa_store_slot_binding(mut app, slot, .None, mut db)
         }
+        ExtraSettingsAction.SetExtraHotkeyMode { index, mode } => upa_set_extra_hotkey_mode(mut app, index, mode, mut db)
+        ExtraSettingsAction.RemoveExtraHotkey { index } => {
+            cancel_hotkey_recording(mut app)
+            let _ = upa_remove_extra_hotkey(mut app, index, mut db)
+        }
         ExtraSettingsAction.ResetPasteLast => {
             cancel_hotkey_recording(mut app)
             let _ = upa_store_slot_binding(mut app, .PasteLast, .Some(HotkeyBinding.paste_last_default()), mut db)
+        }
+        ExtraSettingsAction.ResetCancel => {
+            cancel_hotkey_recording(mut app)
+            let _ = upa_reset_cancel_hotkey(mut app, mut db)
         }
         ExtraSettingsAction.RunOnboarding => {
             start_live_onboarding_in_window(mut app, true, mut db)
@@ -382,161 +519,4 @@ priv fn upa_retry_status_note(sent_n: u64, total_n: u64, skipped_n: u64, rm_err:
         return "Retried ${sent_n}/${total_n} queued deliveries (${skipped_n} skipped, already sending)"
     }
     "Retried ${sent_n}/${total_n} queued deliveries"
-}
-
-priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAction, now_ms: u64, mut db: bsqlite.Database)
-    needs { ui.WindowHost, hex_host.StatusHost, hex_host.PasteHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
-{
-    let save_cap = false
-    let refresh_router = false
-    let haptic_ok = true
-    match act {
-        CaptureSettingAction.ToggleEnabled => {
-            app.capture.settings.enabled = !app.capture.settings.enabled
-            save_cap = true
-        }
-        CaptureSettingAction.SetFormat { fmt } => {
-            app.capture.settings.format = fmt
-            save_cap = true
-        }
-        CaptureSettingAction.CycleJpegQuality => {
-            app.capture.settings.jpeg_quality = csv_next_jpeg_quality(app.capture.settings.jpeg_quality)
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleScale1x => {
-            app.capture.settings.scale_1x = !app.capture.settings.scale_1x
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleCopyFile => {
-            app.capture.settings.copy_file = !app.capture.settings.copy_file
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleSaveFile => {
-            app.capture.settings.save_file = !app.capture.settings.save_file
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleQuickAccess => {
-            app.capture.settings.quick_access = !app.capture.settings.quick_access
-            save_cap = true
-        }
-        CaptureSettingAction.CycleCorner => {
-            app.capture.settings.stack_corner = csv_next_corner(app.capture.settings.stack_corner)
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleFreeze => {
-            app.capture.settings.freeze_screen = !app.capture.settings.freeze_screen
-            save_cap = true
-        }
-        CaptureSettingAction.CycleTimer => {
-            app.capture.settings.timer_seconds = csv_next_timer(app.capture.settings.timer_seconds)
-            save_cap = true
-        }
-        CaptureSettingAction.CycleFps => {
-            app.capture.settings.frame_rate = csv_next_fps(app.capture.settings.frame_rate)
-            save_cap = true
-        }
-        CaptureSettingAction.CycleMaxRes => {
-            app.capture.settings.max_resolution = csv_next_max_res(app.capture.settings.max_resolution)
-            save_cap = true
-        }
-        CaptureSettingAction.SetCodec { codec } => {
-            app.capture.settings.record_codec = codec
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleRecordMic => {
-            app.capture.settings.record_mic = !app.capture.settings.record_mic
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleRecordSysAudio => {
-            app.capture.settings.record_sys_audio = !app.capture.settings.record_sys_audio
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleRecordCopy => {
-            app.capture.settings.record_copy_file = !app.capture.settings.record_copy_file
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleRecordSave => {
-            app.capture.settings.record_save_file = !app.capture.settings.record_save_file
-            save_cap = true
-        }
-        CaptureSettingAction.RecordShortcut { slot } => {
-            upa_begin_slot_record(mut app, slot)
-            return
-        }
-        CaptureSettingAction.ClearShortcut { slot } => {
-            cancel_hotkey_recording(mut app)
-            let _ = upa_store_slot_binding(mut app, slot, .None, mut db)
-            return
-        }
-        CaptureSettingAction.RevealFolder => {
-            let root = capture_root_dir(app.capture)
-            let _ = try {
-                std.sys.Fs.make_dir_all(root)?
-                true
-            } catch { std.sys.IoError { .. } => false }
-            let _ = host_reveal_path(root, false)
-            return
-        }
-        CaptureSettingAction.ToggleRouterAuto => {
-            let rdir = router_dir_for_root(capture_root_dir(app.capture))
-            let cfg = router_load_config(rdir)
-            let currently_on = cfg.send_captures && !(cfg.auto_send is .Never)
-            if currently_on {
-                cfg.send_captures = false
-            } else {
-                cfg.send_captures = true
-                if cfg.auto_send is .Never { cfg.auto_send = RouterAutoSend.Rules }
-            }
-            refresh_router = true
-            if router_save_config(rdir, cfg) {
-                app.history.status_note = if currently_on { "Annotation auto-delivery paused" } else { "Annotation auto-delivery enabled" }
-            } else {
-                app.history.status_note = "Could not save annotation router settings"
-                haptic_ok = false
-            }
-        }
-        CaptureSettingAction.RouterRetryAll => {
-            refresh_router = true
-            let rdir = router_dir_for_root(capture_root_dir(app.capture))
-            let cfg = router_load_config(rdir)
-            let retries = router_list_retries(rdir)
-            let ep = router_discover_endpoint()
-            let queue = cfg.delivery is .Queue
-            let has_in_flight = app.router.pending is .Some(RouterPendingOp.Deliver)
-            let sent_n: u64 = 0
-            let skipped_n: u64 = 0
-            let rm_err: u64 = 0
-            for rec in retries {
-                if has_in_flight {
-                    let resolved = if rec.bundle_dir.len() > 0 {
-                        host_realpath(rec.bundle_dir) ?? ""
-                    } else {
-                        ""
-                    }
-                    if upa_pending_deliver_matches(app.router.pending, rec.bundle_dir, resolved) {
-                        skipped_n += 1
-                        continue
-                    }
-                }
-                if router_deliver_bundle(rdir, rec.bundle_dir, rec, ep, queue, now_ms, cfg.undo_window_sec) is .Ok(done) {
-                    sent_n += 1
-                    if !done.removed_retry {
-                        rm_err += 1
-                    }
-                }
-            }
-            app.history.status_note = upa_retry_status_note(sent_n, retries.len(), skipped_n, rm_err)
-            if rm_err > 0 {
-                haptic_ok = false
-            }
-        }
-    }
-    if save_cap && !persist_live_capture_settings(mut app, mut db) {
-        app.history.status_note = "Could not save capture settings (active until restart)"
-        haptic_ok = false
-    }
-    if refresh_router { sync_captures_panel_data(mut app) } else { sync_captures_panel_mem(mut app) }
-    clamp_scroll_bottom(mut app.history, captures_page_content_bottom(app.history.captures))
-    if haptic_ok && app.hud.haptics_enabled { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
-    app.history.dirty = true
 }

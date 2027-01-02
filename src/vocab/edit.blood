@@ -16,7 +16,31 @@ priv struct VocabEdit {
 }
 
 priv fn vocab_count(st: HistoryUiState) -> u64 {
-    if st.vocab_mode is .Snippets { st.snippets.len() } else if st.vocab_mode is .Terms { st.vocab_terms.len() } else { st.rules.len() }
+    if st.vocab_mode is .Snippets {
+        st.snippets.len()
+    } else if st.vocab_mode is .Terms {
+        st.vocab_terms.len()
+    } else {
+        st.rules.len() - hex.core.vocab_managed_rule_count(st.rules.view_of(), st.vocab_terms.view_of())
+    }
+}
+
+/// Maps a stored `VocabEdit.index` (raw `st.rules` index in Replacements mode)
+/// back to its visible row index, or `.None` when out of range or managed by Terms.
+priv fn vocab_visible_row_of(st: HistoryUiState, raw_i: u64) -> Option<u64> {
+    if st.vocab_mode is .Snippets {
+        return if raw_i < st.snippets.len() { .Some(raw_i) } else { .None }
+    }
+    if st.vocab_mode is .Terms {
+        return if raw_i < st.vocab_terms.len() { .Some(raw_i) } else { .None }
+    }
+    if raw_i >= st.rules.len() { return .None }
+    if st.vocab_terms.is_empty() { return .Some(raw_i) }
+    let visible = hex.core.vocab_visible_rule_indices(st.rules.view_of(), st.vocab_terms.view_of())
+    for vi in 0..visible.len() {
+        if visible[vi] == raw_i { return .Some(vi) }
+    }
+    .None
 }
 
 priv fn vocab_draft(st: HistoryUiState) -> VocabDraft {
@@ -66,12 +90,22 @@ pub fn HistoryUiState.leave_vocab_row(mut st: HistoryUiState) -> bool {
     true
 }
 
+/// Opens visible row `i` for inline editing. In Replacements mode, `VocabEdit.index`
+/// stores the mapped raw index in `st.rules` so edits stay exact around managed rules.
 pub fn HistoryUiState.edit_vocab_row(mut st: HistoryUiState, i: u64, field: VocabField) {
-    if i >= vocab_count(st) || !st.leave_vocab_row() { return }
     let snip = st.vocab_mode is .Snippets
     let terms = st.vocab_mode is .Terms
-    let spoken = if terms { st.vocab_terms[i].term.clone() } else if snip { st.snippets[i].trigger.clone() } else { st.rules[i].find.clone() }
-    let output = if terms { vocab_join_sounds_like(st.vocab_terms[i].sounds_like.view_of()) } else if snip { st.snippets[i].expansion.clone() } else { st.rules[i].replace.clone() }
+    let raw_i = if terms || snip {
+        if i >= vocab_count(st) { return }
+        i
+    } else {
+        let visible = hex.core.vocab_visible_rule_indices(st.rules.view_of(), st.vocab_terms.view_of())
+        if i >= visible.len() { return }
+        visible[i]
+    }
+    if !st.leave_vocab_row() { return }
+    let spoken = if terms { st.vocab_terms[raw_i].term.clone() } else if snip { st.snippets[raw_i].trigger.clone() } else { st.rules[raw_i].find.clone() }
+    let output = if terms { vocab_join_sounds_like(st.vocab_terms[raw_i].sounds_like.view_of()) } else if snip { st.snippets[raw_i].expansion.clone() } else { st.rules[raw_i].replace.clone() }
     // Do not flatten a multiline expansion in a single-line editor.
     if spoken.contains("\n") || output.contains("\n") || spoken.contains("\r") || output.contains("\r") {
         st.vocab_warning("This entry has multiple lines. Edit it with the command line.")
@@ -81,7 +115,7 @@ pub fn HistoryUiState.edit_vocab_row(mut st: HistoryUiState, i: u64, field: Voca
     st.blur_fields()
     st.vocab_spoken.set(spoken)
     st.vocab_replace.set(output)
-    st.vocab_edit = .Some(VocabEdit { index: i, spoken, output, whole_word: terms || snip || st.rules[i].whole_word, draft })
+    st.vocab_edit = .Some(VocabEdit { index: raw_i, spoken, output, whole_word: terms || snip || st.rules[raw_i].whole_word, draft })
     st.status_note = ""
     st.focus_vocab(field)
     if field is .Spoken { st.vocab_spoken.select_all() } else { st.vocab_replace.select_all() }
@@ -90,13 +124,12 @@ pub fn HistoryUiState.edit_vocab_row(mut st: HistoryUiState, i: u64, field: Voca
 
 priv fn vocab_row_matches(st: HistoryUiState, edit: VocabEdit) -> bool {
     let i = edit.index
-    if i >= vocab_count(st) { return false }
     if st.vocab_mode is .Terms {
-        st.vocab_terms[i].term == edit.spoken && vocab_join_sounds_like(st.vocab_terms[i].sounds_like.view_of()) == edit.output
+        i < st.vocab_terms.len() && st.vocab_terms[i].term == edit.spoken && vocab_join_sounds_like(st.vocab_terms[i].sounds_like.view_of()) == edit.output
     } else if st.vocab_mode is .Snippets {
-        st.snippets[i].trigger == edit.spoken && st.snippets[i].expansion == edit.output
+        i < st.snippets.len() && st.snippets[i].trigger == edit.spoken && st.snippets[i].expansion == edit.output
     } else {
-        st.rules[i].find == edit.spoken && st.rules[i].replace == edit.output && st.rules[i].whole_word == edit.whole_word
+        i < st.rules.len() && st.rules[i].find == edit.spoken && st.rules[i].replace == edit.output && st.rules[i].whole_word == edit.whole_word
     }
 }
 
@@ -104,7 +137,8 @@ priv fn vocab_row_matches(st: HistoryUiState, edit: VocabEdit) -> bool {
 pub fn HistoryUiState.validate_vocab(mut st: HistoryUiState) -> bool {
     let key = st.vocab_spoken.value.trim().clone()
     let snip = st.vocab_mode is .Snippets
-    let skip = vocab_count(st)
+    let total = if snip { st.snippets.len() } else { st.rules.len() }
+    let skip = total
     if st.vocab_edit is .Some(edit) {
         if !vocab_row_matches(st, edit) {
             st.vocab_warning("This entry changed elsewhere. Cancel and reopen it.")
@@ -122,19 +156,30 @@ pub fn HistoryUiState.validate_vocab(mut st: HistoryUiState) -> bool {
         st.vocab_warning("Enter the text to insert.")
         return false
     }
-    let norm = if snip { strip_trailing_punct_lower(key) } else { std.text.lower(key) }
+    let norm = if snip { hex.core.strip_trailing_punct_lower(key) } else { std.text.lower(key) }
     if norm.len() == 0 {
         st.vocab_warning("Enter a spoken phrase.")
         st.focus_vocab(.Spoken)
         return false
     }
-    for i in 0..vocab_count(st) {
+    for i in 0..total {
         if i == skip { continue }
-        let used = if snip { strip_trailing_punct_lower(st.snippets[i].trigger) } else { std.text.lower(st.rules[i].find) }
+        let used = if snip { hex.core.strip_trailing_punct_lower(st.snippets[i].trigger) } else { std.text.lower(st.rules[i].find) }
         if used == norm {
             st.focus_vocab(.Spoken)
             st.vocab_spoken.select_all()
-            st.vocab_warning("That phrase is already in use. Edit the existing row or use another phrase.")
+            let managed = if !snip && !st.vocab_terms.is_empty() {
+                let reps = hex.core.vocab_to_replacements(st.vocab_terms.view_of())
+                hex.core.vocab_is_managed_replacement(st.rules[i], reps.view_of())
+            } else {
+                false
+            }
+            let msg = if managed {
+                "That phrase is already managed in Terms. Edit it there or use another phrase."
+            } else {
+                "That phrase is already in use. Edit the existing row or use another phrase."
+            }
+            st.vocab_warning(msg)
             return false
         }
     }
@@ -143,15 +188,15 @@ pub fn HistoryUiState.validate_vocab(mut st: HistoryUiState) -> bool {
 
 /// Apply exactly the canonical representation written to SQLite. The draft and
 /// both live copies stay intact if the write fails.
-priv fn persist_rules(rules: Vec<Replacement>, mut st: HistoryUiState, mut machine: DictationMachine, mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
-    let text = serialize_replacements_setting(rules.view_of())
+priv fn persist_rules(rules: Vec<hex.core.Replacement>, mut st: HistoryUiState, mut machine: DictationMachine, mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
+    let text = hex.core.serialize_replacements_setting(rules.view_of())
     let ok = try_set_setting(mut db, "replacements", text)
     if !ok {
         st.vocab_warning("Could not save replacements. Try again.")
         return false
     }
-    machine.set_replacements(parse_replacements_setting(text))
-    st.rules = parse_replacements_setting(text)
+    machine.set_replacements(hex.core.parse_replacements_setting(text))
+    st.rules = hex.core.parse_replacements_setting(text)
     st.status_note = ""
     st.dirty = true
     true
@@ -163,38 +208,38 @@ priv fn commit_replacement(mut st: HistoryUiState, mut machine: DictationMachine
     let replace = st.vocab_replace.value.trim().clone()
     let rules = rules_without(st.rules, .None, "")
     if st.vocab_edit is .Some(e) {
-        rules[e.index] = Replacement { find, replace, whole_word: e.whole_word }
+        rules[e.index] = hex.core.Replacement { find, replace, whole_word: e.whole_word }
     } else {
-        rules.push(Replacement { find, replace })
+        rules.push(hex.core.Replacement { find, replace })
     }
     if persist_rules(rules, mut st, mut machine, mut db) { st.finish_vocab_edit() }
 }
 
-priv fn commit_snippets(mut st: HistoryUiState, mut active: Vec<VoiceSnippet>, mut db: bsqlite.Database, remove: Option<u64>) needs { std.sys.Fs } {
+priv fn commit_snippets(mut st: HistoryUiState, mut active: Vec<hex.core.VoiceSnippet>, mut db: bsqlite.Database, remove: Option<u64>) needs { std.sys.Fs } {
     if !(st.vocab_mode is .Snippets) { return }
     if remove is .Some(i) {
         if i >= st.snippets.len() || st.vocab_edit is .Some { return }
     } else if !st.validate_vocab() { return }
-    let next: Vec<VoiceSnippet> = []
+    let next: Vec<hex.core.VoiceSnippet> = []
     for i in 0..st.snippets.len() {
         if remove == .Some(i) { continue }
         let s = st.snippets[i]
-        next.push(VoiceSnippet { trigger: s.trigger.clone(), expansion: s.expansion.clone() })
+        next.push(hex.core.VoiceSnippet { trigger: s.trigger.clone(), expansion: s.expansion.clone() })
     }
     if remove is .None {
         let trigger = st.vocab_spoken.value.trim().clone()
         let expansion = st.vocab_replace.value.trim().clone()
-        if st.vocab_edit is .Some(e) { next[e.index] = VoiceSnippet { trigger, expansion } }
-        else { next.push(VoiceSnippet { trigger, expansion }) }
+        if st.vocab_edit is .Some(e) { next[e.index] = hex.core.VoiceSnippet { trigger, expansion } }
+        else { next.push(hex.core.VoiceSnippet { trigger, expansion }) }
     }
-    let text = serialize_snippets_setting(next.view_of())
+    let text = hex.core.serialize_snippets_setting(next.view_of())
     let ok = try_set_setting(mut db, "snippets", text)
     if !ok {
         st.vocab_warning("Could not save snippets. Try again.")
         return
     }
-    st.snippets = parse_snippets_setting(text)
-    active = parse_snippets_setting(text)
+    st.snippets = hex.core.parse_snippets_setting(text)
+    active = hex.core.parse_snippets_setting(text)
     if remove is .None { st.finish_vocab_edit() }
     st.status_note = ""
     st.dirty = true

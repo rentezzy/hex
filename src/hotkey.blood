@@ -8,8 +8,12 @@ namespace hex
 priv const CHORD_BREAKER_KEY_CODE: u16 = 0x44
 priv const KEY_ESCAPE: u16 = 53
 priv const KEY_V_ANSI: u16 = 9
+/// Internal virtual key code for Print Screen (unused macOS HIToolbox slot `0x6C`, distinct from F13 `105`).
+priv const KEY_PRINT_SCREEN: u16 = 108
 /// macOS virtual key code for the built-in microphone (dictation) key in F5's position.
 priv const KEY_MICROPHONE: u16 = 176
+/// macOS virtual key code for the Globe/Fn key's own event sent by some keyboards/remappers beside `MOD_FN`.
+priv const KEY_GLOBE: u16 = 179
 /// Platform-normalized modifier side mask bits carried by `ModMask`.
 priv const MOD_L_CMD: u32   = 1 << 0
 priv const MOD_R_CMD: u32   = 1 << 1
@@ -95,8 +99,8 @@ priv fn key_code_name(code: u16) -> str {
         37 => "L", 38 => "J", 39 => "'", 40 => "K", 41 => ";", 42 => "\\", 43 => ",",
         44 => "/", 45 => "N", 46 => "M", 47 => ".", 48 => "Tab", 49 => "Space", 50 => "`",
         96 => "F5", 97 => "F6", 98 => "F7", 99 => "F3", 100 => "F8", 101 => "F9",
-        103 => "F11", 105 => "F13", 107 => "F14", 109 => "F10", 111 => "F12", 113 => "F15",
-        118 => "F4", 120 => "F2", 122 => "F1",
+        103 => "F11", 105 => "F13", 107 => "F14", 108 => "PrintScreen", 109 => "F10", 111 => "F12", 113 => "F15",
+        115 => "Home", 116 => "PageUp", 118 => "F4", 119 => "End", 120 => "F2", 121 => "PageDown", 122 => "F1",
         123 => "Left", 124 => "Right", 125 => "Down", 126 => "Up",
         _ => "Key${code}"
     }
@@ -106,6 +110,9 @@ priv fn key_code_name(code: u16) -> str {
 priv fn key_code_from_name(name: str) -> Option<u16> {
     if name.len() == 0 { return .None }
     if name == "Mic" { return .Some(KEY_MICROPHONE) }
+    if std.text.eq_fold(name, "PrintScreen") || std.text.eq_fold(name, "PrtSc") || std.text.eq_fold(name, "Print") {
+        return .Some(KEY_PRINT_SCREEN)
+    }
     for kc in 0..127u16 {
         if key_code_name(kc) == name { return .Some(kc) }
     }
@@ -144,17 +151,23 @@ priv fn is_function_keycode(kc: u16) -> bool {
     kc == 122 || kc == 120 || kc == 99 || kc == 118 || kc == 96 || kc == 97 || kc == 98 || kc == 100 || kc == 101 || kc == 109 || kc == 103 || kc == 111 || kc == 105 || kc == 107 || kc == 113 || kc == 106 || kc == 64 || kc == 79 || kc == 80 || kc == 90
 }
 
-/// Keys permitted as a bare unmodified shortcut (F1..F20 and the macOS microphone/dictation key).
+/// Non-typing navigation keys permitted as a bare unmodified shortcut (Home, PageUp, End, PageDown).
+@budget(max_heap_allocs: 0)
+priv fn is_nav_hotkey_keycode(kc: u16) -> bool {
+    kc == 115 || kc == 116 || kc == 119 || kc == 121
+}
+
+/// Keys permitted as a bare unmodified shortcut (F1..F20, Mic, PrintScreen, and Home/PageUp/End/PageDown).
 @budget(max_heap_allocs: 0)
 priv fn is_bare_hotkey_keycode(kc: u16) -> bool {
-    is_function_keycode(kc) || kc == KEY_MICROPHONE
+    is_function_keycode(kc) || kc == KEY_MICROPHONE || kc == KEY_PRINT_SCREEN || is_nav_hotkey_keycode(kc)
 }
 
 /// macOS virtual key codes whose events always carry SecondaryFn (0x800000) whether or not Fn is
 /// held: F1..F20, arrows, Home, End, Page Up, Page Down, Forward Delete, Help, and Mic (176).
 @budget(max_heap_allocs: 0)
 priv fn key_reports_function_flag(kc: u16) -> bool {
-    is_bare_hotkey_keycode(kc) || (kc >= 123 && kc <= 126) || kc == 114 || kc == 115 || kc == 116 || kc == 117 || kc == 119 || kc == 121
+    (is_bare_hotkey_keycode(kc) && kc != KEY_PRINT_SCREEN) || (kc >= 123 && kc <= 126) || kc == 114 || kc == 117
 }
 
 /// Clears the implied MOD_FN bit on key_reports_function_flag keys unless require_fn is true.
@@ -208,7 +221,6 @@ priv fn parse_custom_hotkey(spec: str) -> Option<HotkeyBinding> {
     if !has_any { return .None }
     let has_mod = !(b.cmd is .Off) || !(b.opt is .Off) || !(b.ctrl is .Off) || !(b.shift is .Off) || b.fn_key
     if !has_mod { if b.key_code is .Some(kc) && !is_bare_hotkey_keycode(kc) { return .None } }
-    if !hotkey_tap_allowed(b) { b.mode = .Hold }
     .Some(b)
 }
 
@@ -247,7 +259,7 @@ pub fn HotkeyBinding.from_preset(name: str) -> Option<HotkeyBinding> {
         "cmd-shift" => HotkeyBinding.cmd_shift()
         "right-option" => HotkeyBinding.right_option()
         "both-options" => HotkeyBinding.both_options()
-        "fn" => return .Some(HotkeyBinding.fn_hold())
+        "fn" => HotkeyBinding.fn_hold()
         _ => return .None
     }
     b.mode = mode
@@ -329,10 +341,6 @@ pub fn KeycapPlatform.return_word(p: KeycapPlatform) -> str {
     match p { .Mac => "Return", .Linux | .Windows => "Enter" }
 }
 
-/// Word form of the primary in-app shortcut modifier (`pkg/ui` `UI_MOD_CMD`).
-pub fn KeycapPlatform.primary_word(p: KeycapPlatform) -> str {
-    match p { .Mac => "Cmd", .Linux | .Windows => "Ctrl" }
-}
 
 /// Formats an in-app shortcut badge for the primary modifier (`"⌘K"` on macOS, `"Ctrl+K"` elsewhere).
 pub fn KeycapPlatform.primary_chord(p: KeycapPlatform, key: str) -> str {
@@ -381,7 +389,7 @@ pub fn HotkeyBinding.label_for(b: HotkeyBinding, p: KeycapPlatform) -> str {
     let verb = match b.mode {
         HotkeyMode.Hold => "Hold"
         HotkeyMode.Tap => "Tap"
-        HotkeyMode.HoldOrDoubleTap => "Hold / 2x"
+        HotkeyMode.HoldOrDoubleTap => "Hold / 2×"
         HotkeyMode.DoubleTap => "Double-tap"
     }
     if b.key_code is .None {
@@ -423,10 +431,50 @@ priv fn mask_to_side(mask: u32, lbit: u32, rbit: u32, preserve_single_side: bool
     }
 }
 
-/// Bare `fn` is hold-only (a tapped Globe key opens the emoji picker).
+/// True when `b` is the bare `Fn` / Globe key with no other modifiers or keycode.
 @budget(max_heap_allocs: 0)
-priv fn hotkey_tap_allowed(b: HotkeyBinding) -> bool {
-    !(b.fn_key && b.key_code is .None && b.cmd is .Off && b.opt is .Off && b.ctrl is .Off && b.shift is .Off)
+priv fn hotkey_is_bare_fn(b: HotkeyBinding) -> bool {
+    b.fn_key && b.key_code is .None && b.cmd is .Off && b.opt is .Off && b.ctrl is .Off && b.shift is .Off
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_pickable_side(s: ModSide) -> bool {
+    s is .Left || s is .Right || s is .Any
+}
+
+/// Side of a single bare sided modifier (`ctrl`, `opt`, `shift`, or `cmd` in `.Left`, `.Right`,
+/// or `.Any`), or `.None` for `.Both`, bare `Fn`, multi-modifier chords, and modifier+key chords.
+@budget(max_heap_allocs: 0)
+priv fn hotkey_single_sided_mod(b: HotkeyBinding) -> Option<ModSide> {
+    if b.key_code is .Some || b.fn_key { return .None }
+    if is_pickable_side(b.ctrl) && b.opt is .Off && b.shift is .Off && b.cmd is .Off { return .Some(b.ctrl) }
+    if is_pickable_side(b.opt) && b.ctrl is .Off && b.shift is .Off && b.cmd is .Off { return .Some(b.opt) }
+    if is_pickable_side(b.shift) && b.ctrl is .Off && b.opt is .Off && b.cmd is .Off { return .Some(b.shift) }
+    if is_pickable_side(b.cmd) && b.ctrl is .Off && b.opt is .Off && b.shift is .Off { return .Some(b.cmd) }
+    .None
+}
+
+/// Replaces the side of a single bare sided modifier while preserving `b.mode`.
+/// Leaves `b` unchanged when ineligible or when `side` is `.Off` / `.Both`.
+@budget(max_heap_allocs: 0)
+priv fn hotkey_with_single_mod_side(b: HotkeyBinding, side: ModSide) -> HotkeyBinding {
+    if !is_pickable_side(side) || hotkey_single_sided_mod(b) is .None { return b }
+    let out = b
+    if !(out.ctrl is .Off) { out.ctrl = side }
+    else if !(out.opt is .Off) { out.opt = side }
+    else if !(out.shift is .Off) { out.shift = side }
+    else if !(out.cmd is .Off) { out.cmd = side }
+    out
+}
+
+/// Row title for the single-modifier side picker (`"Which ⌥ key"` on macOS, `"Which Alt key"` elsewhere).
+priv fn hotkey_single_sided_mod_label(b: HotkeyBinding, p: KeycapPlatform) -> str {
+    if hotkey_single_sided_mod(b) is .None { return "Shortcut side" }
+    let key = if !(b.ctrl is .Off) { p.ctrl() }
+        else if !(b.opt is .Off) { p.opt() }
+        else if !(b.shift is .Off) { p.shift() }
+        else { p.cmd() }
+    "Which ${key} key"
 }
 
 /// Builds a `HotkeyBinding` from a live recorded modifier mask and optional keycode.
@@ -457,13 +505,13 @@ priv fn hotkey_from_recorded(mask: u32, key_code: Option<u16>, mode: HotkeyMode)
         shift: mask_to_side(eff, MOD_L_SHIFT, MOD_R_SHIFT, single_bare),
         fn_key: has_fn,
         key_code,
-        mode: if single_bare && has_fn { HotkeyMode.Hold } else { mode },
+        mode,
     })
 }
 
 @derive(Copy, Eq, Show)
 priv enum RecorderResult {
-    None
+    Unchanged
     Changed
     Cancelled
     ResetDefault
@@ -503,11 +551,11 @@ pub fn HotkeyRecorder.cancel(mut r: HotkeyRecorder) {
 
 @budget(max_heap_allocs: 0)
 pub fn HotkeyRecorder.step(mut r: HotkeyRecorder, ev: RawKeyEvent) -> RecorderResult {
-    if !r.active { return .None }
+    if !r.active { return .Unchanged }
     match ev {
-        RawKeyEvent.PointerDown | RawKeyEvent.PointerDrag | RawKeyEvent.PointerClick | RawKeyEvent.KeyUp => .None
+        RawKeyEvent.PointerDown | RawKeyEvent.PointerDrag | RawKeyEvent.PointerClick | RawKeyEvent.KeyUp => .Unchanged
         RawKeyEvent.KeyDown { code, mask, is_repeat, .. } => {
-            if is_repeat || code == CHORD_BREAKER_KEY_CODE { return .None }
+            if is_repeat || code == CHORD_BREAKER_KEY_CODE || code == KEY_GLOBE { return .Unchanged }
             if code == KEY_ESCAPE {
                 r.cancel()
                 return .Cancelled
@@ -522,7 +570,7 @@ pub fn HotkeyRecorder.step(mut r: HotkeyRecorder, ev: RawKeyEvent) -> RecorderRe
                     r.cancel()
                     .Committed { binding: b }
                 }
-                .None => .None
+                .None => .Unchanged
             }
         }
         RawKeyEvent.ModifiersChanged { mask, .. } => {
@@ -540,7 +588,7 @@ pub fn HotkeyRecorder.step(mut r: HotkeyRecorder, ev: RawKeyEvent) -> RecorderRe
             } else if mask != prev_held {
                 .Changed
             } else {
-                .None
+                .Unchanged
             }
         }
     }
@@ -582,6 +630,27 @@ priv fn format_paste_last_setting(binding: Option<HotkeyBinding>) -> str {
         .Some(b) => b.slug()
         .None => "none"
     }
+}
+
+/// Parses a persisted `cancel_hotkey` setting into `(custom_binding, uses_escape)`.
+/// Absent / `"esc"` / `"escape"` / `"default"` (or bare unmodified Escape) uses `Esc`;
+/// `""` / `"none"` / `"off"` / `"disabled"` clears it; a valid key chord overrides `Esc`.
+priv fn parse_cancel_hotkey_setting(raw: Option<str>) -> (Option<HotkeyBinding>, bool) {
+    let .Some(s) = raw else { return (.None, true) }
+    let t = s.trim()
+    let low = std.text.lower(t)
+    if low == "esc" || low == "escape" || low == "default" { return (.None, true) }
+    if low.len() == 0 || low == "none" || low == "off" || low == "disabled" { return (.None, false) }
+    match parse_optional_hotkey_setting(t) {
+        .Some(b) => if b.key_code == .Some(KEY_ESCAPE) && binding_mods_match(b, 0u32) { (.None, true) } else { (.Some(b), false) }
+        .None => (.None, true)
+    }
+}
+
+/// Serializes the 3-state `cancel_hotkey` setting for SQLite persistence and `ctl`.
+priv fn format_cancel_hotkey_setting(binding: Option<HotkeyBinding>, uses_escape: bool) -> str {
+    if binding is .Some(b) { return b.slug() }
+    if uses_escape { "esc" } else { "none" }
 }
 
 /// True when `ev` matches the configured `paste_last_binding` (key-down, non-repeat).

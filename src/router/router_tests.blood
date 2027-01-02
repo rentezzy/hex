@@ -118,7 +118,7 @@ test "router_decide full ladder" {
     let last_rules = RouterConfig { auto_send: RouterAutoSend.Rules, last_session: "ses_last", last_title: "Last Target", last_host: "github.com" }
     rtst_want_ask(last_rules, last_ctx, lv, "ses_last", "Last Target", RouterMatchReason.LastPick)
     let refused_cfg = RouterConfig { sites: [rtst_rule("github.com", "ses_site", "")], refused_rules: [rtst_rule("github.com", "ses_site", "")] }
-    rtst_want_ask(refused_cfg, last_ctx, lv, "", "", RouterMatchReason.None)
+    rtst_want_ask(refused_cfg, last_ctx, lv, "", "", RouterMatchReason.Unmatched)
     let never_cfg = RouterConfig { auto_send: RouterAutoSend.Never, sites: [rtst_rule("github.com", "ses_site", "Site Target")] }
     rtst_want_ask(never_cfg, last_ctx, lv, "ses_site", "Site Target", RouterMatchReason.Site)
 }
@@ -183,18 +183,19 @@ test "router state: log, retry list/remove and undo deadlines" {
             .Err(_) => { assert false }
         }
         match router_take_undo(dir, "cap-u", 8999) {
-            .Err(m) => { assert m == "gone" }
+            .Err(e) => { assert e == .UndoGone && e.message() == "gone" }
             .Ok(_) => { assert false }
         }
         assert router_save_undo(dir, rtst_rec("cap-old", 1000, 4000))
         match router_take_undo(dir, "cap-old", 4001) {
-            .Err(m) => { assert m == "too-old" }
+            .Err(e) => { assert e == .UndoTooOld && e.message() == "too-old" }
             .Ok(_) => { assert false }
         }
         match router_take_undo(dir, "../evil", 0) {
-            .Err(m) => { assert m == "gone" }
+            .Err(e) => { assert e == .UndoGone }
             .Ok(_) => { assert false }
         }
+        assert router_take_undo(dir, "missing", 0) is .Err(m1) && m1 == .UndoGone && m1.message() == "gone"
     }
 }
 
@@ -293,7 +294,7 @@ test "router_record_path and router_log_path validate safe paths" {
 }
 
 test "router private writers enforce 0700 dirs and 0600 files for retries, undo, and log" {
-    provide { std.sys.Host, hex_host.StatusHost } {
+    provide { std.sys.Host, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-rpriv-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = path_join(tmp.path(), "router")
@@ -378,7 +379,7 @@ test "ract_finish_delivery owns retry removal and picker status stays scoped to 
     assert st.status_note == "delivered cap-1 -> ses_site"
     assert st.dirty
 
-    provide { std.sys.Host, hex_host.StatusHost } {
+    provide { std.sys.Host, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-rfin-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = tmp.path()
@@ -413,9 +414,33 @@ test "ract_finish_delivery owns retry removal and picker status stays scoped to 
             .Ok(_) => {
                 assert false
             }
-            .Err(_) => ()
+            .Err(e) => {
+                assert e == .HttpStatus { status: 500u64, retry_queued: true }
+                assert e.message() == "delivery failed (HTTP 500); queued for retry"
+            }
         }
         assert router_list_retries(dir).len() == 1
+
+        match ract_finish_delivery(dir, bundle, rtst_rec("cap-down", 10, 20), 5u64, .None) {
+            .Ok(_) => { assert false }
+            .Err(e) => {
+                assert e == .LoopbackUnreachable { retry_queued: true }
+                assert e.message() == "OpenCode loopback unreachable; queued for retry"
+            }
+        }
+        assert RouterError.HttpStatus { status: 502u64, retry_queued: false }.message() == "delivery failed (HTTP 502); failed to save retry record"
+        assert RouterError.LoopbackUnreachable { retry_queued: false }.message() == "OpenCode loopback unreachable; failed to save retry record"
+
+        // ract_prepare_delivery reports typed validation errors with exact boundary messages.
+        let bad_host = RouterEndpoint { host: "example.com", port: 4096, auth: "" }
+        assert ract_prepare_delivery(bundle, rtst_rec("cap-1", 10, 20), bad_host, false, 10, 12) is .Err(eh) && eh == .NonLoopbackHost && eh.message() == "non-loopback host rejected"
+        let bad_port = RouterEndpoint { host: "127.0.0.1", port: 0, auth: "" }
+        assert ract_prepare_delivery(bundle, rtst_rec("cap-1", 10, 20), bad_port, false, 10, 12) is .Err(ep) && ep == .InvalidPort
+        let ok_ep = RouterEndpoint { host: "127.0.0.1", port: 4096, auth: "" }
+        let bad_sess = rtst_rec("cap-1", 10, 20)
+        bad_sess.session = "../bad"
+        assert ract_prepare_delivery(bundle, bad_sess, ok_ep, false, 10, 12) is .Err(es) && es == .InvalidSessionId
+        assert ract_prepare_delivery(path_join(dir, "no-such-bundle"), rtst_rec("cap-1", 10, 20), ok_ep, false, 10, 12) is .Err(eu) && eu == .BundleUnresolved
     }
 }
 
@@ -444,6 +469,22 @@ test "router_endpoint_from_service_json parses loopback URLs and Basic auth" {
         }
         .None => { assert false }
     }
+    match router_endpoint_from_service_json("{\"url\":\"http://0.0.0.0:49374\",\"password\":\"secret\"}") {
+        .Some(ep) => {
+            assert ep.host == "127.0.0.1"
+            assert ep.port == 49374
+            assert ep.auth == "Basic b3BlbmNvZGU6c2VjcmV0"
+        }
+        .None => { assert false }
+    }
+    match router_endpoint_from_service_json("{\"url\":\"http://[::]:49375/\",\"password\":\"secret\"}") {
+        .Some(ep) => {
+            assert ep.host == "::1"
+            assert ep.port == 49375
+            assert ep.auth == "Basic b3BlbmNvZGU6c2VjcmV0"
+        }
+        .None => { assert false }
+    }
     match router_endpoint_from_service_json("{\"url\":\"http://127.0.0.1:1\"}") {
         .Some(ep) => {
             assert ep.host == "127.0.0.1"
@@ -454,6 +495,10 @@ test "router_endpoint_from_service_json parses loopback URLs and Basic auth" {
     }
     assert router_endpoint_from_service_json("{\"url\":\"https://127.0.0.1:4096\"}") is .None
     assert router_endpoint_from_service_json("{\"url\":\"http://example.com:4096\"}") is .None
+    assert router_endpoint_from_service_json("{\"url\":\"http://0.0.0.0.example.com:4096\"}") is .None
+    assert router_endpoint_from_service_json("{\"url\":\"http://0.0.0.0:0\"}") is .None
+    assert router_endpoint_from_service_json("{\"url\":\"http://[::]:0\"}") is .None
+    assert router_endpoint_from_service_json("{\"url\":\"http://192.168.1.10:4096\"}") is .None
     assert router_endpoint_from_service_json("{\"url\":\"http://127.0.0.1:0\"}") is .None
     assert router_endpoint_from_service_json("{\"url\":\"http://127.0.0.1:65536\"}") is .None
     assert router_endpoint_from_service_json("{\"url\":\"http://127.0.0.1\"}") is .None

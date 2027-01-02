@@ -1,5 +1,5 @@
 /// What the first-run guide knows: its steps, the speech model picked for it, how far each permission
-/// has come, and what has been practised. Zero `hex_host` imports; `onboarding_flow` moves it on and
+/// has come, and what has been practised. Zero `hex.host` imports; `onboarding_flow` moves it on and
 /// `onboarding_store` keeps it between launches.
 namespace hex
 
@@ -91,7 +91,7 @@ priv enum OnboardingAction {
 
 @derive(Copy, Eq, Show)
 priv enum OnboardingEffect {
-    None
+    Idle
     StartDownload { slot: u64 }
     CancelDownload
     PickModelFile
@@ -122,9 +122,6 @@ pub fn OnboardingEnv.model_here(e: OnboardingEnv) -> bool {
     e.no_model || (e.model_installed && !(e.model_state is .Failed))
 }
 
-/// Every permission is given.
-@budget(max_heap_allocs: 0)
-pub fn OnboardingEnv.granted(e: OnboardingEnv) -> bool { e.perms.mic_ok && e.perms.ax_ok }
 
 /// One row of the list of speech models.
 pub struct OnboardingModelOption {
@@ -153,6 +150,8 @@ pub struct OnboardingState {
     priv mic_asked: bool = false
     priv mic_denied: bool = false
     priv ax_asked: bool = false
+    /// On Linux, the user skipped the shortcuts-and-paste step for now.
+    priv ax_skipped: bool = false
     /// Accessibility is still off long after it should have come on.
     priv ax_stale: bool = false
     /// Its older entry has to be cleared.
@@ -193,7 +192,7 @@ priv fn find_installed_by_filename(models: [InstalledModel], filename: str) -> O
 }
 
 priv fn is_core_speech_filename(filename: str) -> bool {
-    for slot in 0..MODEL_ONBOARDING_COUNT {
+    for slot in 0..MODEL_ONBOARDING_CATALOG_COUNT {
         if core_download_model(slot) is .Some(cm) {
             if std.text.eq_ignore_ascii_case(filename, cm.filename) {
                 return true
@@ -207,7 +206,7 @@ priv fn is_core_speech_filename(filename: str) -> bool {
 /// extra already-installed shared model (preferring the currently active one).
 priv fn onboarding_model_options(models: [InstalledModel]) -> Vec<OnboardingModelOption> {
     let out: Vec<OnboardingModelOption> = []
-    for slot in 0..MODEL_ONBOARDING_COUNT {
+    for slot in 0..MODEL_ONBOARDING_CATALOG_COUNT {
         let .Some(cm) = core_download_model(slot) else { continue }
         out.push(OnboardingModelOption {
             slot: .Some(slot),
@@ -264,7 +263,7 @@ pub fn OnboardingState.sync_default_model(mut s: OnboardingState, models: [Insta
         }
     }
     s.selected_path = ""
-    for slot in 0..MODEL_ONBOARDING_COUNT {
+    for slot in 0..MODEL_ONBOARDING_CATALOG_COUNT {
         let .Some(cm) = core_download_model(slot) else { continue }
         if find_installed_by_filename(models, cm.filename) is .Some {
             s.selected_slot = slot
@@ -277,7 +276,7 @@ pub fn OnboardingState.sync_default_model(mut s: OnboardingState, models: [Insta
 
 /// Selects a model that is on this computer, as its catalog entry if it has one.
 priv fn OnboardingState.select_installed(mut s: OnboardingState, m: InstalledModel) {
-    for slot in 0..MODEL_ONBOARDING_COUNT {
+    for slot in 0..MODEL_ONBOARDING_CATALOG_COUNT {
         let .Some(cm) = core_download_model(slot) else { continue }
         if std.text.eq_ignore_ascii_case(m.filename, cm.filename) {
             s.selected_slot = slot

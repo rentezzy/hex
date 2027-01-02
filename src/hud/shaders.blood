@@ -159,7 +159,7 @@ priv fn load_hud_shader(mut sh: ui.Window, resources: str) -> bool needs { std.s
 
 /// Headless proof waits for Metal's shader-ready event. Interactive windows
 /// keep pumping audio and paint with the last good library during a reload.
-priv fn await_hud_shader(sh: ui.Window) -> bool needs { ui.WindowHost, hex_host.AsrHost, std.sys.Stdio } {
+priv fn await_hud_shader(sh: ui.Window) -> bool needs { ui.WindowHost, hex.host.AsrHost, std.sys.Stdio } {
     let deadline = host_now_ns() + 10_000_000_000
     provide { Arena } {
         let evs: [ui.engine.HostEvent] = std.slice.new<ui.engine.HostEvent>(4, zero_host_event())
@@ -457,8 +457,12 @@ priv fn apply_companion_shader_status(mut st: HistoryUiState, state: u32) {
     st.dirty = true
 }
 
-priv fn poll_companion_shader(mut st: HistoryUiState, sh: ui.Window) needs { ui.WindowHost } {
+priv fn poll_companion_shader(mut st: HistoryUiState, sh: ui.Window) needs { ui.WindowHost, std.sys.Stdio } {
     if !st.companion_shader_pending { return }
     let msg: [u8; 1] = [0]
-    apply_companion_shader_status(mut st, sh.shader_reload_status(mut msg).state)
+    let state = sh.shader_reload_status(mut msg).state
+    apply_companion_shader_status(mut st, state)
+    if state != ui.SHADER_RELOAD_BUSY {
+        std.sys.Stdio.eprintln("[blood-hex] companion shader: ${host_shader_status_line(sh)}")
+    }
 }

@@ -1,7 +1,7 @@
-/// Searchable Keyboard Shortcuts modal sheet (`Cmd+/`).
+/// Searchable Keyboard shortcuts modal sheet (`Cmd+/`).
 /// Generated from a single table combining live configured global hotkeys (`SettingsSnap` +
 /// `CaptureSettings`), `WindowTab` navigation, and per-pane shortcuts.
-/// Mirrors `find_popover.blood` overlay chrome. Zero hex_host imports.
+/// Mirrors `find_popover.blood` overlay chrome. Zero hex.host imports.
 namespace hex
 
 priv const sc_row_h: f32 = 34.0
@@ -14,38 +14,44 @@ priv struct ShortcutEntry {
     title: str = ""
     /// Display keycap label (e.g. `"⌘/"`, `"⌥⇧V"`, `"Esc"`); empty when `!is_set`.
     keys: str = ""
-    /// False when no binding is configured: drawn as a dimmed "Not set" note instead of a keycap.
+    /// False when no binding is configured: drawn as a dimmed "Not set" note or clickable pill.
     is_set: bool = true
+    /// Configurable global shortcut slot when clicking this row records a shortcut in place.
+    slot: Option<ShortcutSlot> = .None
 }
 
 priv const sc_unset_label: str = "Not set"
+priv const sc_record_label: str = "Press shortcut…"
 
 pub struct ShortcutsSheetState {
     priv open: bool = false
     priv field: ui.TextField = ui.TextField {}
     priv scroll_y: f32 = 0.0
+    priv hover_idx: i64 = -1
 }
 
 pub fn ShortcutsSheetState.open_reset(mut s: ShortcutsSheetState) {
     s.open = true
     s.field.set("")
     s.scroll_y = 0.0
+    s.hover_idx = -1
 }
 
 pub fn ShortcutsSheetState.close(mut s: ShortcutsSheetState) {
     s.open = false
     s.field.blur()
     s.scroll_y = 0.0
+    s.hover_idx = -1
 }
 
 @budget(max_heap_allocs: 0)
 priv fn shortcuts_sheet_card(w_pt: f32, h_pt: f32) -> ui.Rect {
-    let cw = hex_dsp.f32_clamp(w_pt - 48.0, 320.0, sc_card_max_w)
+    let cw = hex.dsp.f32_clamp(w_pt - 48.0, 320.0, sc_card_max_w)
     let min_y: f32 = if std.os.windows() { DS_WIN_TITLEBAR_H + 8.0 } else { 24.0 }
     let pad_y: f32 = if std.os.windows() { min_y + 24.0 } else { 64.0 }
-    let ch = hex_dsp.f32_clamp(h_pt - pad_y, 260.0, sc_card_max_h)
+    let ch = hex.dsp.f32_clamp(h_pt - pad_y, 260.0, sc_card_max_h)
     let cx = (w_pt - cw) * 0.5
-    let cy = hex_dsp.f32_max((h_pt - ch) * 0.44, min_y)
+    let cy = hex.dsp.f32_max((h_pt - ch) * 0.44, min_y)
     ui.Rect.new(cx, cy, cw, ch)
 }
 
@@ -54,10 +60,19 @@ priv fn sc_bare_keys(hk: HotkeyBinding, p: KeycapPlatform) -> str {
     let prefix = match hk.mode {
         .Hold => "Hold "
         .Tap => "Tap "
-        .HoldOrDoubleTap => "Hold / 2x "
+        .HoldOrDoubleTap => "Hold / 2× "
         .DoubleTap => "Double-tap "
     }
     keys.strip_prefix(prefix) ?? keys
+}
+
+priv fn sc_mode_word(m: HotkeyMode) -> str {
+    match m {
+        .Hold => "hold"
+        .Tap => "tap"
+        .DoubleTap => "double-tap"
+        .HoldOrDoubleTap => "hold or 2×"
+    }
 }
 
 priv fn sc_binding_keys(b: Option<HotkeyBinding>, p: KeycapPlatform) -> str {
@@ -67,20 +82,28 @@ priv fn sc_binding_keys(b: Option<HotkeyBinding>, p: KeycapPlatform) -> str {
     }
 }
 
-priv fn sc_add_section(mut out: Vec<ShortcutEntry>, q_low: str, section: str, items: Vec<(str, str)>) {
+priv fn sc_add_section_slots(mut out: Vec<ShortcutEntry>, q_low: str, section: str, items: Vec<(str, str, Option<ShortcutSlot>)>) {
     let sec_match = q_low.len() == 0 || std.text.lower(section).contains(q_low)
-    let matched: Vec<(str, str)> = []
-    for (title, keys) in items {
+    let matched: Vec<(str, str, Option<ShortcutSlot>)> = []
+    for (title, keys, slot) in items {
         let shown = if keys.len() == 0 { sc_unset_label } else { keys }
         if sec_match || std.text.lower(title).contains(q_low) || std.text.lower(shown).contains(q_low) {
-            matched.push((title.clone(), keys.clone()))
+            matched.push((title.clone(), keys.clone(), slot))
         }
     }
     if matched.len() == 0 { return }
     out.push(ShortcutEntry { is_header: true, title: section.clone() })
-    for (title, keys) in matched {
-        out.push(ShortcutEntry { is_header: false, title: title.clone(), keys: keys.clone(), is_set: keys.len() > 0 })
+    for (title, keys, slot) in matched {
+        out.push(ShortcutEntry { is_header: false, title: title.clone(), keys: keys.clone(), is_set: keys.len() > 0, slot })
     }
+}
+
+priv fn sc_add_section(mut out: Vec<ShortcutEntry>, q_low: str, section: str, items: Vec<(str, str)>) {
+    let wrapped: Vec<(str, str, Option<ShortcutSlot>)> = []
+    for (title, keys) in items {
+        wrapped.push((title.clone(), keys.clone(), .None))
+    }
+    sc_add_section_slots(mut out, q_low, section, wrapped)
 }
 
 /// Single-source-of-truth keyboard shortcut rows (including headers) filtered by `query` for `p`.
@@ -91,25 +114,38 @@ priv fn shortcuts_build_entries_for(snap: SettingsSnap, cap_cfg: CaptureSettings
     let del = p.primary_chord(p.backspace())
     let copy = p.primary_chord("C")
 
-    let global: Vec<(str, str)> = [
-        ("Dictate (${if snap.hotkey.mode is .Hold { "hold" } else if snap.hotkey.mode is .Tap { "tap" } else if snap.hotkey.mode is .DoubleTap { "double-tap" } else { "auto" }})", sc_bare_keys(snap.hotkey, p)),
-        ("Paste last transcript (hold for picker)", sc_binding_keys(snap.paste_last_hotkey, p)),
-        ("Cancel active dictation", if snap.cancel_hotkey is .Some { sc_binding_keys(snap.cancel_hotkey, p) } else { "Esc" }),
-        ("Capture area screenshot", sc_binding_keys(cap_cfg.area_hotkey, p)),
-        ("Capture window screenshot", sc_binding_keys(cap_cfg.window_hotkey, p)),
-        ("Capture full screen", sc_binding_keys(cap_cfg.screen_hotkey, p)),
-        ("Copy text from screen (OCR)", sc_binding_keys(cap_cfg.text_hotkey, p)),
-        ("Record screen", sc_binding_keys(cap_cfg.record_hotkey, p)),
-        ("Annotate screen", sc_binding_keys(cap_cfg.annotate_hotkey, p)),
-        ("Quit ${snap.app_name}", p.primary_chord("Q")),
+    let global: Vec<(str, str, Option<ShortcutSlot>)> = [
+        ("Dictate (${sc_mode_word(snap.hotkey.mode)})", sc_bare_keys(snap.hotkey, p), .Some(.Primary)),
     ]
-    sc_add_section(mut out, q_low, "Global", global)
+    for i in 0..std.num.min(snap.extra_hotkeys.len(), EXTRA_DICTATION_HOTKEYS_MAX) {
+        let eb = snap.extra_hotkeys[i]
+        global.push(("Dictate extra ${i + 1} (${sc_mode_word(eb.mode)})", sc_bare_keys(eb, p), .Some(.Extra { index: i.to_u8() })))
+    }
+    let rest_global: Vec<(str, str, Option<ShortcutSlot>)> = [
+        ("Paste last transcript (hold for picker)", sc_binding_keys(snap.paste_last_hotkey, p), .Some(.PasteLast)),
+        ("Cancel active dictation", if snap.cancel_hotkey is .Some { sc_binding_keys(snap.cancel_hotkey, p) } else if snap.cancel_uses_escape { "Esc" } else { sc_binding_keys(.None, p) }, .Some(.Cancel)),
+        ("Open capture toolbar", sc_binding_keys(cap_cfg.toolbar_hotkey, p), .Some(.CapToolbar)),
+        ("Capture area", sc_binding_keys(cap_cfg.area_hotkey, p), .Some(.CapArea)),
+        ("Capture previous area", sc_binding_keys(cap_cfg.repeat_area_hotkey, p), .Some(.CapRepeatArea)),
+        ("Capture window", sc_binding_keys(cap_cfg.window_hotkey, p), .Some(.CapWindow)),
+        ("Capture full screen", sc_binding_keys(cap_cfg.screen_hotkey, p), .Some(.CapScreen)),
+        ("Copy text", sc_binding_keys(cap_cfg.text_hotkey, p), .Some(.CapOcr)),
+        ("Show capture history", sc_binding_keys(cap_cfg.history_hotkey, p), .Some(.CapHistory)),
+        ("Record screen", sc_binding_keys(cap_cfg.record_hotkey, p), .Some(.CapRecord)),
+        ("Annotate", sc_binding_keys(cap_cfg.annotate_hotkey, p), .Some(.CapAnnotate)),
+        ("Quit ${snap.app_name}", p.primary_chord("Q"), .None),
+    ]
+    for (t, k, s) in rest_global { global.push((t.clone(), k.clone(), s)) }
+    sc_add_section_slots(mut out, q_low, "Global", global)
 
     let nav: Vec<(str, str)> = [
-        ("Quick Find", p.primary_chord("K")),
-        ("Keyboard Shortcuts", p.primary_chord("/")),
+        ("Quick find", p.primary_chord("K")),
+        ("Keyboard shortcuts", p.primary_chord("/")),
         ("Search pane or Find", p.primary_chord("F")),
         ("Open General settings", p.primary_chord(",")),
+        ("Zoom in", p.primary_chord("+")),
+        ("Zoom out", p.primary_chord("-")),
+        ("Reset zoom", p.primary_chord("0")),
         ("Close window", p.primary_chord("W")),
     ]
     for i in 0..WINDOW_TAB_COUNT {
@@ -123,7 +159,7 @@ priv fn shortcuts_build_entries_for(snap: SettingsSnap, cap_cfg: CaptureSettings
         ("Copy selected (quick)", ret.clone()),
         ("Cycle Final / Raw / Diff", p.primary_chord("D")),
         ("Play or stop recording", "Space"),
-        ("Re-transcribe recording", p.primary_chord("R")),
+        ("Transcribe again", p.primary_chord("R")),
         ("Undo re-transcription", p.primary_chord("Z")),
         ("Delete transcript", del.clone()),
         ("Move selection", "↑ / ↓"),
@@ -145,10 +181,10 @@ priv fn shortcuts_build_entries_for(snap: SettingsSnap, cap_cfg: CaptureSettings
         ("Vocabulary & Modes: next field", "Tab"),
         ("Vocabulary & Modes: add entry", ret),
         ("Vocabulary & Modes: clear / blur", "Esc"),
-        ("Quick Find / Shortcuts: close", "Esc"),
+        ("Quick find / Shortcuts: close", "Esc"),
     ]
     if p is .Mac { other.push(("Capture bar: draw on the capture", "D")) }
-    sc_add_section(mut out, q_low, "Other Panes", other)
+    sc_add_section(mut out, q_low, "Other panes", other)
     out
 }
 
@@ -166,10 +202,72 @@ priv fn sc_total_height(entries: [ShortcutEntry]) -> f32 {
 }
 
 priv fn sc_clamp_scroll(mut s: ShortcutsSheetState, card: ui.Rect, entries: [ShortcutEntry]) {
-    let view_h = hex_dsp.f32_max(card.h - DS_MODAL_HEADER_H - DS_MODAL_FOOTER_H, 40.0)
+    let view_h = hex.dsp.f32_max(card.h - DS_MODAL_HEADER_H - DS_MODAL_FOOTER_H, 40.0)
     let total = sc_total_height(entries)
-    let max_s = hex_dsp.f32_max(total - view_h, 0.0)
-    s.scroll_y = hex_dsp.f32_clamp(s.scroll_y, 0.0, max_s)
+    let max_s = hex.dsp.f32_max(total - view_h, 0.0)
+    s.scroll_y = hex.dsp.f32_clamp(s.scroll_y, 0.0, max_s)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sc_list_clip(card: ui.Rect) -> ui.Rect {
+    ui.Rect.new(card.x + 1.0, card.y + DS_MODAL_HEADER_H + 2.0, card.w - 2.0, hex.dsp.f32_max(card.h - DS_MODAL_HEADER_H - DS_MODAL_FOOTER_H - 6.0, 0.0))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sc_list_top(card: ui.Rect, scroll_y: f32) -> f32 {
+    card.y + DS_MODAL_HEADER_H + 6.0 - scroll_y
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sc_row_rect(card: ui.Rect, y: f32, rh: f32) -> ui.Rect {
+    ui.Rect.new(card.x + 8.0, y, card.w - 16.0, rh)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sc_entry_rect(card: ui.Rect, entries: [ShortcutEntry], scroll_y: f32, target: u64) -> Option<ui.Rect> {
+    if target >= entries.len() { return .None }
+    let y = sc_list_top(card, scroll_y)
+    for i in 0..target {
+        y += if entries[i].is_header { sc_sec_h } else { sc_row_h }
+    }
+    let rh = if entries[target].is_header { sc_sec_h } else { sc_row_h }
+    .Some(sc_row_rect(card, y, rh))
+}
+
+/// Returns the index of the configurable shortcut row under `(x, y)` inside the list viewport, or `-1`.
+@budget(max_heap_allocs: 0)
+priv fn sc_hit_configurable_row(card: ui.Rect, entries: [ShortcutEntry], scroll_y: f32, x: f32, y: f32) -> i64 {
+    let clip = sc_list_clip(card)
+    if !rect_contains(clip, x, y) { return -1i64 }
+    let ry = sc_list_top(card, scroll_y)
+    for i in 0..entries.len() {
+        let e = entries[i]
+        let rh = if e.is_header { sc_sec_h } else { sc_row_h }
+        if !e.is_header && e.slot is .Some && rect_contains(sc_row_rect(card, ry, rh), x, y) {
+            return i.to_i64()
+        }
+        ry += rh
+    }
+    -1i64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sc_is_recording(snap: SettingsSnap, e: ShortcutEntry) -> bool {
+    if !snap.recording_hotkey { return false }
+    match e.slot {
+        .Some(slot) => snap.recording_slot == slot
+        .None => false
+    }
+}
+
+/// Starts (or toggles off) recording for `slot`, preserving the primary dictation hotkey's mode.
+@budget(max_heap_allocs: 0)
+priv fn sc_record_action(slot: ShortcutSlot) -> HistoryUiAction {
+    if slot is .Primary {
+        .ToggleRecordHotkey
+    } else {
+        .ExtraSettings { act: .BeginRecordSlot { slot } }
+    }
 }
 
 priv fn shortcuts_sheet_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap, ev: ui.engine.HostEvent) -> HistoryUiAction needs { ui.WindowHost } {
@@ -178,24 +276,54 @@ priv fn shortcuts_sheet_dispatch(mut st: HistoryUiState, host: u64, snap: Settin
     let entries = shortcuts_build_entries(snap, st.captures.settings_data.cfg, st.shortcuts.field.value)
     sc_clamp_scroll(mut st.shortcuts, card, entries.view_of())
 
+    if ev.kind == ui.engine.EV_MOVE {
+        let next = sc_hit_configurable_row(card, entries.view_of(), st.shortcuts.scroll_y, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
+        if next != st.shortcuts.hover_idx {
+            st.shortcuts.hover_idx = next
+            st.dirty = true
+        }
+        return .None
+    }
     if ev.kind == ui.engine.EV_SCROLL {
-        let dy = ev.b.to_f32() / 16.0
-        st.shortcuts.scroll_y = st.shortcuts.scroll_y - dy
+        let dy_down = 0.0 - (ev.b.to_f32() / 16.0)
+        let view_h = hex.dsp.f32_max(card.h - DS_MODAL_HEADER_H - DS_MODAL_FOOTER_H, 40.0)
+        let max_s = hex.dsp.f32_max(sc_total_height(entries.view_of()) - view_h, 0.0)
+        let _ = wheel_apply_event(mut st.wheel.shortcuts, mut st.wheel.kind, mut st.shortcuts.scroll_y, ev, dy_down, max_s, view_h, st.height, st.wheel.scale, st.wheel.reduce_motion)
         sc_clamp_scroll(mut st.shortcuts, card, entries.view_of())
+        st.shortcuts.hover_idx = -1
         st.dirty = true
         return .None
     }
     if modal_backdrop_hit(card, ev) {
         st.shortcuts.close()
         st.dirty = true
+        return if snap.recording_hotkey { .CancelRecordHotkey } else { .None }
+    }
+    if ev.kind == ui.engine.EV_DOWN {
+        let x = ev.a.to_f32() / 16.0
+        let y = ev.b.to_f32() / 16.0
+        let hit = sc_hit_configurable_row(card, entries.view_of(), st.shortcuts.scroll_y, x, y)
+        if hit >= 0 && entries[hit.to_u64()].slot is .Some(slot) {
+            return sc_record_action(slot)
+        }
+        if entries.len() == 0 && st.shortcuts.field.value.len() > 0 && rect_contains(slop(sc_clear_search_rect(card, sc_list_clip(card)), 2.0), x, y) {
+            st.shortcuts.field.set("")
+            st.shortcuts.scroll_y = 0.0
+            st.shortcuts.hover_idx = -1
+            st.dirty = true
+        }
         return .None
     }
-    if ev.kind == ui.engine.EV_DOWN { return .None }
+    if snap.recording_hotkey {
+        // Keep the sheet open and the filter untouched while the global tap records a chord.
+        return if modal_is_esc(ev) { .CancelRecordHotkey } else { .None }
+    }
     if modal_is_esc(ev) {
         // First Esc clears the filter, the second closes the sheet.
         if st.shortcuts.field.value.len() > 0 {
             st.shortcuts.field.set("")
             st.shortcuts.scroll_y = 0.0
+            st.shortcuts.hover_idx = -1
         } else {
             st.shortcuts.close()
         }
@@ -203,7 +331,7 @@ priv fn shortcuts_sheet_dispatch(mut st: HistoryUiState, host: u64, snap: Settin
         return .None
     }
     if ev.kind == ui.engine.EV_KEY {
-        let page = hex_dsp.f32_max(card.h - DS_MODAL_HEADER_H - DS_MODAL_FOOTER_H - sc_row_h, sc_row_h)
+        let page = hex.dsp.f32_max(card.h - DS_MODAL_HEADER_H - DS_MODAL_FOOTER_H - sc_row_h, sc_row_h)
         let step: Option<f32> = match ev.a {
             63232i32 => .Some(0.0 - sc_row_h)
             63233i32 => .Some(sc_row_h)
@@ -216,6 +344,7 @@ priv fn shortcuts_sheet_dispatch(mut st: HistoryUiState, host: u64, snap: Settin
         if step is .Some(dy) {
             st.shortcuts.scroll_y += dy
             sc_clamp_scroll(mut st.shortcuts, card, entries.view_of())
+            st.shortcuts.hover_idx = -1
             st.dirty = true
             return .None
         }
@@ -223,6 +352,7 @@ priv fn shortcuts_sheet_dispatch(mut st: HistoryUiState, host: u64, snap: Settin
     let fact = modal_field_handle(mut st.shortcuts.field, host, ev)
     if fact is .Changed {
         st.shortcuts.scroll_y = 0.0
+        st.shortcuts.hover_idx = -1
         st.blink.wake()
         st.dirty = true
     } else if !(fact is .Pass) {
@@ -232,18 +362,48 @@ priv fn shortcuts_sheet_dispatch(mut st: HistoryUiState, host: u64, snap: Settin
     .None
 }
 
-priv fn sc_draw_keycap(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, right_x: f32, cy: f32, e: ShortcutEntry, clip: ui.Rect, pal: Palette) -> f32 {
+priv fn sc_clear_search_rect(card: ui.Rect, list_clip: ui.Rect) -> ui.Rect {
+    let w = push_button_w("", "Clear search")
+    ui.Rect.new(card.x + (card.w - w) * 0.5, list_clip.y + list_clip.h * 0.42 + 28.0, w, DS_SEG_H)
+}
+
+@derive(Copy, Eq, Show)
+priv enum KeycapState {
+    Idle
+    Hovered
+    Recording
+}
+
+priv fn sc_draw_keycap(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, right_x: f32, cy: f32, e: ShortcutEntry, state: KeycapState, clip: ui.Rect, pal: Palette) -> f32 {
+    let pad_x: f32 = 8.0
+    let h: f32 = 22.0
+    let scale: f32 = if KeycapPlatform.current() is .Mac { 1.08 } else { 1.15 }
+    if state is .Recording {
+        let w = hex.dsp.f32_max(approx_text_w(sc_record_label, DS_FONT_MICRO) * scale + pad_x * 2.0, 26.0)
+        let r = ui.Rect.new(right_x - w, cy - h * 0.5, w, h)
+        fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, 5.0, 1.0, color_with_alpha(pal.accent, 0.18), pal.accent, 0.0, 0.0, 0.0, 1.0))
+        push_text(mut fb, mut tb, text_line(r.x, cy, r.w, DS_FONT_MICRO), clip, sc_record_label, DS_FONT_MICRO, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, pal.accent_ink)
+        return w
+    }
+    let is_hov = state is .Hovered
     if !e.is_set {
-        let w = hex_dsp.f32_max(approx_text_w(sc_unset_label, DS_FONT_MICRO) + 4.0, 44.0)
+        if e.slot is .Some {
+            let w = hex.dsp.f32_max(approx_text_w(sc_unset_label, DS_FONT_MICRO) + pad_x * 2.0, 52.0)
+            let r = ui.Rect.new(right_x - w, cy - h * 0.5, w, h)
+            let fill = if is_hov { pal.button_hover } else { color_with_alpha(pal.control_well, 0.6) }
+            let ink = if is_hov { pal.label_primary } else { pal.label_tertiary }
+            fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, 5.0, 1.0, fill, pal.group_border, 0.0, 0.0, 0.0, 1.0))
+            push_text(mut fb, mut tb, text_line(r.x, cy, r.w, DS_FONT_MICRO), clip, sc_unset_label, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, ink)
+            return w
+        }
+        let w = hex.dsp.f32_max(approx_text_w(sc_unset_label, DS_FONT_MICRO) + 4.0, 44.0)
         push_text(mut fb, mut tb, text_line(right_x - w, cy, w, DS_FONT_MICRO), clip, sc_unset_label, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, pal.label_tertiary)
         return w
     }
-    let pad_x: f32 = 8.0
-    let scale: f32 = if KeycapPlatform.current() is .Mac { 1.08 } else { 1.15 }
-    let w = hex_dsp.f32_max(approx_text_w(e.keys, DS_FONT_MICRO) * scale + pad_x * 2.0, 26.0)
-    let h: f32 = 22.0
+    let w = hex.dsp.f32_max(approx_text_w(e.keys, DS_FONT_MICRO) * scale + pad_x * 2.0, 26.0)
     let r = ui.Rect.new(right_x - w, cy - h * 0.5, w, h)
-    fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, 5.0, 1.0, pal.control_well, pal.group_border, 0.0, 0.0, 0.0, 1.0))
+    let fill = if is_hov { pal.button_hover } else { pal.control_well }
+    fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, 5.0, 1.0, fill, pal.group_border, 0.0, 0.0, 0.0, 1.0))
     push_text(mut fb, mut tb, text_line(r.x, cy, r.w, DS_FONT_MICRO), clip, e.keys, DS_FONT_MICRO, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, pal.label_primary)
     w
 }
@@ -254,14 +414,20 @@ priv fn draw_shortcuts_sheet(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st
     draw_modal_chrome(mut fb, full, card, pal)
 
     let q = st.shortcuts.field.value
-    draw_modal_header(mut fb, mut tb, card, "keyboard", st.shortcuts.field, st.blink.focus(st.window_active), "Filter keyboard shortcuts…", pal.label_secondary, pal)
+    let focus = st.blink.focus(st.window_active && !snap.recording_hotkey)
+    draw_modal_header(mut fb, mut tb, card, "magnifyingglass", st.shortcuts.field, focus, "Search shortcuts", pal.label_secondary, pal)
 
     let entries = shortcuts_build_entries(snap, st.captures.settings_data.cfg, q)
-    let list_clip = ui.Rect.new(card.x + 1.0, card.y + DS_MODAL_HEADER_H + 2.0, card.w - 2.0, hex_dsp.f32_max(card.h - DS_MODAL_HEADER_H - DS_MODAL_FOOTER_H - 6.0, 0.0))
+    let list_clip = sc_list_clip(card)
     if entries.len() == 0 {
-        push_text(mut fb, mut tb, ui.Rect.new(card.x, list_clip.y + list_clip.h * 0.42, card.w, 20.0), list_clip, "No matching shortcuts", 13.0, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_tertiary)
+        push_text(mut fb, mut tb, ui.Rect.new(card.x, list_clip.y + list_clip.h * 0.42, card.w, 20.0), list_clip, "No shortcuts found", 13.0, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_tertiary)
+        if q.trim().len() > 0 {
+            let cr = sc_clear_search_rect(card, list_clip)
+            draw_push_button(mut fb, mut tb, cr, list_clip, "", "Clear search", ButtonTone.Plain, Interact.Idle, pal)
+        }
     } else {
-        let y = card.y + DS_MODAL_HEADER_H + 6.0 - st.shortcuts.scroll_y
+        let top_y = sc_list_top(card, st.shortcuts.scroll_y)
+        let y = top_y
         let pad: f32 = 16.0
         for i in 0..entries.len() {
             let e = entries[i]
@@ -270,28 +436,43 @@ priv fn draw_shortcuts_sheet(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st
                 if e.is_header {
                     push_text(mut fb, mut tb, text_line(card.x + pad, y + rh * 0.62, card.w - pad * 2.0, DS_FONT_MICRO), list_clip, e.title, DS_FONT_MICRO, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_secondary)
                 } else {
+                    let is_rec = sc_is_recording(snap, e)
+                    let is_hov = e.slot is .Some && st.shortcuts.hover_idx >= 0 && i == st.shortcuts.hover_idx.to_u64()
+                    let rr = sc_row_rect(card, y, rh)
+                    if is_rec {
+                        fill_rect(mut fb, ui.Rect.new(rr.x, rr.y + 1.0, rr.w, rr.h - 2.0), list_clip, 6.0, pal.list_sel)
+                    } else if is_hov {
+                        fill_rect(mut fb, ui.Rect.new(rr.x, rr.y + 1.0, rr.w, rr.h - 2.0), list_clip, 6.0, pal.row_hover)
+                    }
                     let cy = y + rh * 0.5
-                    let kw = sc_draw_keycap(mut fb, mut tb, card.x + card.w - pad, cy, e, list_clip, pal)
-                    let tw = hex_dsp.f32_max(card.w - pad * 2.0 - kw - 12.0, 60.0)
+                    let kc_state = if is_rec { KeycapState.Recording } else if is_hov { KeycapState.Hovered } else { KeycapState.Idle }
+                    let kw = sc_draw_keycap(mut fb, mut tb, card.x + card.w - pad, cy, e, kc_state, list_clip, pal)
+                    let tw = hex.dsp.f32_max(card.w - pad * 2.0 - kw - 12.0, 60.0)
                     push_text(mut fb, mut tb, text_line(card.x + pad, cy, tw, DS_FONT_BODY), list_clip, e.title, DS_FONT_BODY, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_primary)
                     let next_is_row = i + 1 < entries.len() && !entries[i + 1].is_header
-                    if next_is_row {
+                    let next_active = next_is_row && (sc_is_recording(snap, entries[i + 1]) || (entries[i + 1].slot is .Some && st.shortcuts.hover_idx >= 0 && i + 1 == st.shortcuts.hover_idx.to_u64()))
+                    if next_is_row && !is_rec && !is_hov && !next_active {
                         draw_hairline(mut fb, card.x + pad, y + rh, card.w - pad * 2.0, list_clip, pal.row_sep)
                     }
                 }
             }
             y += rh
         }
-        let total_h = y - (card.y + DS_MODAL_HEADER_H + 6.0 - st.shortcuts.scroll_y) + 8.0
+        let total_h = y - top_y + 8.0
         if total_h > list_clip.h && list_clip.h > 20.0 {
-            let ratio = hex_dsp.f32_clamp(list_clip.h / total_h, 0.14, 1.0)
+            let ratio = hex.dsp.f32_clamp(list_clip.h / total_h, 0.14, 1.0)
             let th = list_clip.h * ratio
-            let max_s = hex_dsp.f32_max(total_h - list_clip.h, 1.0)
-            let frac = hex_dsp.f32_clamp(st.shortcuts.scroll_y / max_s, 0.0, 1.0)
-            let ty = list_clip.y + 4.0 + frac * hex_dsp.f32_max(list_clip.h - th - 8.0, 0.0)
+            let max_s = hex.dsp.f32_max(total_h - list_clip.h, 1.0)
+            let frac = hex.dsp.f32_clamp(st.shortcuts.scroll_y / max_s, 0.0, 1.0)
+            let ty = list_clip.y + 4.0 + frac * hex.dsp.f32_max(list_clip.h - th - 8.0, 0.0)
             fill_rect(mut fb, ui.Rect.new(card.x + card.w - 6.0, ty, 3.0, th), list_clip, 1.5, color_with_alpha(pal.label_tertiary, 0.45))
         }
     }
 
-    draw_modal_footer(mut fb, mut tb, card, "Type to filter   ↑/↓ Scroll   Esc Close", pal.label_secondary, pal)
+    let hint = if snap.recording_hotkey {
+        "Press a new shortcut   Esc Cancel"
+    } else {
+        "Click a global shortcut to change it   ↑/↓ Scroll   Esc Close"
+    }
+    draw_modal_footer(mut fb, mut tb, card, hint, pal.label_secondary, pal)
 }

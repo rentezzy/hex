@@ -1,36 +1,85 @@
 /// Live control-socket command handlers for state, settings, models, history, shaders, and capture.
 namespace hex
 
-priv fn ctl_asr_tag(asr: u64) -> str needs { hex_host.AsrHost } {
-    match host_asr_ready_state(asr) {
+priv fn ctl_asr_tag_for(state: AsrReadyState, unloaded_idle: bool) -> str {
+    match state {
         AsrReadyState.Ready => "ready"
         AsrReadyState.Loading => "loading"
-        AsrReadyState.Failed => "unavailable"
+        AsrReadyState.Failed => if unloaded_idle { "unloaded" } else { "unavailable" }
     }
 }
 
-priv fn ctl_format_state_line(app: LiveRuntime, asr: u64, audio_sr: u32) -> str needs { hex_host.AsrHost } {
-    let asr_tag = ctl_asr_tag(asr)
+priv fn ctl_asr_tag(models: WarmModelPool, asr: u64) -> str needs { hex.host.AsrHost } {
+    let state = if asr == 0 && models.is_warming() { AsrReadyState.Loading } else { host_asr_ready_state(asr) }
+    ctl_asr_tag_for(state, asr == 0 && models.is_idle_unloaded())
+}
+
+priv fn ctl_format_state_line(app: LiveRuntime, asr: u64, audio_sr: u32) -> str needs { hex.host.AsrHost } {
+    let asr_tag = ctl_asr_tag(app.models, asr)
     "mode=${hud_mode_name(app.hud.mode)} draft_ready=${app.models.draft_ready} scope=${app.hud.scope_style.slug()} motion=${app.hud.motion_preset.slug()} height=${app.hud.pill_height_pt.to_i64()} visible=${app.hud.visible} history_open=${app.history_open} asr=${asr_tag} audio_sr=${audio_sr} hfp=${is_bluetooth_hfp_rate(audio_sr)} sfx=${app.settings.sfx.preset.slug()} media=${app.settings.media_policy.slug()} paste_last=${format_paste_last_setting(app.settings.paste_last_binding)} live_preview=${app.settings.live_preview} secure=${app.settings.secure_input_active} pause=${app.settings.pause.state.slug()}\n"
 }
 
-priv fn ctl_format_state_or_settings_json(app: LiveRuntime, asr: u64, audio_sr: u32, is_state: bool) -> str needs { hex_host.AsrHost } {
+priv fn ctl_mic_auth_tag(m: MicAuth) -> str {
+    match m {
+        MicAuth.Authorized => "authorized"
+        MicAuth.Denied => "denied"
+        MicAuth.Restricted => "restricted"
+        MicAuth.NotDetermined => "not_determined"
+    }
+}
+
+priv fn ctl_hotkey_tap_tag(handle: u64, tap: HotkeyTapFlags) -> str {
+    if handle == 0 {
+        "none"
+    } else if tap.active {
+        if tap.has_keys { "active" } else { "active_no_keys" }
+    } else if tap.has_keys {
+        "listen_only"
+    } else {
+        "listen_only_no_keys"
+    }
+}
+
+priv fn ctl_render_permissions_line(mic: MicAuth, perms: CtlPermissionFlags, tap: str) -> str {
+    "mic=${ctl_mic_auth_tag(mic)} ax=${perms.ax} listen=${perms.listen} screen=${perms.screen} hotkey_tap=${tap} secure_input=${perms.secure_input}\n"
+}
+
+/// Strictly non-prompting permission and hotkey-tap diagnostic line for `ctl permissions`.
+priv fn ctl_format_permissions_line(app: LiveRuntime) -> str
+    needs { hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost }
+{
+    let hk = app.hotkey_handle
+    let tap = ctl_hotkey_tap_tag(hk, HotkeyTapFlags { active: host_hotkey_is_active(hk), has_keys: host_hotkey_has_key_events(hk) })
+    ctl_render_permissions_line(
+        host_mic_auth(),
+        CtlPermissionFlags {
+            ax: host_paste_ax_trusted(),
+            listen: host_hotkey_listen_access(),
+            screen: host_screen_cap_auth(),
+            secure_input: host_hotkey_secure_input_active(),
+        },
+        tap,
+    )
+}
+
+priv fn ctl_format_state_or_settings_json(app: LiveRuntime, asr: u64, audio_sr: u32, is_state: bool) -> str needs { hex.host.AsrHost } {
     let ji = RuntimeStateJsonInput {
         mode: hud_mode_name(app.hud.mode),
         scope: app.hud.scope_style.slug(),
         motion: app.hud.motion_preset.slug(),
         height_pt: app.hud.pill_height_pt.to_i64(),
         live_words_max_width: app.hud.live_words_max_width,
-        live_words_rim: app.settings.live_words_rim.slug(),
+        live_words_rim: app.hud.live_words_rim.slug(),
         visible: app.hud.visible,
         history_open: app.history_open,
-        asr_state: ctl_asr_tag(asr),
+        asr_state: ctl_asr_tag(app.models, asr),
         model: app.settings.model_label.clone(),
         audio_sr,
         secure_input: app.settings.secure_input_active,
         hotkey: app.settings.binding.slug(),
+        extra_hotkeys: format_extra_hotkeys_setting(app.settings.extra_hotkeys.bindings().view_of()),
         paste_last: format_paste_last_setting(app.settings.paste_last_binding),
-        cancel_hotkey: format_paste_last_setting(app.settings.cancel_binding),
+        cancel_hotkey: format_cancel_hotkey_setting(app.settings.cancel_binding, app.settings.cancel_uses_escape),
         sfx: app.settings.sfx.preset.slug(),
         media: app.settings.media_policy.slug(),
         compute_device: app.settings.compute_device.slug(),
@@ -54,6 +103,8 @@ priv fn ctl_format_state_or_settings_json(app: LiveRuntime, asr: u64, audio_sr: 
         screen_vocab_enabled: app.settings.screen_vocab_enabled,
         app_modes_enabled: app.settings.app_modes_enabled,
         capture_timer_seconds: app.capture.settings.timer_seconds,
+        capture: app.capture.settings.clone(),
+        capture_confirm_delete: app.settings.labs.confirm_quick_access_delete,
         labs: app.settings.labs,
         signature_text: app.settings.labs_texts.signature_text.clone(),
         clipboard_phrase_text: app.settings.labs_texts.clipboard_phrase_text.clone(),
@@ -63,8 +114,9 @@ priv fn ctl_format_state_or_settings_json(app: LiveRuntime, asr: u64, audio_sr: 
 
 priv fn ctl_get_setting(app: LiveRuntime, key: str, mut db: bsqlite.Database) -> str needs { std.sys.Fs } {
     let v = if key == "hotkey" { app.settings.binding.slug() }
+        else if key == "extra_dictation_hotkeys" { format_extra_hotkeys_setting(app.settings.extra_hotkeys.bindings().view_of()) }
         else if key == "paste_last_hotkey" { format_paste_last_setting(app.settings.paste_last_binding) }
-        else if key == "cancel_hotkey" { format_paste_last_setting(app.settings.cancel_binding) }
+        else if key == "cancel_hotkey" { format_cancel_hotkey_setting(app.settings.cancel_binding, app.settings.cancel_uses_escape) }
         else if key == "sfx_preset" { app.settings.sfx.preset.slug() }
         else if key == "while_dictating_media" { app.settings.media_policy.slug() }
         else if key == "compute_device" { app.settings.compute_device.slug() }
@@ -79,50 +131,62 @@ priv fn ctl_get_setting(app: LiveRuntime, key: str, mut db: bsqlite.Database) ->
         else if key == "hud_motion" { app.hud.motion_preset.slug() }
         else if key == "hud_height" { "${app.hud.pill_height_pt.to_i64()}" }
         else if key == "live_words_max_width" { "${app.hud.live_words_max_width}" }
-        else if key == "live_words_rim" { app.settings.live_words_rim.slug() }
-        else if key == "capture_timer_seconds" { "${app.capture.settings.timer_seconds}" }
+        else if key == "live_words_rim" { app.hud.live_words_rim.slug() }
+        else if capture_get_setting(app, key) is .Some(cap_val) { cap_val }
+        else if key == "appearance" { app.history.theme_mode.slug() }
         else { labs_get_setting(app.settings.labs, app.settings.labs_texts, key) ?? (load_text_setting(mut db, key) ?? "") }
     "${v}\n"
 }
 
 priv fn ctl_set_setting(
     mut app: LiveRuntime,
-    key: str,
+    raw_key: str,
     val: str,
     active: bool,
     asr: u64,
     mut db: bsqlite.Database,
     mut reload_rules: bool,
-) -> str needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio } {
+) -> str needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs, std.sys.Stdio } {
+    let key = raw_key.trim()
     let canon = match validate_setting_kv(key, val) {
         .Err(e) => return "err ${e}\n"
         .Ok(c) => c
     }
-    let save_err = try {
-        history_set_setting(mut db, if key == "scope_style" { "scope" } else { key }, canon)?
-        ""
-    } catch { err => bsqlite.error_text(err) }
-    if save_err.len() > 0 {
-        app.history.status_note = "Could not save setting: ${save_err}"
-        app.history.dirty = true
+    if key == "extra_dictation_hotkeys" {
+        let parsed = parse_extra_hotkeys_setting(canon)
+        let empty: Vec<HotkeyBinding> = []
+        for b in parsed {
+            if extra_hotkey_conflict_in(b, app.settings.binding, empty.view_of(), .None, app.settings.paste_last_binding, app.settings.cancel_binding, app.capture.settings) is .Some(who) {
+                return "err ${b.slug()} conflicts with ${who}\n"
+            }
+        }
+    }
+    if key == "backup_mic_uid" && canon.len() > 0 && canon != BACKUP_MIC_DEFAULT_UID && canon == app.audio.device_uid {
+        return "err backup_mic_uid cannot match primary mic_uid\n"
+    }
+    if save_live_setting_checked(mut app, key, canon, mut db) is .Some(save_err) {
         return "err failed to save setting: ${save_err}\n"
     }
     if key == "hotkey" {
         if HotkeyBinding.from_preset(canon) is .Some(b) {
-            app.settings.binding = b
-            app.settings.matcher = HotkeyMatcher.synced(b, active)
-            app.settings.matcher.cancel_any_mode = app.settings.labs.cancel_any_mode
+            apply_live_primary_hotkey(mut app.settings, b, active, .MemoryOnly, mut db)
         }
+    } else if key == "extra_dictation_hotkeys" {
+        let parsed = parse_extra_hotkeys_setting(canon)
+        ehk_set_bindings(mut app.settings.extra_hotkeys, parsed.view_of(), active, HotkeyCancelFlags { cancel_any_mode: app.settings.labs.cancel_any_mode, escape_cancels: app.settings.cancel_uses_escape })
+        app.settings.hk_wake.valid = false
+        app.settings.hk_swallow.valid = false
     } else if key == "paste_last_hotkey" {
         app.settings.paste_last_binding = parse_paste_last_setting(canon)
     } else if key == "cancel_hotkey" {
-        app.settings.cancel_binding = parse_optional_hotkey_setting(canon)
+        let (cb, uses_esc) = parse_cancel_hotkey_setting(.Some(canon.clone()))
+        apply_live_cancel_hotkey(mut app, cb, uses_esc)
     } else if key == "sfx_preset" {
         if SfxPreset.from_slug(canon) is .Some(sp) {
             apply_live_sfx_preset(mut app, sp, SfxApplyOptions { persist: false, preview_cue: true }, mut db)
         }
     } else if key == "while_dictating_media" {
-        if MediaPolicy.from_slug(canon) is .Some(mp) { app.settings.media_policy = mp }
+        if MediaPolicy.from_slug(canon) is .Some(mp) { apply_live_media_policy(mut app, mp, false, mut db) }
     } else if key == "compute_device" {
         if ComputeDevice.from_slug(canon) is .Some(cd) && app.settings.compute_device != cd {
             app.settings.compute_device = cd
@@ -131,27 +195,24 @@ priv fn ctl_set_setting(
             }
         }
     } else if key == "model_lang" {
-        app.settings.model_lang = canon.clone()
-        let _ = host_asr_set_language(asr, canon)
+        apply_live_model_lang(mut app, canon, asr, false, mut db)
     } else if key == "streaming" {
         app.settings.user_streaming = canon == "1"
         sync_live_preview_mode(mut app)
     } else if key == "live_preview" {
-        app.settings.live_preview = canon == "1"
-        sync_live_preview_mode(mut app)
+        apply_live_hud_visibility(mut app, .None, .Some(canon == "1"), false, mut db)
     } else if key == "hud_visible" {
-        app.settings.hud_visible = canon == "1"
-        sync_live_preview_mode(mut app)
-    } else if apply_live_bool_setting(mut app.settings, key, canon == "1") {
-        if key == "cleanup_enabled" { app.menu.last_refresh_ns = 0 }
+        apply_live_hud_visibility(mut app, .Some(canon == "1"), .None, false, mut db)
+    } else if apply_live_bool(mut app, key, canon == "1", .MemoryOnly, mut db) {
+        ()
     } else if key == "avoid_bt_hfp" {
-        apply_live_avoid_bt_hfp(mut app, canon == "1")
+        set_live_avoid_bt_hfp(mut app, canon == "1", .MemoryOnly, mut db)
     } else if bt_set_setting(mut app.settings.bluetooth, key, canon) {
         ()
     } else if key == "keep_mic_open" {
-        apply_live_keep_mic_open(mut app, canon == "1")
+        set_live_keep_mic_open(mut app, canon == "1", .MemoryOnly, mut db)
     } else if key == "show_dock_icon" {
-        apply_live_show_dock_icon(mut app, canon == "1")
+        set_live_show_dock_icon(mut app, canon == "1", .MemoryOnly, mut db)
     } else if key == "dictation_transform" {
         app.settings.dictation_transform = canon.clone()
     } else if key == ANNOT_CLIP_KEY {
@@ -160,42 +221,38 @@ priv fn ctl_set_setting(
         app.settings.stop_phrase_text = canon.clone()
         app.history.stop_phrase_text = canon.clone()
         app.settings.stop_detector.reset()
+    } else if capture_apply_live_setting(mut app, key, canon) {
+        ()
     } else if labs_set_setting_runtime(mut app, key, canon) {
         ()
     } else if key == "history_retention" {
-        app.settings.retention = HistoryRetention.from_slug(canon)
-        prune_history(mut db, app.settings.retention, app.settings.recordings_dir)
-        refresh_history_state(mut app.history, mut db, app.settings.typing_wpm)
+        apply_live_retention(mut app, HistoryRetention.from_slug(canon), false, mut db)
     } else if key == "scope_style" {
-        if ScopeStyle.from_str(canon) is .Some(ss) { app.hud.scope_style = ss }
+        if ScopeStyle.from_str(canon) is .Some(ss) { apply_live_scope(mut app, ss, false, mut db) }
     } else if key == "hud_motion" {
-        if HudMotionPreset.from_slug(canon) is .Some(mp) { app.hud.motion_preset = mp }
+        if HudMotionPreset.from_slug(canon) is .Some(mp) { apply_live_hud_motion(mut app, mp, false, mut db) }
     } else if key == "hud_height" {
-        if parse_i64_checked(canon) is .Some(h) { app.hud.pill_height_pt = clamp_pill_height(h.to_f32()) }
+        if parse_i64_checked(canon) is .Some(h) { let _ = apply_live_hud_height(mut app, h.to_f32(), false, mut db) }
     } else if key == "live_words_max_width" {
         if parse_live_words_width(canon) is .Some(w) { app.hud.live_words_max_width = w }
     } else if key == "live_words_rim" {
-        if LiveWordsRim.from_slug(canon) is .Some(r) {
-            app.settings.live_words_rim = r
-            app.hud.live_words_rim = r
-        }
-    } else if key == "capture_timer_seconds" {
-        if parse_u64_opt(canon) is .Some(secs) {
-            app.capture.settings.timer_seconds = secs
-            sync_captures_panel_mem(mut app)
-        }
+        if LiveWordsRim.from_slug(canon) is .Some(r) { apply_live_words_rim(mut app, r, false, mut db) }
     } else if key == "snippets" {
-        app.settings.snippets = parse_snippets_setting(canon)
-        app.history.snippets = parse_snippets_setting(canon)
+        app.settings.snippets = hex.core.parse_snippets_setting(canon)
+        app.history.snippets = hex.core.parse_snippets_setting(canon)
     } else if key == "replacements" {
-        app.history.rules = parse_replacements_setting(canon)
+        app.history.rules = hex.core.parse_replacements_setting(canon)
         reload_rules = true
     } else if key == "appearance" {
-        if ThemeMode.from_slug(canon) is .Some(tm) {
-            app.history.theme_mode = tm
-            app.history.system_dark = host_system_is_dark()
-            let _ = app.companion.set_theme(companion_ui_theme(app.history))
-        }
+        if ThemeMode.from_slug(canon) is .Some(tm) { apply_live_theme_mode(mut app, tm, false, mut db) }
+    } else if key == "mic_uid" {
+        select_live_mic(mut app, canon, mut db)
+    } else if key == "backup_mic_uid" {
+        select_live_backup_mic(mut app, canon, mut db)
+    } else if key == "mic_name" {
+        app.audio.backup.primary_name = canon.clone()
+    } else if key == "backup_mic_name" {
+        app.audio.backup.name = canon.clone()
     } else if key.starts_with("meetings_") {
         sync_meeting_setting_from_ctl(mut app, key, mut db, app.settings.db_path)
     }
@@ -203,22 +260,24 @@ priv fn ctl_set_setting(
     "ok ${key}=${canon}\n"
 }
 
-priv fn ctl_delete_history(mut app: LiveRuntime, id: i64, mut db: bsqlite.Database) -> str needs { hex_host.AudioHost, std.sys.Fs, std.sys.Stdio } {
+priv fn ctl_delete_history(mut app: LiveRuntime, id: i64, mut db: bsqlite.Database) -> str needs { hex.host.AudioHost, std.sys.Fs, std.sys.Stdio } {
     if app.history.playing_id == id {
         host_play_stop()
         app.history.playing_id = -1
     }
-    let r = try {
-        if history_remove_audio(mut db, id, recordings_dir_for_db(app.settings.db_path))? { "ok deleted #${id}\n" } else { "err not found\n" }
+    let (deleted, r) = try {
+        let outcome = history_remove_audio_checked(mut db, id, resolve_recordings_dir_for_db(app.settings.db_path))?
+        let removed = outcome.removed
+        (removed, format_delete_history_ctl(id, outcome))
     } catch {
-        err => "err sqlite: ${bsqlite.error_text(err)}\n"
+        err => (false, "err sqlite: ${bsqlite.error_text(err)}\n")
     }
-    if r.starts_with("ok ") { app.menu.last_refresh_ns = 0 }
+    if deleted { app.menu.last_refresh_ns = 0 }
     if app.history_open { refresh_history_state(mut app.history, mut db, app.settings.typing_wpm) }
     r
 }
 
-priv fn ctl_clear_history(mut app: LiveRuntime, mut db: bsqlite.Database) -> str needs { hex_host.AudioHost, std.sys.Fs, std.sys.Stdio } {
+priv fn ctl_clear_history(mut app: LiveRuntime, mut db: bsqlite.Database) -> str needs { hex.host.AudioHost, std.sys.Fs, std.sys.Stdio } {
     if app.history.playing_id >= 0 {
         host_play_stop()
         app.history.playing_id = -1
@@ -238,7 +297,7 @@ priv fn ctl_clear_history(mut app: LiveRuntime, mut db: bsqlite.Database) -> str
     r
 }
 
-priv fn ctl_reload_shaders(mut app: LiveRuntime, path: str) -> str needs { ui.WindowHost, hex_host.PasteHost, std.sys.Fs } {
+priv fn ctl_reload_shaders(mut app: LiveRuntime, path: str) -> str needs { ui.WindowHost, hex.host.PasteHost, std.sys.Fs } {
     let resources = host_bundle_resources_dir() ?? ""
     if hs_is_companion_fragment_path(path) {
         if !app.history_open {
@@ -309,7 +368,7 @@ priv fn ctl_list_models(app: LiveRuntime) -> str needs { std.sys.Fs } {
     if out.len() == 0 { "none\n" } else { out }
 }
 
-priv fn ctl_select_model(mut app: LiveRuntime, query: str) -> str needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+priv fn ctl_select_model(mut app: LiveRuntime, query: str) -> str needs { hex.host.AsrHost, std.sys.Fs, std.sys.Stdio } {
     let list = discover_catalog_models_in(live_hex_models_dir(app.settings), app.settings.blood_hex_home, app.settings.model_path)
     match resolve_model_query(query, list.view_of()) {
         .Some(m) => {
@@ -328,12 +387,15 @@ priv fn ctl_import_hex(
     dry_run: bool,
     mut db: bsqlite.Database,
     mut reload_rules: bool,
-) -> str needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio } {
+) -> str needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.StatusHost, std.sys.Fs, std.sys.Stdio } {
     let dir = live_hex_data_dir(app.settings)
     if dry_run {
         return match dry_run_hex_import_in(dir) {
             .Err(e) => "err ${e}\n"
-            .Ok((prev, has_hist)) => "ok dry-run replacements=${prev.replacements.len()} modes=${prev.modes.len()} hotkey=${prev.hotkey is .Some} cleanup=${prev.cleanup_enabled is .Some} media=${prev.media_policy is .Some} sfx=${prev.sfx_preset is .Some} history=${has_hist}\n"
+            .Ok((prev, has_hist)) => {
+                let vnote = if prev.vocab_terms.len() > 0 { " vocab=${prev.vocab_terms.len()}" } else { "" }
+                "ok dry-run replacements=${prev.replacements.len()}${vnote} modes=${prev.modes.len()} hotkey=${prev.hotkey is .Some} cleanup=${prev.cleanup_enabled is .Some} media=${prev.media_policy is .Some} sfx=${prev.sfx_preset is .Some} history=${has_hist}\n"
+            }
         }
     }
     match import_live_from_hex_dir(mut app, dir, mut db) {
@@ -344,19 +406,20 @@ priv fn ctl_import_hex(
             "err failed to save imported settings: ${msg}\n"
         }
         .Ok(res) => {
-            if res.replacements_added > 0 { reload_rules = true }
+            if res.replacements_added > 0 || res.vocab_changed { reload_rules = true }
             app.history.status_note = format_hex_import_note(res)
             let skipped = res.history.skipped_duplicate + res.history.skipped_cancelled + res.history.skipped_empty
+            let vnote = if res.vocab_added > 0 { " vocab=${res.vocab_added}" } else { "" }
             let mnote = if res.modes_added > 0 { " modes=${res.modes_added}" } else { "" }
             let warn = if res.swap_warn { " warning=compute_device_swap_failed" } else if res.history_err.len() > 0 { " warning=history_import_failed" } else { "" }
-            "ok imported replacements=${res.replacements_seen} transcripts=${res.history.imported} skipped=${skipped}${mnote}${warn}\n"
+            "ok imported replacements=${res.replacements_seen} transcripts=${res.history.imported} skipped=${skipped}${vnote}${mnote}${warn}\n"
         }
     }
 }
 
 priv fn ctl_set_snippets(mut app: LiveRuntime, raw: str, mut db: bsqlite.Database) -> str needs { std.sys.Fs } {
-    let parsed = parse_snippets_setting(raw)
-    let enc = serialize_snippets_setting(parsed.view_of())
+    let parsed = hex.core.parse_snippets_setting(raw)
+    let enc = hex.core.serialize_snippets_setting(parsed.view_of())
     let saved: Result<(), str> = try {
         history_set_setting(mut db, "snippets", enc)?
         .Ok(())
@@ -365,7 +428,7 @@ priv fn ctl_set_snippets(mut app: LiveRuntime, raw: str, mut db: bsqlite.Databas
         .Err(msg) => "err sqlite: ${msg}\n"
         .Ok(()) => {
             let count = parsed.len()
-            app.history.snippets = parse_snippets_setting(enc)
+            app.history.snippets = hex.core.parse_snippets_setting(enc)
             app.history.dirty = true
             app.settings.snippets = move parsed
             "ok snippets=${count}\n"
@@ -373,7 +436,7 @@ priv fn ctl_set_snippets(mut app: LiveRuntime, raw: str, mut db: bsqlite.Databas
     }
 }
 
-priv fn ctl_play_audio(app: LiveRuntime, id: i64, mut db: bsqlite.Database) -> str needs { hex_host.AudioHost, std.sys.Fs } {
+priv fn ctl_play_audio(app: LiveRuntime, id: i64, mut db: bsqlite.Database) -> str needs { hex.host.AudioHost, std.sys.Fs } {
     try {
         match history_get(mut db, id)? {
             .Some(row) => {
@@ -417,11 +480,11 @@ priv fn ctl_retranscribe_entry(
     ctl: u64,
     now_ns: u64,
     mut db: bsqlite.Database,
-) -> Option<str> needs { hex_host.AsrHost, std.sys.Fs } {
+) -> Option<str> needs { hex.host.AsrHost, std.sys.Fs } {
     if !app.running || app.quit_requested {
         return .Some("err shutting down\n")
     }
-    if active || asr == 0 || app.retranscribe is .Some {
+    if active || asr == 0 || !live_asr_idle_for_swap(app) {
         return .Some("err busy or model unavailable\n")
     }
     try {
@@ -444,10 +507,10 @@ priv fn ctl_retranscribe_entry(
     }
 }
 
-priv fn ctl_take_48k(mut app: LiveRuntime, arm: bool, active: bool, audio_sr: u32) -> str {
+priv fn ctl_take_48k(mut app: LiveRuntime, action: Take48kAction, active: bool, audio_sr: u32) -> str {
     if active {
         "err dictation in progress\n"
-    } else if !arm {
+    } else if action is .Disarm {
         app.audio.take.reset()
         "ok normal archive\n"
     } else if !app.settings.save_audio_enabled || app.settings.retention.is_disabled() {
@@ -460,7 +523,7 @@ priv fn ctl_take_48k(mut app: LiveRuntime, arm: bool, active: bool, audio_sr: u3
 }
 
 priv fn ctl_capture_trigger(mut app: LiveRuntime, kind: str, mut db: bsqlite.Database) -> str
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
 {
     if kind == "status" {
         format_live_capture_status(app.capture)

@@ -1,0 +1,306 @@
+/// Pure-Blood Cleanup v3 lossless atomization and permanent safety vetoes.
+/// Exact port of Hex's `atoms.rs` and `safety.rs` (0 `unsafe`, zero external crates).
+namespace hex.core
+
+@derive(Copy, Eq, Show)
+pub enum CleanupAction {
+    Keep
+    DeleteOpener
+    DeleteFiller
+    DeleteRestart
+    DeleteCorrection
+}
+
+pub fn CleanupAction.is_delete(a: CleanupAction) -> bool {
+    !(a is .Keep)
+}
+
+priv struct CleanupAtom {
+    core: str
+    trailing_sep: str
+}
+
+pub struct CleanupAtoms {
+    priv leading: str
+    priv items: Vec<CleanupAtom>
+}
+
+/// Number of atoms in `atoms`.
+pub fn CleanupAtoms.len(atoms: CleanupAtoms) -> u64 { atoms.items.len() }
+
+/// End of the atom core that starts at `start` inside the word ending at `end`.
+priv fn cleanup_core_end(text: str, start: u64, end: u64) -> u64 {
+    let token = text[start..end]
+    if has_byte(token, '@') || (has_byte(token, ':') && token.contains("://")) || token.starts_with("--") {
+        return end
+    }
+    let d0 = std.text.decode_char(text, start)
+    let pos = start + d0.len
+    if is_cjk(d0.c) { return pos }
+    let b: [u8] = text
+    while pos < end {
+        if b[pos] < 0x80 {
+            if b[pos] == '-' && pos + 1 < end && b[pos + 1] == '-' { break }
+            pos += 1
+        } else {
+            let d = std.text.decode_char(text, pos)
+            if is_cjk(d.c) || is_dash(d.c) { break }
+            pos += d.len
+        }
+    }
+    pos
+}
+
+/// Losslessly splits `text` into `leading` whitespace + `(core, trailing_sep)` atoms.
+/// Concatenating `leading` and every `(core, trailing_sep)` is byte-identical to `text`.
+pub fn CleanupAtoms.split(text: str) -> CleanupAtoms {
+    let n = text.len()
+    let first = skip_chars(text, 0, is_space)
+    let items: Vec<CleanupAtom> = Vec.with_capacity(n / 6 + 1)
+    let pos = first
+    while pos < n {
+        let start = pos
+        let (_, end) = next_word(text, pos)
+        let core_end = cleanup_core_end(text, start, end)
+        pos = core_end
+        if text.matches_at(pos, "--") { pos += 2 }
+        pos = skip_chars(text, pos, |c| is_space(c) || is_dash(c))
+        items.push(CleanupAtom { core: text[start..core_end].clone(), trailing_sep: text[core_end..pos].clone() })
+    }
+    CleanupAtoms { leading: text[..first].clone(), items }
+}
+
+/// Model input words (`core + trailing_sep.trim_end()`, matching `atoms.rs:model_words`).
+pub fn CleanupAtoms.model_words(atoms: CleanupAtoms) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(atoms.items.len())
+    for a in atoms.items {
+        let sep = a.trailing_sep[..rskip_chars(a.trailing_sep, 0, a.trailing_sep.len(), is_space)]
+        out.push(if sep.len() == 0 { a.core.clone() } else { std.text.concat(a.core, sep) })
+    }
+    out
+}
+
+/// Lowercase core with surrounding punctuation stripped and curly apostrophes folded.
+priv fn cleanup_norm_word(word: str) -> str {
+    let core = trim_to_alnum(word)
+    let low = std.text.lower(core)
+    if std.text.is_ascii(low) { low } else { low.replace("\u{2019}", "'") }
+}
+
+/// Whether two words share a non-empty normalized form.
+priv fn cleanup_same_word(a: str, b: str) -> bool {
+    let x = trim_to_alnum(a)
+    let y = trim_to_alnum(b)
+    if x.len() == 0 || y.len() == 0 { return false }
+    if std.text.is_ascii(x) && std.text.is_ascii(y) { return std.text.eq_ignore_ascii_case(x, y) }
+    cleanup_norm_word(x) == cleanup_norm_word(y)
+}
+
+/// Whether `word` normalizes to the lowercase ASCII `want` (no apostrophes).
+priv fn cleanup_word_is(word: str, want: str) -> bool {
+    let core = trim_to_alnum(word)
+    if std.text.is_ascii(core) { return std.text.eq_ignore_ascii_case(core, want) }
+    std.text.lower(core) == want
+}
+
+@derive(Copy, Eq)
+priv enum CleanupLock {
+    Free
+    Case    // plain digits keep their casing only
+    Surface // structured tokens also keep their punctuation
+}
+
+/// Structured tokens must never be repunctuated (`safety.rs:surface_locked`), and any token
+/// containing a digit keeps its casing.
+priv fn cleanup_lock(word: str) -> CleanupLock {
+    let has_digit = false
+    let prev_lower = false
+    let dotted = false
+    let part_has = false
+    let seen_part = false
+    for c in word.chars() {
+        if c is '@' | '/' | '\\' | '_' | '`' | '-' || is_cjk(c) { return .Surface }
+        if c == '.' {
+            if part_has { seen_part = true }
+            part_has = false
+        } else if is_alnum(c) {
+            if seen_part { dotted = true }
+            part_has = true
+            if bpe_is_number(c) { has_digit = true }
+        }
+        if prev_lower && c >= 'A' && c <= 'Z' { return .Surface }
+        prev_lower = c >= 'a' && c <= 'z'
+    }
+    if dotted { return .Surface }
+    if !has_digit { return .Free }
+    if is_digits(trim_to_alnum(word)) { .Case } else { .Surface }
+}
+
+priv fn cleanup_surface_locked(word: str) -> bool { cleanup_lock(word) is .Surface }
+
+priv fn cleanup_word_protected(word: str) -> bool {
+    if !(cleanup_lock(word) is .Free) { return true }
+    let bare = cleanup_norm_word(word)
+    bare is "no" | "not" | "never" | "none" | "nothing" | "nobody" | "cannot" | "neither" | "nor" | "without"
+        || bare.ends_with("n't")
+}
+
+priv fn cleanup_is_quotative(words: [str], i: u64) -> bool {
+    if i == 0 || i + 1 >= words.len() || !cleanup_word_is(words[i], "like") { return false }
+    let left = cleanup_norm_word(words[i - 1])
+    if !in_table("|am|is|are|was|were|be|been|i'm|he's|she's|it's|we're|they're|you're|say|says|said|go|goes|went|", left) {
+        return false
+    }
+    let next = words[i + 1]
+    if next.len() > 0 && std.text.scalar_at(next, 0) is '"' | 0x201c | 0x2018 { return true }
+    in_table("|i|we|you|he|she|they|it|let's|wait|stop|hey|wow|oh|what|why|how|", cleanup_norm_word(next))
+}
+
+priv fn cleanup_is_subordinate_i_mean(words: [str], actions: [CleanupAction], i: u64) -> bool {
+    if i == 0 || i + 1 >= words.len() { return false }
+    if !(actions[i] is .DeleteFiller && actions[i + 1] is .DeleteFiller) { return false }
+    if !cleanup_word_is(words[i], "i") || !cleanup_word_is(words[i + 1], "mean") { return false }
+    let prev = words[i - 1]
+    is_alnum(char_before(prev, prev.len())) && cleanup_norm_word(prev) is "when" | "whenever" | "what" | "whatever" | "if"
+}
+
+/// Whether `core` ends a sentence, ignoring closing quotes and brackets.
+priv fn core_ends_terminal(core: str) -> bool {
+    is_terminal(char_before(core, rskip_chars(core, 0, core.len(), is_closer)))
+}
+
+priv fn is_sentence_closer(c: u32) -> bool { is_closer(c) || c == 0x00bb }
+
+/// Whether `core` ends a sentence (ASCII or fullwidth terminal), ignoring closing quotes/brackets.
+priv fn core_ends_sentence_terminal(core: str) -> bool {
+    let c = char_before(core, rskip_chars(core, 0, core.len(), is_sentence_closer))
+    is_terminal(c) || c is 0x3002 | 0xff1f | 0xff01
+}
+
+/// Whether `core` ends a sentence or colon (ASCII or fullwidth), ignoring closing quotes/brackets.
+priv fn core_ends_sentence_or_colon(core: str) -> bool {
+    let c = char_before(core, rskip_chars(core, 0, core.len(), is_sentence_closer))
+    is_terminal(c) || c is 0x3002 | 0xff1f | 0xff01 | ':' | 0xff1a
+}
+
+priv fn cleanup_ends_beat(word: str) -> bool { word.ends_with(",") || core_ends_terminal(word) }
+
+/// A restart continues into new words. A punctuated phrase repeated to a
+/// full stop, or a run like "Go, go, go!", can be the point of the sentence.
+priv fn cleanup_emphatic_restart(words: [str], actions: [CleanupAction], start: u64, end: u64, exact_repeat: bool) -> bool {
+    if end == words.len() || !cleanup_ends_beat(words[end - 1]) { return false }
+    if !actions[start..end].all(|a| a is .DeleteRestart) { return false }
+    // The prefix match already checked that the entire next copy survives.
+    if exact_repeat && core_ends_terminal(words[end + (end - start) - 1]) { return true }
+    // The tagger can delete several copies together, including just the
+    // middle of a longer run. Require a separate beat for each word.
+    if !core_ends_terminal(words[end]) { return false }
+    words[start..end].all(|w| cleanup_ends_beat(w) && cleanup_same_word(w, words[end]))
+}
+
+/// End of the longest deleted prefix of `start..end` that repeats right after the gap, with
+/// only fillers in between (e.g. "can't we [uh] can't we"). 0 when there is none.
+priv fn cleanup_repeat_end(words: [str], actions: [CleanupAction], start: u64, end: u64) -> u64 {
+    let kept: u64 = 0
+    while kept < end - start && end + kept < words.len() && !actions[end + kept].is_delete() { kept += 1 }
+    let split = end
+    while split > start {
+        let len = split - start
+        if len <= kept {
+            let same = for k in 0..len {
+                if !cleanup_same_word(words[start + k], words[end + k]) { break false }
+            } else {
+                true
+            }
+            if same && !(len == 1 && cleanup_norm_word(words[start]) is "no" | "not" | "never") { return split }
+        }
+        split -= 1
+        if !(actions[split] is .DeleteFiller) { break }
+    }
+    0
+}
+
+/// End index (exclusive) of a pre-terminal prefix of `start..end` that must be kept so a
+/// non-filler deletion cannot drop the end of an already-started sentence (`safety.rs:enforce`).
+/// Returns `start` when the deletion may proceed.
+priv fn cleanup_cross_terminal_restore_end(words: [str], actions: [CleanupAction], start: u64, end: u64) -> u64 {
+    let p = start
+    let has_prev = false
+    while p > 0 {
+        p -= 1
+        if !actions[p].is_delete() {
+            has_prev = true
+            break
+        }
+    }
+    if !has_prev || core_ends_sentence_terminal(words[p]) { return start }
+    let term = start
+    while term < end && !core_ends_sentence_terminal(words[term]) { term += 1 }
+    if term == end { return start }
+    let term_end = term + 1
+    if actions[start..term_end].all(|a| a is .DeleteFiller) { return start }
+    let span_len = term_end - start
+    let exact_repeat = end + span_len <= words.len()
+        && actions[end..(end + span_len)].all(|a| !a.is_delete())
+        && (for k in 0..span_len {
+            if !cleanup_same_word(words[start + k], words[end + k]) { break false }
+        } else {
+            true
+        })
+        && !(span_len == 1
+            && (cleanup_norm_word(words[start]) is "no" | "not" | "never"
+                || !core_ends_sentence_terminal(words[end])))
+    if exact_repeat { start } else { term_end }
+}
+
+priv fn cleanup_keep(mut actions: Vec<CleanupAction>, from: u64, to: u64) -> u64 {
+    for i in from..to { actions[i] = .Keep }
+    to - from
+}
+
+/// Permanent safety vetoes (`safety.rs:enforce`): reverts any proposed deletion gap that would
+/// drop a protected word, negation, code token, quotative `"like"`, or the entire utterance.
+priv fn cleanup_safety_enforce(
+    words: [str],
+    mut actions: Vec<CleanupAction>,
+    paired: [bool],
+) -> u64 {
+    let n = actions.len()
+    let restored: u64 = 0
+    let start: u64 = 0
+    while start < n {
+        if !actions[start].is_delete() {
+            start += 1
+            continue
+        }
+        let end = start
+        while end < n && actions[end].is_delete() { end += 1 }
+        let restore_to = cleanup_cross_terminal_restore_end(words, actions, start, end)
+        if restore_to > start {
+            restored += cleanup_keep(mut actions, start, restore_to)
+            start = restore_to
+            continue
+        }
+        let span_paired = start == 0 || !paired[start - 1] || actions[start - 1].is_delete()
+        let repeat_end = cleanup_repeat_end(words, actions, start, end)
+        let veto = cleanup_emphatic_restart(words, actions, start, end, repeat_end == end) || for i in start..end {
+            if (actions[i] is .DeleteFiller && cleanup_is_quotative(words, i))
+                || (!(span_paired && paired[i]) && i >= repeat_end && cleanup_word_protected(words[i]))
+            {
+                break true
+            }
+        } else {
+            false
+        }
+        if veto {
+            restored += cleanup_keep(mut actions, start, end)
+        } else {
+            for i in start..end {
+                if cleanup_is_subordinate_i_mean(words, actions, i) { restored += cleanup_keep(mut actions, i, i + 2) }
+            }
+        }
+        start = end
+    }
+    if actions.all(|a| a.is_delete()) { restored += cleanup_keep(mut actions, 0, n) }
+    restored
+}

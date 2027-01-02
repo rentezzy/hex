@@ -123,16 +123,29 @@ priv struct ScriptingRuntime {
 
 // ---- Built-in transformations (exact parity with Rust Hex) ----
 
+priv const BUILTIN_TRANSFORM_LOWERCASE: str = "lowercase"
+priv const BUILTIN_TRANSFORM_SPONGEBOB: str = "spongebob-case"
+priv const BUILTIN_TRANSFORM_NO_TRAILING_PUNCT: str = "no-trailing-punctuation"
+
+priv const BUILTIN_TRANSFORM_IDS: [str; 3] = [
+    BUILTIN_TRANSFORM_LOWERCASE,
+    BUILTIN_TRANSFORM_SPONGEBOB,
+    BUILTIN_TRANSFORM_NO_TRAILING_PUNCT,
+]
+
 priv fn builtin_transformations() -> Vec<ScriptTransformInfo> {
     [
-        ScriptTransformInfo { id: "lowercase", name: "Lowercase", description: "Convert the final text to lowercase", builtin: true },
-        ScriptTransformInfo { id: "spongebob-case", name: "SpongeBob case", description: "Alternate lowercase and uppercase letters", builtin: true },
-        ScriptTransformInfo { id: "no-trailing-punctuation", name: "No final period", description: "Remove the final period, keeping ? and !", builtin: true },
+        ScriptTransformInfo { id: BUILTIN_TRANSFORM_LOWERCASE, name: "Lowercase", description: "Convert the final text to lowercase", builtin: true },
+        ScriptTransformInfo { id: BUILTIN_TRANSFORM_SPONGEBOB, name: "SpongeBob case", description: "Alternate lowercase and uppercase letters", builtin: true },
+        ScriptTransformInfo { id: BUILTIN_TRANSFORM_NO_TRAILING_PUNCT, name: "No final period", description: "Remove the final period, keeping ? and !", builtin: true },
     ]
 }
 
 priv fn is_builtin_transformation(id: str) -> bool {
-    id == "lowercase" || id == "spongebob-case" || id == "no-trailing-punctuation"
+    for builtin_id in BUILTIN_TRANSFORM_IDS {
+        if builtin_id == id { return true }
+    }
+    false
 }
 
 priv fn scr_spongebob_case(text: str) -> str {
@@ -190,9 +203,9 @@ priv fn scr_remove_trailing_punctuation(text: str) -> str {
 
 /// Applies a built-in transformation, or returns `.None` when `id` is not built in.
 priv fn apply_builtin_transformation(id: str, text: str) -> Option<str> {
-    if id == "lowercase" { return .Some(std.text.lower(text)) }
-    if id == "spongebob-case" { return .Some(scr_spongebob_case(text)) }
-    if id == "no-trailing-punctuation" { return .Some(scr_remove_trailing_punctuation(text)) }
+    if id == BUILTIN_TRANSFORM_LOWERCASE { return .Some(std.text.lower(text)) }
+    if id == BUILTIN_TRANSFORM_SPONGEBOB { return .Some(scr_spongebob_case(text)) }
+    if id == BUILTIN_TRANSFORM_NO_TRAILING_PUNCT { return .Some(scr_remove_trailing_punctuation(text)) }
     .None
 }
 
@@ -568,7 +581,7 @@ priv fn scripting_build_bundle(dir: str, entry: str) -> Result<str, str> needs {
 
 // ---- Runtime lifecycle & live pipeline hook ----
 
-priv fn scripting_reload(mut rt: ScriptingRuntime) -> bool needs { std.sys.Fs, hex_host.StatusHost } {
+priv fn scripting_reload(mut rt: ScriptingRuntime) -> bool needs { std.sys.Fs, hex.host.StatusHost } {
     if rt.config_dir.len() == 0 {
         rt.status = ScriptStatus { transformations: builtin_transformations() }
         return true
@@ -603,7 +616,7 @@ priv fn scripting_reload(mut rt: ScriptingRuntime) -> bool needs { std.sys.Fs, h
 }
 
 priv fn init_live_scripting(home_dir: str, db_path: str, override_dir: str) -> ScriptingRuntime
-    needs { std.sys.Fs, hex_host.StatusHost, std.sys.Stdio }
+    needs { std.sys.Fs, hex.host.StatusHost, std.sys.Stdio }
 {
     let dir = default_hex_config_dir(home_dir, override_dir)
     let rt = ScriptingRuntime {
@@ -623,7 +636,7 @@ priv fn init_live_scripting(home_dir: str, db_path: str, override_dir: str) -> S
 }
 
 priv fn scripting_poll_tick(mut rt: ScriptingRuntime, now_ns: u64)
-    needs { std.sys.Fs, hex_host.StatusHost, std.sys.Stdio }
+    needs { std.sys.Fs, hex.host.StatusHost, std.sys.Stdio }
 {
     if !rt.initialized || rt.config_dir.len() == 0 { return }
     if now_ns < rt.last_poll_ns + SCRIPT_POLL_INTERVAL_NS { return }
@@ -660,7 +673,7 @@ priv fn scr_timeout_for(st: ScriptStatus, id: str) -> u64 {
 
 /// Runs a single or comma-separated chain of transformations. Returns `text` unchanged on error/timeout.
 priv fn scripting_apply_transform(rt: ScriptingRuntime, transform_spec: str, text: str, ctx: ScriptContext) -> str
-    needs { hex_host.StatusHost, std.sys.Stdio }
+    needs { hex.host.StatusHost, std.sys.Stdio }
 {
     let ids = parse_transform_chain(transform_spec)
     if ids.len() == 0 || text.len() == 0 { return text.clone() }
@@ -684,7 +697,7 @@ priv fn scripting_apply_transform(rt: ScriptingRuntime, transform_spec: str, tex
 }
 
 priv fn scripting_match_command(rt: ScriptingRuntime, phrase: str, ctx: ScriptContext) -> Result<ScriptCommandMatch, str>
-    needs { hex_host.StatusHost }
+    needs { hex.host.StatusHost }
 {
     if !(rt.status.state is .Active) || rt.status.commands.len() == 0 {
         return .Ok(ScriptCommandMatch {})
@@ -698,9 +711,9 @@ priv fn scripting_match_command(rt: ScriptingRuntime, phrase: str, ctx: ScriptCo
 /// Live dictation pipeline hook: selects the active mode's `transform`, falling back to
 /// `app.settings.dictation_transform`, and applies it after replacements/cleanup.
 priv fn apply_live_script_transform(app: LiveRuntime, text: str, target: DictationModeTarget) -> str
-    needs { hex_host.StatusHost, std.sys.Stdio }
+    needs { hex.host.StatusHost, std.sys.Stdio }
 {
-    let mode_tx = live_dictation_mode_transform(app.paste_picker, target.bundle, target.name, target.url, app.settings.app_modes_enabled)
+    let mode_tx = live_dictation_mode_transform(app.modes, target.bundle, target.name, target.url, app.settings.app_modes_enabled)
     let spec = if mode_tx.len() > 0 { mode_tx } else { app.settings.dictation_transform.clone() }
     if spec.len() == 0 || spec == "none" || spec == "off" { return text.clone() }
     let ctx = ScriptContext {

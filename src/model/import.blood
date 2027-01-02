@@ -48,7 +48,7 @@ priv fn plan_model_add(src: str, dir: str) -> Result<ModelAddPlan, str> needs { 
     let dest = path_join(dir, name)
     if path_eq(src, dest) { return .Ok(ModelAddPlan { src: src.clone(), dest, copy: false }) }
     if mimp_size(dest) is .Some {
-        return .Err("A model named ${format_single_line(name, 40)} is already added. Rename the new file first")
+        return .Err("A model named ${hex.core.format_single_line(name, 40)} is already added. Rename the new file first")
     }
     .Ok(ModelAddPlan { src: src.clone(), dest, copy: true })
 }
@@ -69,14 +69,14 @@ priv fn mimp_note(mut app: LiveRuntime, note: str) {
     app.history.dirty = true
 }
 
-priv fn mimp_use(mut app: LiveRuntime, dest: str) needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+priv fn mimp_use(mut app: LiveRuntime, dest: str) needs { hex.host.AsrHost, std.sys.Fs, std.sys.Stdio } {
     app.history.models = discover_models_in(app.settings.model_path, live_hex_models_dir(app.settings), app.settings.blood_hex_home)
     app.menu.last_refresh_ns = 0
     let _ = stage_model_swap(dest, mut app.models, mut app.settings, mut app.history)
 }
 
 /// Asks for a file and either switches to it or leaves its copy for `step_model_add`.
-priv fn add_live_model_file(mut app: LiveRuntime) needs { hex_host.StatusHost, hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+priv fn add_live_model_file(mut app: LiveRuntime) needs { hex.host.StatusHost, hex.host.AsrHost, std.sys.Fs, std.sys.Stdio } {
     if app.model_add_src.len() > 0 || app.model_add.dest.len() > 0 {
         mimp_note(mut app, "Still adding the last model…")
         return
@@ -86,7 +86,7 @@ priv fn add_live_model_file(mut app: LiveRuntime) needs { hex_host.StatusHost, h
         .Ok(plan) => if plan.copy {
             app.model_add_src = plan.src.clone()
             app.model_add.dest = plan.dest.clone()
-            mimp_note(mut app, "Adding ${format_single_line(path_basename(plan.dest), 40)}…")
+            mimp_note(mut app, "Adding ${hex.core.format_single_line(path_basename(plan.dest), 40)}…")
         } else {
             mimp_use(mut app, plan.dest)
         }
@@ -96,7 +96,7 @@ priv fn add_live_model_file(mut app: LiveRuntime) needs { hex_host.StatusHost, h
 
 /// Starts a picked model's copy, and switches to it once it is whole.
 priv fn step_model_add(mut app: LiveRuntime, move child_in: Option<std.sys.IoChild>) -> Option<std.sys.IoChild>
-    needs { hex_host.AsrHost, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    needs { hex.host.AsrHost, std.sys.Fs, std.sys.Process, std.sys.Stdio }
 {
     if app.model_add_src.len() > 0 {
         if move child_in is .Some(stale) { stale.abort() }

@@ -1,0 +1,521 @@
+// Thin macOS host bridges for Blood Hex Meetings:
+//   - Passive unmuted CoreAudio Process Tap (`CATapDescription`) -> lock-free SPSC mono f32 ring
+//   - System Audio TCC preflight query (never prompts automatically)
+//   - Active microphone process enumeration (`kAudioProcessPropertyIsRunningInput`)
+//   - NSFileManager Trash & NSWorkspace Finder reveal
+// Zero business logic; real-time IOProc performs zero allocations, locks, or ObjC calls.
+
+#import "hex_host.h"
+#import "audio_processes.h"
+#import "meeting_mac_fmt.h"
+#import <AppKit/AppKit.h>
+#include <pthread.h>
+#include <time.h>
+#import <AVFoundation/AVFoundation.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#import <CoreAudio/AudioHardware.h>
+#import <CoreAudio/AudioHardwareTapping.h>
+#import <CoreAudio/CATapDescription.h>
+#import <Foundation/Foundation.h>
+#include <dlfcn.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#import <dispatch/dispatch.h>
+
+#define SYS_AUDIO_RING_CAP   (1u << 19) // ~10.9 s @ 48 kHz mono
+#define SYS_AUDIO_RING_MASK  (SYS_AUDIO_RING_CAP - 1u)
+#define SYS_AUDIO_SCRATCH    8192u
+
+typedef struct HexSysTap {
+    AudioObjectID        tap_id;
+    AudioDeviceID        agg_id;
+    AudioDeviceIOProcID  io_proc;
+    uint32_t             sample_rate;
+    float               *ring;
+    float               *mono_tmp;
+    atomic_uint_fast64_t write_pos;
+    atomic_uint_fast64_t read_pos;
+    atomic_uint_fast64_t dropped;
+} HexSysTap;
+
+typedef int (*HexTccPreflightFn)(CFStringRef service, CFDictionaryRef options);
+
+static HexTccPreflightFn hex_tcc_preflight_fn(void) {
+    static HexTccPreflightFn fn = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *h = dlopen("/System/Library/PrivateFrameworks/TCC.framework/Versions/A/TCC", RTLD_NOW);
+        if (h) {
+            fn = (HexTccPreflightFn)dlsym(h, "TCCAccessPreflight");
+        }
+    });
+    return fn;
+}
+
+// Low 2 bits: CoreAudio Process Tap TCC (`kTCCServiceAudioCapture`):
+//   0 = NotDetermined, 1 = Denied, 2 = Granted, 3 = Unknown
+uint64_t hex_mac_sys_audio_auth(void) {
+    uint64_t tap_state = 3u;
+    HexTccPreflightFn preflight = hex_tcc_preflight_fn();
+    if (preflight) {
+        int rc = preflight(CFSTR("kTCCServiceAudioCapture"), NULL);
+        if (rc == 0) tap_state = 2u;
+        else if (rc == 1) tap_state = 1u;
+        else tap_state = 0u;
+    }
+    return tap_state;
+}
+
+static OSStatus on_sys_tap_io(
+    AudioObjectID inDevice,
+    const AudioTimeStamp *inNow,
+    const AudioBufferList *inInputData,
+    const AudioTimeStamp *inInputTime,
+    AudioBufferList *outOutputData,
+    const AudioTimeStamp *inOutputTime,
+    void *inClientData
+) {
+    (void)inDevice; (void)inNow; (void)inInputTime; (void)outOutputData; (void)inOutputTime;
+    HexSysTap *t = (HexSysTap *)inClientData;
+    if (!t || !t->ring || !t->mono_tmp || !inInputData || inInputData->mNumberBuffers == 0) {
+        return noErr;
+    }
+
+    // Locate first non-null input buffer (private tap-only aggregate has no physical input streams,
+    // but skip any empty HAL slots defensively).
+    UInt32 idx = 0;
+    while (idx < inInputData->mNumberBuffers && !inInputData->mBuffers[idx].mData) {
+        idx++;
+    }
+    if (idx >= inInputData->mNumberBuffers) return noErr;
+
+    const AudioBuffer *b0 = &inInputData->mBuffers[idx];
+    const AudioBuffer *b1 = (idx + 1u < inInputData->mNumberBuffers && inInputData->mBuffers[idx + 1u].mData)
+        ? &inInputData->mBuffers[idx + 1u]
+        : NULL;
+
+    uint32_t frames = hex_downmix_tap_float_mono(
+        (const float *)b0->mData,
+        b0->mNumberChannels,
+        b0->mDataByteSize,
+        b1 ? (const float *)b1->mData : NULL,
+        b1 ? b1->mNumberChannels : 0u,
+        b1 ? b1->mDataByteSize : 0u,
+        t->mono_tmp,
+        SYS_AUDIO_SCRATCH
+    );
+    if (frames == 0) return noErr;
+
+    uint64_t w = atomic_load_explicit(&t->write_pos, memory_order_relaxed);
+    uint64_t r = atomic_load_explicit(&t->read_pos, memory_order_acquire);
+    uint64_t used = w - r;
+    uint64_t avail = SYS_AUDIO_RING_CAP > used ? (SYS_AUDIO_RING_CAP - used) : 0u;
+    uint64_t to_write = (uint64_t)frames <= avail ? (uint64_t)frames : avail;
+    if (to_write < (uint64_t)frames) {
+        atomic_fetch_add_explicit(&t->dropped, (uint64_t)frames - to_write, memory_order_relaxed);
+    }
+    uint64_t pos = w & SYS_AUDIO_RING_MASK;
+    uint64_t first = SYS_AUDIO_RING_CAP - pos;
+    if (first > to_write) first = to_write;
+    if (first > 0) memcpy(t->ring + pos, t->mono_tmp, (size_t)first * sizeof(float));
+    if (to_write > first) memcpy(t->ring, t->mono_tmp + first, (size_t)(to_write - first) * sizeof(float));
+    atomic_store_explicit(&t->write_pos, w + to_write, memory_order_release);
+    return noErr;
+}
+
+static void destroy_sys_tap(HexSysTap *t) {
+    if (!t) return;
+    if (t->agg_id != kAudioObjectUnknown && t->io_proc != NULL) {
+        AudioDeviceStop(t->agg_id, t->io_proc);
+        AudioDeviceDestroyIOProcID(t->agg_id, t->io_proc);
+        t->io_proc = NULL;
+    }
+    if (t->agg_id != kAudioObjectUnknown) {
+        AudioHardwareDestroyAggregateDevice(t->agg_id);
+        t->agg_id = kAudioObjectUnknown;
+    }
+    if (t->tap_id != kAudioObjectUnknown) {
+        AudioHardwareDestroyProcessTap(t->tap_id);
+        t->tap_id = kAudioObjectUnknown;
+    }
+    free(t->ring);
+    free(t->mono_tmp);
+    free(t);
+}
+
+uint64_t hex_mac_sys_audio_open(void) {
+    @autoreleasepool {
+        AudioObjectID self_proc = hex_self_audio_process_object();
+        if (self_proc == kAudioObjectUnknown) return 0;
+        size_t proc_count = 0;
+        AudioObjectID *procs = hex_copy_process_list(&proc_count);
+        if (!procs) return 0;
+        NSMutableArray<NSNumber *> *excluded = [NSMutableArray arrayWithObject:@(self_proc)];
+        for (size_t i = 0; i < proc_count; i++) {
+            if (procs[i] != self_proc && hex_exclude_audio_process(procs[i])) {
+                [excluded addObject:@(procs[i])];
+            }
+        }
+        free(procs);
+
+        CATapDescription *desc = [[CATapDescription alloc] initStereoGlobalTapButExcludeProcesses:excluded];
+        if (!desc) return 0;
+        desc.name = @"Blood Hex Meeting System Audio";
+        desc.privateTap = YES;
+        desc.muteBehavior = CATapUnmuted;
+#if defined(__MAC_26_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_26_0
+        if (@available(macOS 26.0, *)) {
+            desc.bundleIDs = hex_own_bundle_ids();
+        }
+#endif
+
+        HexSysTap *t = (HexSysTap *)calloc(1, sizeof(HexSysTap));
+        if (!t) return 0;
+        t->tap_id = kAudioObjectUnknown;
+        t->agg_id = kAudioObjectUnknown;
+        t->ring = (float *)calloc(SYS_AUDIO_RING_CAP, sizeof(float));
+        t->mono_tmp = (float *)calloc(SYS_AUDIO_SCRATCH, sizeof(float));
+        if (!t->ring || !t->mono_tmp) {
+            destroy_sys_tap(t);
+            return 0;
+        }
+
+        if (AudioHardwareCreateProcessTap(desc, &t->tap_id) != noErr || t->tap_id == kAudioObjectUnknown) {
+            destroy_sys_tap(t);
+            return 0;
+        }
+
+        AudioStreamBasicDescription asbd = {0};
+        UInt32 asbd_bytes = sizeof(asbd);
+        AudioObjectPropertyAddress fmt_addr = {
+            kAudioTapPropertyFormat,
+            kAudioObjectPropertyScopeGlobal,
+            kAudioObjectPropertyElementMain,
+        };
+        if (AudioObjectGetPropertyData(t->tap_id, &fmt_addr, 0, NULL, &asbd_bytes, &asbd) != noErr ||
+            (asbd.mFormatFlags & kAudioFormatFlagIsFloat) == 0 ||
+            asbd.mBitsPerChannel != 32u ||
+            asbd.mSampleRate < 8000.0) {
+            destroy_sys_tap(t);
+            return 0;
+        }
+        t->sample_rate = (uint32_t)(asbd.mSampleRate + 0.5);
+
+        NSString *tap_uid = desc.UUID.UUIDString;
+        if (!tap_uid) {
+            destroy_sys_tap(t);
+            return 0;
+        }
+        NSString *agg_uid = [NSString stringWithFormat:@"%s%@", HEX_AUDIO_AGG_UID_MEETING_PREFIX, [[NSUUID UUID] UUIDString]];
+        NSDictionary *sub_tap = @{
+            @kAudioSubTapUIDKey: tap_uid,
+            @kAudioSubTapDriftCompensationKey: @YES,
+        };
+        NSDictionary *agg_desc = @{
+            @kAudioAggregateDeviceNameKey: @"Blood Hex Meeting Audio",
+            @kAudioAggregateDeviceUIDKey: agg_uid,
+            @kAudioAggregateDeviceIsPrivateKey: @YES,
+            @kAudioAggregateDeviceTapAutoStartKey: @YES,
+            @kAudioAggregateDeviceTapListKey: @[sub_tap],
+        };
+        if (AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)agg_desc, &t->agg_id) != noErr ||
+            t->agg_id == kAudioObjectUnknown) {
+            destroy_sys_tap(t);
+            return 0;
+        }
+        if (AudioDeviceCreateIOProcID(t->agg_id, on_sys_tap_io, t, &t->io_proc) != noErr || !t->io_proc) {
+            destroy_sys_tap(t);
+            return 0;
+        }
+        if (AudioDeviceStart(t->agg_id, t->io_proc) != noErr) {
+            destroy_sys_tap(t);
+            return 0;
+        }
+        return (uint64_t)(uintptr_t)t;
+    }
+}
+
+uint64_t hex_mac_sys_audio_sample_rate(uint64_t handle) {
+    if (handle == 0) return 0;
+    HexSysTap *t = (HexSysTap *)(uintptr_t)handle;
+    return (uint64_t)t->sample_rate;
+}
+
+uint64_t hex_mac_sys_audio_drain(uint64_t handle, float *out, uint64_t out_cap) {
+    if (handle == 0 || !out || out_cap == 0) return 0;
+    HexSysTap *t = (HexSysTap *)(uintptr_t)handle;
+    uint64_t r = atomic_load_explicit(&t->read_pos, memory_order_relaxed);
+    uint64_t w = atomic_load_explicit(&t->write_pos, memory_order_acquire);
+    uint64_t avail = w > r ? (w - r) : 0u;
+    uint64_t n = avail <= out_cap ? avail : out_cap;
+    if (n == 0) return 0;
+    uint64_t pos = r & SYS_AUDIO_RING_MASK;
+    uint64_t first = SYS_AUDIO_RING_CAP - pos;
+    if (first > n) first = n;
+    memcpy(out, t->ring + pos, (size_t)first * sizeof(float));
+    if (n > first) memcpy(out + first, t->ring, (size_t)(n - first) * sizeof(float));
+    atomic_store_explicit(&t->read_pos, r + n, memory_order_release);
+    return n;
+}
+
+uint64_t hex_mac_sys_audio_dropped(uint64_t handle) {
+    if (handle == 0) return 0;
+    HexSysTap *t = (HexSysTap *)(uintptr_t)handle;
+    return atomic_load_explicit(&t->dropped, memory_order_relaxed);
+}
+
+uint64_t hex_mac_sys_audio_close(uint64_t handle) {
+    if (handle == 0) return 0;
+    @autoreleasepool {
+        HexSysTap *t = (HexSysTap *)(uintptr_t)handle;
+        destroy_sys_tap(t);
+        return 1;
+    }
+}
+
+static bool hex_scan_active_mic_apps(uint8_t *out, uint64_t out_cap, uint64_t *out_len) {
+    if (!out || out_cap == 0 || !out_len) return false;
+    @autoreleasepool {
+        size_t count = 0;
+        AudioObjectID *procs = hex_copy_process_list(&count);
+        if (!procs) return false;
+        uint64_t pos = 0; pid_t self_pid = getpid();
+        const char *out_tag = hex_audio_session_is_locked() ? "out_locked" : "out";
+        const AudioObjectPropertyAddress pid_a = { kAudioProcessPropertyPID, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+        const AudioObjectPropertyAddress bid_a = { kAudioProcessPropertyBundleID, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+        // Pass 0 emits mic-active rows first so output-only rows (pass 1) never crowd them out.
+        for (int pass = 0; pass < 2; pass++) {
+            for (size_t i = 0; i < count; i++) {
+                bool in_on = hex_audio_proc_running(procs[i], kAudioProcessPropertyIsRunningInput);
+                if (pass == 0 ? !in_on : (in_on || !hex_audio_proc_running(procs[i], kAudioProcessPropertyIsRunningOutput))) continue;
+                pid_t pid = 0; UInt32 bytes = sizeof(pid);
+                if (AudioObjectGetPropertyData(procs[i], &pid_a, 0, NULL, &bytes, &pid) != noErr || pid <= 0 || pid == self_pid) continue;
+                CFStringRef cf_bundle = NULL; bytes = sizeof(cf_bundle); NSString *bundle = nil;
+                if (AudioObjectGetPropertyData(procs[i], &bid_a, 0, NULL, &bytes, &cf_bundle) == noErr && cf_bundle) bundle = CFBridgingRelease(cf_bundle);
+                NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+                if ((!bundle || bundle.length == 0) && app.bundleIdentifier.length > 0) bundle = app.bundleIdentifier;
+                if (!bundle || bundle.length == 0 || hex_recorder_bundle(bundle)) continue;
+                NSString *name = app.localizedName.length > 0 ? app.localizedName : bundle;
+                const char *b_u = bundle.UTF8String, *n_u = name.UTF8String ?: b_u;
+                if (b_u) pos = hex_format_mic_app_row_tag(out, pos, out_cap, (int32_t)pid, b_u, (uint64_t)strlen(b_u), n_u, (uint64_t)strlen(n_u), pass == 0 ? NULL : out_tag);
+            }
+        }
+        free(procs);
+        *out_len = pos;
+        return true;
+    }
+}
+
+static pthread_mutex_t g_mic_apps_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint8_t g_mic_apps_buf[4096];
+static uint64_t g_mic_apps_len = 0, g_mic_apps_req_ns = 0;
+static bool g_mic_apps_busy = false;
+
+// Returns the latest cached active-mic TSV without blocking on CoreAudio HAL IPC, scheduling an async refresh on a utility queue.
+uint64_t hex_mac_active_mic_apps(uint8_t *out, uint64_t out_cap) {
+    if (!out || out_cap == 0) return 0;
+    uint64_t now_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), n = 0;
+    bool kick = false;
+    pthread_mutex_lock(&g_mic_apps_mu);
+    n = g_mic_apps_len;
+    if (n > out_cap) {
+        n = out_cap;
+        while (n > 0 && g_mic_apps_buf[n - 1] != (uint8_t)'\n') n--;
+    }
+    if (n > 0) memcpy(out, g_mic_apps_buf, (size_t)n);
+    if (!g_mic_apps_busy && (g_mic_apps_req_ns == 0 || (now_ns > g_mic_apps_req_ns && now_ns - g_mic_apps_req_ns >= 800000000ULL))) {
+        g_mic_apps_busy = true; g_mic_apps_req_ns = now_ns; kick = true;
+    }
+    pthread_mutex_unlock(&g_mic_apps_mu);
+    if (kick) {
+        static dispatch_queue_t q = nil; static dispatch_once_t once;
+        dispatch_once(&once, ^{ q = dispatch_queue_create("hex.mic.apps", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0)); });
+        dispatch_async(q, ^{
+            uint8_t tmp[sizeof(g_mic_apps_buf)];
+            uint64_t len = 0;
+            bool ok = hex_scan_active_mic_apps(tmp, sizeof(tmp), &len);
+            pthread_mutex_lock(&g_mic_apps_mu);
+            if (ok) {
+                if (len > sizeof(g_mic_apps_buf)) len = sizeof(g_mic_apps_buf);
+                if (len > 0) memcpy(g_mic_apps_buf, tmp, (size_t)len);
+                g_mic_apps_len = len;
+            }
+            g_mic_apps_req_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); g_mic_apps_busy = false;
+            pthread_mutex_unlock(&g_mic_apps_mu);
+        });
+    }
+    return n;
+}
+
+uint64_t hex_mac_trash_path(const uint8_t *path, uint64_t path_len) {
+    if (!path || path_len == 0 || path_len > 4096 || memchr(path, 0, (size_t)path_len) != NULL) return 0;
+    @autoreleasepool {
+        NSString *str = [[NSString alloc] initWithBytes:path length:(NSUInteger)path_len encoding:NSUTF8StringEncoding];
+        if (!str || str.length == 0) return 0;
+        NSURL *url = [NSURL fileURLWithPath:str];
+        if (!url) return 0;
+        NSError *err = nil;
+        BOOL ok = [[NSFileManager defaultManager] trashItemAtURL:url resultingItemURL:nil error:&err];
+        return ok ? 1u : 0u;
+    }
+}
+
+uint64_t hex_mac_reveal_path(const uint8_t *path, uint64_t path_len, uint64_t select_file) {
+    if (!path || path_len == 0) return 0;
+    @autoreleasepool {
+        NSString *str = [[NSString alloc] initWithBytes:path length:(NSUInteger)path_len encoding:NSUTF8StringEncoding];
+        if (!str || str.length == 0) return 0;
+        NSURL *url = [NSURL fileURLWithPath:str];
+        if (!url) return 0;
+        if (select_file != 0) {
+            [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[url]];
+            return 1u;
+        }
+        return [[NSWorkspace sharedWorkspace] openURL:url] ? 1u : 0u;
+    }
+}
+
+uint64_t hex_mac_audio_decode_to_wav16k(
+    const uint8_t *in_path, uint64_t in_len,
+    const uint8_t *out_path, uint64_t out_len
+) {
+    if (!in_path || in_len == 0 || !out_path || out_len == 0) return 0;
+    @autoreleasepool {
+        NSString *inStr = [[NSString alloc] initWithBytes:in_path length:(NSUInteger)in_len encoding:NSUTF8StringEncoding];
+        NSString *outStr = [[NSString alloc] initWithBytes:out_path length:(NSUInteger)out_len encoding:NSUTF8StringEncoding];
+        if (inStr.length == 0 || outStr.length == 0) return 0;
+        const char *outCStr = outStr.fileSystemRepresentation;
+        if (!outCStr || outCStr[0] == '\0') return 0;
+        struct stat dstSt;
+        if (lstat(outCStr, &dstSt) == 0 && S_ISDIR(dstSt.st_mode)) return 0;
+        NSString *parentDir = [outStr stringByDeletingLastPathComponent];
+        if (parentDir.length == 0) parentDir = @".";
+        NSString *tmplStr = [parentDir stringByAppendingPathComponent:@".hex-dec-XXXXXX"];
+        const char *tmplCStr = tmplStr.fileSystemRepresentation;
+        if (!tmplCStr) return 0;
+        char *tmpDirBuf = strdup(tmplCStr);
+        if (!tmpDirBuf) return 0;
+        if (!mkdtemp(tmpDirBuf)) { free(tmpDirBuf); return 0; }
+        NSString *tmpDir = [[NSFileManager defaultManager] stringWithFileSystemRepresentation:tmpDirBuf length:strlen(tmpDirBuf)];
+        free(tmpDirBuf);
+        NSString *tmpStr = [tmpDir stringByAppendingPathComponent:@"decoded.wav"];
+        const char *tmpCStr = tmpStr.fileSystemRepresentation;
+        if (!tmpCStr) { [[NSFileManager defaultManager] removeItemAtPath:tmpDir error:nil]; return 0; }
+        NSURL *inURL = [NSURL fileURLWithPath:inStr];
+        NSURL *tmpURL = [NSURL fileURLWithPath:tmpStr];
+
+        void (^cleanupTmp)(void) = ^{ [[NSFileManager defaultManager] removeItemAtPath:tmpDir error:nil]; };
+        NSError *err = nil;
+        AVAudioFile *src = [[AVAudioFile alloc] initForReading:inURL error:&err];
+        if (!src || err) { cleanupTmp(); return 0; }
+        AVAudioFormat *srcFmt = src.processingFormat;
+        if (!srcFmt || srcFmt.sampleRate <= 0.0 || srcFmt.channelCount == 0) { cleanupTmp(); return 0; }
+        // Cap decoded duration at 12 hours of 16 kHz mono PCM16 (~1.38 GB).
+        if (src.length > 0 && ((double)src.length / srcFmt.sampleRate) > 43200.0) { cleanupTmp(); return 0; }
+
+        AVAudioFormat *dstFmt = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatInt16
+                                                                 sampleRate:16000.0
+                                                                   channels:1
+                                                                interleaved:YES];
+        AVAudioConverter *conv = [[AVAudioConverter alloc] initFromFormat:srcFmt toFormat:dstFmt];
+        if (!dstFmt || !conv) { cleanupTmp(); return 0; }
+        conv.sampleRateConverterQuality = AVAudioQualityHigh;
+
+        NSDictionary *settings = @{
+            AVFormatIDKey: @(kAudioFormatLinearPCM),
+            AVSampleRateKey: @16000.0,
+            AVNumberOfChannelsKey: @1,
+            AVLinearPCMBitDepthKey: @16,
+            AVLinearPCMIsFloatKey: @NO,
+            AVLinearPCMIsBigEndianKey: @NO,
+            AVLinearPCMIsNonInterleaved: @NO,
+        };
+        AVAudioFile *dst = [[AVAudioFile alloc] initForWriting:tmpURL
+                                                      settings:settings
+                                                  commonFormat:AVAudioPCMFormatInt16
+                                                   interleaved:YES
+                                                         error:&err];
+        if (!dst || err) {
+            cleanupTmp();
+            return 0;
+        }
+
+        const AVAudioFrameCount chunkFrames = 8192;
+        AVAudioPCMBuffer *inBuf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:srcFmt frameCapacity:chunkFrames];
+        AVAudioPCMBuffer *outBuf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:dstFmt frameCapacity:chunkFrames];
+        if (!inBuf || !outBuf) {
+            dst = nil;
+            cleanupTmp();
+            return 0;
+        }
+
+        __block BOOL readErr = NO;
+        __block BOOL eof = NO;
+        uint64_t totalOut = 0;
+        const uint64_t maxOutFrames = 16000ULL * 43200ULL;
+        BOOL ok = YES;
+        while (ok) {
+            outBuf.frameLength = chunkFrames;
+            NSError *convErr = nil;
+            AVAudioConverterOutputStatus st = [conv convertToBuffer:outBuf
+                                                              error:&convErr
+                                                 withInputFromBlock:^AVAudioBuffer *(AVAudioPacketCount n, AVAudioConverterInputStatus *outStatus) {
+                if (eof) {
+                    *outStatus = AVAudioConverterInputStatus_EndOfStream;
+                    return nil;
+                }
+                AVAudioFrameCount want = n > chunkFrames ? chunkFrames : n;
+                if (want == 0) want = chunkFrames;
+                if (src.length > 0) {
+                    AVAudioFramePosition rem = src.length - src.framePosition;
+                    if (rem <= 0) {
+                        eof = YES;
+                        *outStatus = AVAudioConverterInputStatus_EndOfStream;
+                        return nil;
+                    }
+                    if ((AVAudioFramePosition)want > rem) want = (AVAudioFrameCount)rem;
+                }
+                NSError *rErr = nil;
+                BOOL rOk = [src readIntoBuffer:inBuf frameCount:want error:&rErr];
+                if (!rOk || rErr) {
+                    if (rErr) readErr = YES;
+                    eof = YES;
+                    *outStatus = AVAudioConverterInputStatus_EndOfStream;
+                    return nil;
+                }
+                if (inBuf.frameLength == 0) {
+                    eof = YES;
+                    *outStatus = AVAudioConverterInputStatus_EndOfStream;
+                    return nil;
+                }
+                *outStatus = AVAudioConverterInputStatus_HaveData;
+                return inBuf;
+            }];
+            if (readErr || convErr || st == AVAudioConverterOutputStatus_Error) { ok = NO; break; }
+            if (outBuf.frameLength > 0) {
+                totalOut += outBuf.frameLength;
+                if (totalOut > maxOutFrames) { ok = NO; break; }
+                NSError *wErr = nil;
+                if (![dst writeFromBuffer:outBuf error:&wErr] || wErr) { ok = NO; break; }
+            }
+            if (st == AVAudioConverterOutputStatus_EndOfStream) break;
+            if (st == AVAudioConverterOutputStatus_InputRanDry && eof) break;
+        }
+        dst = nil;
+        if (!ok || totalOut == 0) {
+            cleanupTmp();
+            return 0;
+        }
+        if (rename(tmpCStr, outCStr) != 0) {
+            cleanupTmp();
+            return 0;
+        }
+        cleanupTmp();
+        return 1u;
+    }
+}

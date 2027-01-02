@@ -1,0 +1,304 @@
+/// Pure-Blood Cleanup v3 Head-5 closed-grammar Inverse Text Normalization (`itn.rs`).
+/// Formats model-tagged `Number`, `Unit`, `Email`, `Url`, and `Code` BIO spans deterministically
+/// (returning `.None` for unrecognized spans so heard words stay untouched).
+namespace hex.core
+
+@derive(Copy, Eq, Show)
+priv enum ItnKind { Number, Email, Url, Code, Unit }
+
+/// Maps Cleanup v3 Head-5 BIO `B_*` odd span IDs (`1, 3, 5, 7, 9`) to `ItnKind`.
+priv fn itn_kind_from_span_id(span_id: u64) -> Option<ItnKind> {
+    let kinds = [ItnKind.Number, .Email, .Url, .Code, .Unit]
+    if span_id < 10 && span_id % 2 == 1 { .Some(kinds[span_id / 2]) } else { .None }
+}
+
+/// A parsed number. `whole` is set for integers only.
+priv struct ItnParsed {
+    whole: Option<std.u64.Wide>
+    neg: bool = false
+    written: str
+}
+
+priv fn itn_unsigned(words: [str]) -> Option<ItnParsed> {
+    if words.len() == 1 && itn_is_decimal(words[0]) {
+        return .Some(ItnParsed { whole: .None, written: words[0].replace(",", "") })
+    }
+    let .Some(point) = words.find_index(|w| w == "point") else {
+        let v = itn_int_words(words)?
+        return .Some(ItnParsed { whole: .Some(v), written: u128_str(v) })
+    }
+    if point + 1 >= words.len() { return .None }
+    let left = if point == 0 { U128_ZERO } else { itn_int_words(words[..point])? }
+    let out = u128_str(left)
+    out.push(".")
+    for w in words[(point + 1)..] {
+        if itn_digit_word(w) is .Some(d) {
+            out.push_u64(d)
+        } else if is_digits(w) {
+            out.push(w)
+        } else {
+            return .None
+        }
+    }
+    .Some(ItnParsed { whole: .None, written: out })
+}
+
+priv fn itn_number_value(words: [str]) -> Option<ItnParsed> {
+    if words.len() >= 2 && is_minus_word(words[0]) {
+        let p = itn_unsigned(words[1..])?
+        return .Some(ItnParsed { neg: true, written: std.text.concat("-", p.written), ..p })
+    }
+    itn_unsigned(words)
+}
+
+priv fn itn_format_amount(sym: str, p: ItnParsed) -> str {
+    let sign = if p.neg { "-" } else { "" }
+    if p.whole is .Some(v) { return "${sign}${sym}${u128_grouped(v)}" }
+    "${sign}${sym}${p.written[(sign.len())..]}"
+}
+
+priv fn itn_pad2(n: u64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+
+priv fn itn_clock(hh: u64, mm: u64, ampm: str) -> str {
+    let base = "${hh}:${itn_pad2(mm)}"
+    if ampm.len() == 0 { base } else { "${base} ${ampm}" }
+}
+
+priv fn itn_time(words: [str]) -> Option<str> {
+    if words.len() < 2 { return .None }
+    let end = words.len()
+    let ampm = ""
+    if is_meridiem(words[end - 1]) {
+        ampm = if words[end - 1].byte(0) == 'a' { "am" } else { "pm" }
+        end -= 1
+    } else if end >= 3 && words[end - 1] == "m" && words[end - 2] is "a" | "p" {
+        ampm = if words[end - 2] == "a" { "am" } else { "pm" }
+        end -= 2
+    }
+    let anchored = is_clock_anchor(words[end - 1])
+    if anchored { end -= 1 }
+    if end == 0 { return .None }
+    let clock = words[..end]
+    let twelve = ampm.len() > 0
+    if end == 2 && is_oclock(clock[1]) {
+        return .Some(itn_clock(itn_int_within(clock[..1], 1, 12)?, 0, ampm))
+    }
+    if twelve && end == 1 { return .Some("${itn_int_within(clock, 1, 12)?} ${ampm}") }
+    if end < 2 { return .None }
+    let split: u64 = if end >= 3 && clock[0] == "twenty" && clock[1] is "one" | "two" | "three" { 2 } else { 1 }
+    let hh = if twelve { itn_int_within(clock[..1], 1, 12)? } else { itn_int_within(clock[..split], 0, 23)? }
+    if !twelve && !anchored && (hh == 19 || hh == 20) { return .None }
+    let mins = clock[split..]
+    if mins.len() == 2 && mins[0] == "oh" {
+        if !twelve { return .None }
+        return .Some(itn_clock(hh, itn_int_within(mins[1..], 1, 9)?, ampm))
+    }
+    let explicit = mins.len() == 1 && mins[0].len() == 2 && is_digits(mins[0])
+    .Some(itn_clock(hh, itn_int_within(mins, if explicit { 0 } else { 10 }, 59)?, ampm))
+}
+
+/// `<n> dollars [and] <m> cents`.
+priv fn itn_cents(ns: [str]) -> Option<str> {
+    let count = ns.len()
+    if count < 4 || !(ns[count - 1] is "cent" | "cents") { return .None }
+    let at = 1 + ns[1..(count - 1)].find_index(|w| itn_currency(w).len() > 0)?
+    let from = if at + 1 < count - 1 && ns[at + 1] == "and" { at + 2 } else { at + 1 }
+    let whole = itn_int_words(ns[..at])?
+    let cents = itn_int_within(ns[from..(count - 1)], 0, 99)?
+    .Some("${itn_currency(ns[at])}${u128_grouped(whole)}.${itn_pad2(cents)}")
+}
+
+priv fn itn_number(tokens: [str]) -> Option<str> {
+    let raw = itn_norms(tokens)
+    if raw.len() == 0 { return .None }
+    if raw.len() == 1 && itn_is_written(raw[0]) { return .Some(tokens[0].clone()) }
+    let ns_vec = itn_split_numbers(move raw)
+    let ns = ns_vec.view_of()
+    let count = ns.len()
+    let last = ns[count - 1]
+    let head = ns[..(count - 1)]
+    if itn_cents(ns) is .Some(s) { return .Some(s) }
+    if count >= 2 {
+        let sym = itn_currency(last)
+        if sym.len() > 0 {
+            if itn_number_value(head) is .Some(p) { return .Some(itn_format_amount(sym, p)) }
+        }
+        if last is "percent" | "percentage" {
+            if itn_number_value(head) is .Some(p) { return .Some("${p.written}%") }
+        }
+    }
+    if itn_time(ns) is .Some(t) { return .Some(t) }
+    if itn_ordinal(last) is .Some(ord) {
+        let suffix = itn_ordinal_suffix(ord)
+        if count == 1 { return .Some("${ord}${suffix}") }
+        if itn_int_words(head) is .Some(prefix) {
+            let sum = u128_add(prefix, u128_of(ord))?
+            return .Some("${u128_str(sum)}${suffix}")
+        }
+    }
+    if count >= 2 && last is "k" | "grand" {
+        let neg = count >= 3 && is_minus_word(ns[0])
+        if itn_int_words(head[(if neg { 1 } else { 0 })..]) is .Some(v) {
+            return .Some("${if neg { "-" } else { "" }}${u128_str(v)}k")
+        }
+    }
+    if itn_is_digit_string(ns) { return .Some(itn_digit_string(ns)) }
+    if count >= 3 && ns[count - 2] == "oh" {
+        if itn_digit(last) is .Some(d) {
+            if itn_int_within(ns[..(count - 2)], 10, 99) is .Some(prefix) { return .Some("${prefix}0${d}") }
+        }
+    }
+    .Some(itn_number_value(ns)?.written)
+}
+
+priv fn itn_unit(tokens: [str]) -> Option<str> {
+    let ns_vec = itn_split_numbers(itn_norms(tokens))
+    let ns = ns_vec.view_of()
+    let count = ns.len()
+    if count < 2 { return .None }
+    let unit = ns[count - 1]
+    if count >= 3 && ns[count - 2] is "degree" | "degrees" && unit is "fahrenheit" | "celsius" {
+        if itn_number_value(ns[..(count - 2)]) is .Some(p) {
+            return .Some("${p.written} \u{b0}${if unit == "fahrenheit" { "F" } else { "C" }}")
+        }
+    }
+    let written = itn_unit_name(unit)
+    if written.len() == 0 { return .None }
+    let p = itn_number_value(ns[..(count - 1)])?
+    if unit is "second" | "minute" | "hour" | "milligram" && p.whole is .Some(v) {
+        if p.neg || u128_within(v, 1, 1).is_none() { return .None }
+    }
+    .Some("${p.written} ${written}")
+}
+
+/// Symbol spelled by the word pair `w next`, or "".
+priv fn itn_pair_symbol(w: str, next: str, code_ops: bool) -> str {
+    if w == "forward" && next == "slash" { return "/" }
+    if next == "colon" && (w == "colon" || (code_ops && w == "double")) { return "::" }
+    if code_ops && w == "fat" && next == "arrow" { return "=>" }
+    ""
+}
+
+priv fn itn_symbol_join(ns: [str], code_ops: bool) -> str {
+    let out = std.text.with_capacity(ns.len() * 4)
+    let i: u64 = 0
+    while i < ns.len() {
+        let w = ns[i]
+        let pair = if i + 1 < ns.len() { itn_pair_symbol(w, ns[i + 1], code_ops) } else { "" }
+        if pair.len() > 0 {
+            out.push(pair)
+            i += 2
+            continue
+        }
+        let sym = if code_ops && w == "arrow" { "->" } else { itn_symbol(w) }
+        out.push(if sym.len() > 0 { sym } else { w })
+        i += 1
+    }
+    out
+}
+
+priv fn itn_email(tokens: [str]) -> Option<str> {
+    let ns_vec = itn_norms(tokens)
+    let ns = ns_vec.view_of()
+    if ns.find_index(|w| w == "at") is .Some(at) {
+        if at == 0 { return .None }
+        for k in 1..at {
+            if itn_symbol(ns[k - 1]).len() == 0 && itn_symbol(ns[k]).len() == 0 { return .None }
+        }
+    } else if !ns.any(|w| has_byte(w, '@')) {
+        return .None
+    }
+    let joined = itn_symbol_join(ns, false)
+    if std.text.count(joined, "@") != 1 { return .None }
+    let at = index_of_byte(joined, '@')
+    if at == 0 { return .None }
+    let domain = joined[(at + 1)..]
+    let dot = std.text.rfind(domain, ".") catch { NotFound => return .None }
+    let letters: u64 = 0
+    for c in domain[(dot + 1)..].chars() {
+        if !bpe_is_letter(c) { return .None }
+        letters += 1
+    }
+    if letters < 2 { .None } else { .Some(joined) }
+}
+
+priv fn is_lower_alnum(b: u8) -> bool { std.text.is_ascii_lower(b) || std.text.is_ascii_digit(b) }
+
+priv fn itn_url(tokens: [str]) -> Option<str> {
+    let ns_vec = itn_norms(tokens)
+    let ns = ns_vec.view_of()
+    if ns.len() == 0 { return .None }
+    let joined = itn_symbol_join(ns, false)
+    if joined.starts_with("http://") || joined.starts_with("https://") || joined.starts_with("www.") {
+        return .Some(joined)
+    }
+    let slash = index_of_byte(joined, '/')
+    let host = joined[..slash]
+    let dot = std.text.rfind(host, ".") catch { NotFound => return .None }
+    // Every known TLD is at least two lowercase letters.
+    if dot >= 1 && is_lower_alnum(host.byte(dot - 1)) && is_web_tld(host[(dot + 1)..])
+        && (slash < joined.len() || ns.any(|w| w == "dot"))
+    {
+        return .Some(joined)
+    }
+    .None
+}
+
+priv fn itn_is_identifier(s: str) -> bool {
+    s.len() > 0 && std.text.is_ascii_lower(s.byte(0)) && s.skip_bytes(1, is_lower_alnum) == s.len()
+}
+
+priv fn itn_code(tokens: [str]) -> Option<str> {
+    let ns_vec = itn_norms(tokens)
+    let ns = ns_vec.view_of()
+    let has_sym = for i in 0..ns.len() {
+        let w = ns[i]
+        if itn_symbol(w).len() > 0 || w is "forward" | "arrow"
+            || (i + 1 < ns.len() && itn_pair_symbol(w, ns[i + 1], true).len() > 0)
+        {
+            break true
+        }
+    } else {
+        false
+    }
+    if has_sym {
+        let joined = itn_symbol_join(ns, true)
+        let marked = joined.find_byte_from(0, |b| b is '_' | '/' | '-' | '.' | ':' | '@' | '#' | '=' | '~' | '+')
+        return if marked.is_some() { .Some(joined) } else { .None }
+    }
+    if ns.len() < 2 || ns.len() > 6 || !ns.all(itn_is_identifier) { return .None }
+    let out = ns[0].clone()
+    for w in ns[1..] {
+        out.push(capitalize(w))
+    }
+    .Some(out)
+}
+
+priv fn itn_is_lead(c: u32) -> bool { (is_opener(c) && c != '\'') || is_dash(c) }
+
+priv fn itn_is_trail(c: u32) -> bool { is_trail(c) && c != '\'' }
+
+/// Formats a BIO span according to `kind` while preserving surrounding punctuation wrappers
+/// (e.g. `"(two hundred fifty dollars),"` -> `"($250),"`).
+priv fn itn_format_with_punctuation(kind: ItnKind, words: [str]) -> Option<str> {
+    if words.len() == 0 { return .None }
+    let cores = words.to_vec()
+    let first = words[0]
+    let lead = skip_chars(first, 0, itn_is_lead)
+    let lead_end = if lead < first.len() { lead } else { 0 }
+    if lead_end > 0 { cores[0] = first[lead_end..].clone() }
+    let last_idx = cores.len() - 1
+    let last = cores[last_idx].clone()
+    let cut = rskip_chars(last, 0, last.len(), itn_is_trail)
+    let trail = if cut > 0 { cut } else { last.len() }
+    if trail < last.len() { cores[last_idx] = last[..trail].clone() }
+    let formatted = match kind {
+        .Number => itn_number(cores)
+        .Unit => itn_unit(cores)
+        .Email => itn_email(cores)
+        .Url => itn_url(cores)
+        .Code => itn_code(cores)
+    }?
+    if lead_end == 0 && trail == last.len() { return .Some(formatted) }
+    .Some("${first[..lead_end]}${formatted}${last[trail..]}")
+}

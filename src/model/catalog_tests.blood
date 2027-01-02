@@ -352,18 +352,22 @@ test "model discovery: reads GGUF metadata, skips offline drafts, and disambigua
         }
         assert saw_base && saw_cust && saw_uk
 
-        // Offline-only Parakeet models must NOT be chosen as a streaming draft or default live_preview on.
+        // Offline-only Parakeet models must NOT be chosen as a streaming draft.
         assert discover_streaming_draft_path_in(dir, "") is .None
-        assert !default_live_preview_for_file(false, p_base)
-        assert !default_live_preview_for_file(false, p_uk)
+        assert !model_streams_from_meta(read_gguf_model_meta(p_base), p_base)
+        assert !model_streams_from_meta(read_gguf_model_meta(p_uk), p_uk)
 
         // Adding a streaming-capable Parakeet GGUF (even with a custom filename) makes it the draft.
         let str_hdr = cmt_build_gguf(3u32, .Some("parakeet"), .Some("Parakeet Unified EN 0.6B"), .Some(true))
         let p_str = path_join(dir, "custom-stream-Q8_0.gguf")
         cmt_write_gguf_file(p_str, str_hdr.view_of(), 1_048_576)?
         assert discover_streaming_draft_path_in(dir, "") == .Some(p_str.clone())
-        assert default_live_preview_for_file(false, p_str)
-        assert !default_live_preview_for_file(true, p_str)
+        assert model_streams_from_meta(read_gguf_model_meta(p_str), p_str)
+        let inst = discover_models_in(p_str, dir, "")
+        assert inst.len() == 4
+        for m in inst {
+            assert m.supports_streaming == (m.filename == "custom-stream-Q8_0.gguf")
+        }
 
         // Two quantizations whose formatted filenames also collide fall back to file stems.
         let qdir = path_join(tmp.path(), "quants")
@@ -401,15 +405,16 @@ test "model picker layout and header label: fits long names without overlapping 
     for win_w in [st.width, 660.0f32] {
         let lay = general_layout(win_w, snap, general_open_target(st))
         let r = picker_row_rect(lay.model_list, 0)
-        let (nx, nw, sx, sw) = model_picker_installed_cols(r, "707 MB")
+        let (nx, nw, _bx, bw, sx, sw) = model_picker_installed_cols(r, "", "707 MB")
         assert nx == r.x + DS_ROW_PX + DS_ROW_ICON_W
+        assert bw == 0.0
         assert sw >= 44.0
         assert sx + sw <= r.x + r.w - DS_ROW_PX + 0.01
         assert nx + nw + DS_SPACE_2 <= sx + 0.01
         assert nw > r.w * 0.62
 
-        let (enx, enw, _esx, esw) = model_picker_installed_cols(r, "")
-        assert esw == 0.0 && enx + enw <= r.x + r.w - DS_ROW_PX + 0.01 && enw > nw
+        let (enx, enw, _ebx, ebw, _esx, esw) = model_picker_installed_cols(r, "", "")
+        assert ebw == 0.0 && esw == 0.0 && enx + enw <= r.x + r.w - DS_ROW_PX + 0.01 && enw > nw
     }
 
     // Smoke-render the expanded picker with a long custom model name.
@@ -432,7 +437,7 @@ test "WarmModelPool clears draft_failed on retry and idle reload, and defers mid
     pool.finish_idle_reload(42)
     assert pool.active_handle == 42 && !pool.unloaded_idle && !pool.draft_failed
 
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex.net.WakeNoop, hex.net.Live, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.CleanupHost, hex.host.StatusHost, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("bh-midtake-asr-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -455,5 +460,207 @@ test "WarmModelPool clears draft_failed on retry and idle reload, and defers mid
         let idle_q = asr_poller_memory([HostAsrEvent { job_id: 0, kind: .ModelReady, elapsed_us: 0, ready_to_poll_us: 0, text: "" }])
         drain_asr_events_with(mut app, 300 * NS_PER_MS, mut evs, mut db, mut idle_q)
         assert !app.models.active_streams && !app.hud.preview_sync_pending
+    }
+}
+
+test "live words note reflects draft and language pairing" {
+    let en_draft = "/m/parakeet-unified-en-0.6b-Q8_0.gguf"
+    // Appearance note reflects draft/language pairing for non-streaming final models.
+    let pool = WarmModelPool.new(10, "/m/cohere-transcribe-2.0-Q8_0.gguf", .Auto, "auto")
+    pool.draft_path = en_draft.clone()
+    assert resolve_live_words_note(true, pool, "auto") is .EnglishOnlyDraft
+    assert resolve_live_words_note(true, pool, "") is .EnglishOnlyDraft
+    assert resolve_live_words_note(true, pool, "en-US") is .Hidden
+    pool.draft_path = "/m/nemotron-unified-0.6b-Q8_0.gguf"
+    assert resolve_live_words_note(true, pool, "auto") is .Hidden
+    pool.draft_path = ""
+    assert resolve_live_words_note(false, pool, "de") is .UnavailableForLanguage
+    assert resolve_live_words_note(false, pool, "eng") is .UnavailableForLanguage
+    assert resolve_live_words_note(false, pool, "auto") is .Hidden
+    assert resolve_live_words_note(false, pool, "en") is .Hidden
+
+    let en_final = WarmModelPool.new(11, "/m/parakeet-tdt-0.6b-v2-Q8_0.gguf", .Auto, "auto")
+    en_final.draft_path = en_draft.clone()
+    assert resolve_live_words_note(true, en_final, "auto") is .Hidden
+
+    let streaming_final = WarmModelPool.new(12, en_draft, .Auto, "auto")
+    assert resolve_live_words_note(true, streaming_final, "auto") is .Hidden
+    assert resolve_live_words_note(false, streaming_final, "de") is .Hidden
+
+    let no_model = WarmModelPool.new(0, "", .Auto, "de")
+    assert resolve_live_words_note(false, no_model, "de") is .Hidden
+
+    // Discovery skips an English-only draft for explicit non-English and picks a multilingual one.
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-draft-lang-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let hdr = cmt_build_gguf(3u32, .Some("parakeet"), .Some("Parakeet Stream"), .Some(true))
+        let p_en = path_join(dir, "parakeet-unified-en-0.6b-Q8_0.gguf")
+        cmt_write_gguf_file(p_en, hdr.view_of(), 1_048_576)?
+        assert discover_streaming_draft_path_for_lang(dir, "", "auto") == .Some(p_en.clone())
+        assert discover_streaming_draft_path_for_lang(dir, "", "en-US") == .Some(p_en.clone())
+        assert discover_streaming_draft_path_for_lang(dir, "", "de") is .None
+
+        let p_multi = path_join(dir, "z-parakeet-unified-multi-0.6b-Q8_0.gguf")
+        cmt_write_gguf_file(p_multi, hdr.view_of(), 1_048_576)?
+        assert discover_streaming_draft_path_for_lang(dir, "", "de") == .Some(p_multi.clone())
+    }
+}
+
+test "pending_draft_runtime_language syncs multilingual draft once per language change" {
+    let pool = WarmModelPool.new(10, "/m/cohere-transcribe-2.0-Q8_0.gguf", .Auto, "auto")
+    assert pending_draft_runtime_language(pool, "tr") is .None
+
+    pool.draft_handle = 55
+    assert pending_draft_runtime_language(pool, "tr") is .None
+
+    pool.draft_path = "/m/nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf"
+    assert pending_draft_runtime_language(pool, "tr") == .Some("tr-TR")
+    pool.draft_lang = "tr-TR"
+    assert pending_draft_runtime_language(pool, "tr") is .None
+    assert pending_draft_runtime_language(pool, "tr-tr") is .None
+
+    assert pending_draft_runtime_language(pool, "auto") == .Some("auto")
+    pool.draft_lang = "auto"
+    assert pending_draft_runtime_language(pool, "he") is .None
+
+    // Single-language non-English final model overrides saved model_lang for the draft.
+    assert resolve_draft_language("/m/ivrit-whisper-large-v3-turbo-Q8_0.gguf", "auto") == "he"
+    assert resolve_draft_language("/m/cohere-transcribe-2.0-Q8_0.gguf", "de") == "de"
+
+    // Resetting the draft handle clears the cached synced language for the next draft load.
+    assert pool.take_draft_handle() == 55
+    assert pool.draft_lang == ""
+    assert pending_draft_runtime_language(pool, "tr") is .None
+}
+
+priv fn ct_color_eq(a: ui.Color, b: ui.Color) -> bool {
+    a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a
+}
+
+test "speech model row shows neutral Unloaded state after idle unload without masking failures" {
+    let models: Vec<InstalledModel> = [
+        InstalledModel {
+            path: "/m/cohere-transcribe-2.0-Q8_0.gguf",
+            filename: "cohere-transcribe-2.0-Q8_0.gguf",
+            display_name: "Cohere Transcribe 2.0",
+            size_mb: 2100,
+            active: true,
+        },
+    ]
+    let empty: Vec<InstalledModel> = []
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+
+    // Idle-unloaded with an installed model: neutral dot and "Unloaded" in both themes.
+    snap.model_state = .Failed
+    snap.model_unloaded_idle = true
+    assert model_row_is_idle_unloaded(snap, 1)
+    assert model_row_display_label(snap, "cohere-transcribe-2.0-Q8_0.gguf", 1) == "Unloaded"
+    assert model_row_display_label_for(snap, "cohere-transcribe-2.0-Q8_0.gguf", models.view_of()) == "Unloaded"
+    for pal in [Palette.dark(), Palette.light()] {
+        let dot = model_row_dot_color(snap, 1, pal)
+        assert ct_color_eq(dot, pal.label_tertiary)
+        assert !ct_color_eq(dot, pal.danger)
+    }
+
+    // Smoke-render the row while idle-unloaded.
+    let st = HistoryUiState.new()
+    st.models = models.clone()
+    let lay = general_layout(st.width, snap, general_open_target(st))
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_model_row(mut fb, mut tb, st, lay, snap, 0.0, "cohere-transcribe-2.0-Q8_0.gguf", lay.model_row, Palette.dark())
+    let drawn = std.text.from_utf8(tb) ?? ""
+    assert drawn.contains("Unloaded") && !drawn.contains("Unavailable")
+
+    // Zero installed models still reports "Not installed", never "Unloaded".
+    let dark = Palette.dark()
+    assert !model_row_is_idle_unloaded(snap, 0)
+    assert model_row_display_label(snap, "cohere-transcribe-2.0-Q8_0.gguf", 0) == "Not installed"
+    assert model_row_display_label_for(snap, "cohere-transcribe-2.0-Q8_0.gguf", empty.view_of()) == "Not installed"
+    assert ct_color_eq(model_row_dot_color(snap, 0, dark), dark.danger)
+
+    // Active speech download still overrides idle-unloaded label and dot.
+    snap.download = ModelDownloadSnap { state: DL_STATE_DOWNLOADING, slot: MODEL_SLOT_PARAKEET, bytes_done: 50, bytes_total: 100 }
+    assert model_row_display_label(snap, "cohere-transcribe-2.0-Q8_0.gguf", 1) == "Downloading 50%"
+    assert model_row_display_label_for(snap, "cohere-transcribe-2.0-Q8_0.gguf", models.view_of()) == "Downloading 50%"
+    assert ct_color_eq(model_row_dot_color(snap, 1, dark), dark.warning)
+    snap.download = ModelDownloadSnap {}
+
+    // Genuine failure (not idle-unloaded) keeps red dot and "Unavailable".
+    snap.model_unloaded_idle = false
+    assert !model_row_is_idle_unloaded(snap, 1)
+    assert model_row_display_label(snap, "cohere-transcribe-2.0-Q8_0.gguf", 1) == "Unavailable"
+    assert model_row_display_label_for(snap, "cohere-transcribe-2.0-Q8_0.gguf", models.view_of()) == "Unavailable"
+    assert ct_color_eq(model_row_dot_color(snap, 1, dark), dark.danger)
+
+    // Loading and Ready are unaffected even if model_unloaded_idle were set.
+    snap.model_unloaded_idle = true
+    snap.model_state = .Loading
+    assert model_row_display_label(snap, "cohere-transcribe-2.0-Q8_0.gguf", 1) == "Loading…"
+    assert model_row_display_label_for(snap, "cohere-transcribe-2.0-Q8_0.gguf", models.view_of()) == "Loading…"
+    assert ct_color_eq(model_row_dot_color(snap, 1, dark), dark.warning)
+
+    snap.model_state = .Ready
+    assert model_row_display_label(snap, "cohere-transcribe-2.0-Q8_0.gguf", 1) == "Cohere Transcribe 2.0"
+    assert model_row_display_label_for(snap, "cohere-transcribe-2.0-Q8_0.gguf", models.view_of()) == "Cohere Transcribe 2.0"
+    assert ct_color_eq(model_row_dot_color(snap, 1, dark), dark.status_ok)
+
+    // Control-socket ASR tag matches.
+    assert ctl_asr_tag_for(.Ready, false) == "ready"
+    assert ctl_asr_tag_for(.Loading, true) == "loading"
+    assert ctl_asr_tag_for(.Failed, true) == "unloaded"
+    assert ctl_asr_tag_for(.Failed, false) == "unavailable"
+}
+
+test "idle-unloaded flag clears on promotion, failed reload, and failed active swap" {
+    let pool = WarmModelPool.new(0, "/m/a.gguf", .Auto, "auto")
+    assert !pool.is_idle_unloaded()
+    pool.unloaded_idle = true
+    assert pool.is_idle_unloaded()
+    let _ = pool.begin_stage(77, "/m/b.gguf", .Auto)
+    assert !pool.is_idle_unloaded()
+    assert pool.poll_stage(.Ready, "", true) == .Promoted { old_handle: 0 }
+    assert !pool.unloaded_idle && !pool.is_idle_unloaded()
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex.net.WakeNoop, hex.net.Live, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.CleanupHost, hex.host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-idle-unload-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        let missing_active = path_join(tmp.path(), "missing-active.gguf")
+        let missing_other = path_join(tmp.path(), "missing-other.gguf")
+        app.settings.model_path = missing_active.clone()
+        app.models.active_handle = 0
+        app.models.unloaded_idle = true
+
+        // companion_snap and ctl_asr_tag report idle-unloaded, then Loading while staging.
+        let s0 = companion_snap(app.hud, app.settings, app.models, 1_000)
+        assert s0.model_state is .Failed && s0.model_unloaded_idle
+        assert ctl_asr_tag(app.models, 0) == "unloaded"
+
+        let _ = app.models.begin_stage(99, missing_other, .Auto)
+        let s1 = companion_snap(app.hud, app.settings, app.models, 2_000)
+        assert s1.model_state is .Loading && !s1.model_unloaded_idle
+        assert ctl_asr_tag(app.models, 0) == "loading"
+        let _ = app.models.clear_staging()
+
+        // Failing to stage a different model keeps the active model marked idle-unloaded.
+        assert !stage_model_swap(missing_other, mut app.models, mut app.settings, mut app.history)
+        assert app.models.unloaded_idle
+
+        // Failing to stage the active model clears unloaded_idle so the failure is visible.
+        assert !stage_model_swap(missing_active, mut app.models, mut app.settings, mut app.history)
+        assert !app.models.unloaded_idle
+        assert ctl_asr_tag(app.models, 0) == "unavailable"
+
+        // Failing to reload a missing/invalid active model in labs_ensure_model_loaded also clears it.
+        app.models.unloaded_idle = true
+        app.history.dirty = false
+        app.menu.last_refresh_ns = 123
+        assert !labs_ensure_model_loaded(mut app, 3_000)
+        assert !app.models.unloaded_idle && app.history.dirty && app.menu.last_refresh_ns == 0
     }
 }
