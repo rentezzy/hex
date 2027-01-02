@@ -370,7 +370,7 @@ static void test_picker_bar(void) {
         if (rec) [row addObjectsFromArray:bar->extras];
         for (NSUInteger i = 0; i < row.count; i++) {
             HexPickerButton *b = row[i];
-            assert(b.superview == c && !b.hidden && b.frame.origin.y == HG_INSET && b.frame.size.height == HG_BTN);
+            assert(b.superview == c && !b.hidden && b.frame.origin.y == HG_INSET && b.frame.size.height == HG_BTN && b.frame.size.width == HG_BTN);
             assert(b.frame.size.width == ceil(b.frame.size.width) && b.frame.origin.x == round(b.frame.origin.x)); // whole points
             if (i && i != bar->modes.count) assert(NSMinX(b.frame) - NSMaxX(row[i - 1].frame) == 2.0);
         }
@@ -385,8 +385,12 @@ static void test_picker_bar(void) {
         CALayer *s0 = bar->seams[0];
         assert(!s0.hidden && fabs((CGRectGetMinX(s0.frame) - NSMaxX(bar->modes.lastObject.frame)) - (NSMinX(bar->pencil.frame) - CGRectGetMaxX(s0.frame))) <= 1.0);
     }
-    // A labelled button's symbol is on the centre of its end cap.
-    assert(HEX_PK_ICON_X == HG_BTN * 0.5 && [bar->modes[0] fit] == HEX_PK_TEXT_X + hg_text_w(@"Area", HG_F_BODY) + HEX_PK_TRAIL);
+    // No words on any of them, so each has to have a name to be read and shown instead.
+    for (NSView *v in bar->glass.content.subviews) {
+        if (![v isKindOfClass:HexPickerButton.class]) continue;
+        HexPickerButton *b = (HexPickerButton *)v;
+        assert(b.accessibilityLabel.length > 0 && b.toolTip.length > 0);
+    }
     [bar drop];
 }
 @interface HgFlipProbeBtn : NSButton { @public BOOL drew, down; CGFloat dpp; } @end

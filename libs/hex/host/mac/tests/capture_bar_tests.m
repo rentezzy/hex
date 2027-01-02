@@ -26,7 +26,7 @@ static NSEvent *key(NSString *ch, unsigned short code, NSEventModifierFlags m) {
 static void paint(NSView *root, NSView *v, CGContextRef c) {
     if (v.hidden) return;
     NSRect at = [v convertRect:v.bounds toView:root];
-    if ([v isKindOfClass:HexPickerButton.class] || [v isKindOfClass:HexQuickInk.class] || [v isKindOfClass:NSImageView.class]) {
+    if ([v isKindOfClass:HexPickerButton.class] || [v isKindOfClass:HexPickerDragView.class] || [v isKindOfClass:HexQuickInk.class] || [v isKindOfClass:NSImageView.class]) {
         NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:(NSInteger)ceil(NSWidth(at) * 2) pixelsHigh:(NSInteger)ceil(NSHeight(at) * 2)
             bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
         rep.size = at.size;
@@ -133,6 +133,8 @@ static void test_bar(void) {
         NSView *host = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 1280, 420)];
         host.wantsLayer = YES;
         HexPickerBar *bar = [[HexPickerBar alloc] initOn:host target:nil modeAction:NULL mic:NULL audio:NULL start:NULL cancel:NULL];
+        [bar setOptionsTarget:bar action:@selector(drop)];
+        [bar setMovableWithHandler:^(double x, double y) { (void)x; (void)y; }];
         [bar setVisibleRect:NSMakeRect(0, 70, 1280, 350)];
         [bar setPositionKind:bottom ? HEX_PICKER_POS_BOTTOM : HEX_PICKER_POS_TOP normX:0.5 normY:0.5];
         CGFloat rest = bottom ? 70.0 + HEX_PICKER_BAR_MARGIN : 420.0 - HEX_PICKER_BAR_TOP_INSET - HG_PILL_H;

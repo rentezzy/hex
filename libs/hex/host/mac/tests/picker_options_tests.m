@@ -148,26 +148,26 @@ static void test_picker_bar_options_and_drag(void) {
     [bar drop];
     [bar place];
 
-    assert(!bar->options.hidden && bar->options->lone && !bar->options->on);
+    assert(!bar->options.hidden && bar->options->minor && !bar->options->on);
     assert(bar->showGrip && bar->dragView->showGrip);
     assert(near_d(NSMinX(bar->cancel.frame) - NSMaxX(bar->options.frame), 2.0, 0.01));
     CALayer *s1 = bar->seams[1];
     CGFloat before = NSMaxX(bar->pencil.frame);
     assert(fabs((CGRectGetMinX(s1.frame) - before) - (NSMinX(bar->options.frame) - CGRectGetMaxX(s1.frame))) <= 1.0);
 
-    // Per-shot timer updates the Options button badge and expands the bar.
+    // Per-shot timer lights the Options button and names the delay for VoiceOver and the tooltip.
     CGFloat w0 = bar->width.to;
     [bar setShotTimer:2];
     bar->width = hg_at(bar->width.to);
     [bar drop];
     [bar place];
-    assert(!bar->options->lone && bar->options->on && [bar->options.title isEqualToString:@"2s"]);
-    assert(bar->width.to > w0);
+    assert(!bar->options->minor && bar->options->on && [bar->options.title isEqualToString:@"2s"]);
+    assert(near_d(bar->width.to, w0, 0.01) && [bar->options.toolTip containsString:@"2 s"]); // an icon that lights up, no wider
     [bar setShotTimer:0];
     bar->width = hg_at(bar->width.to);
     [bar drop];
     [bar place];
-    assert(bar->options->lone && !bar->options->on && near_d(bar->width.to, w0, 0.01));
+    assert(bar->options->minor && !bar->options->on && near_d(bar->width.to, w0, 0.01));
     assert(bar->timer.hidden);
 
     // Opt-in timer toggle appears unarmed in still modes when defaultTimer > 0, keeps width
@@ -178,7 +178,7 @@ static void test_picker_bar_options_and_drag(void) {
     [bar drop];
     [bar place];
     assert(!bar->timer.hidden && !bar->timer->on && bar->timer.state == NSControlStateValueOff);
-    assert([bar->timer.title isEqualToString:@"2s"] && bar->options->lone && !bar->options->on);
+    assert([bar->timer.title isEqualToString:@"2s"] && bar->options->minor && !bar->options->on);
     assert(near_d(NSMinX(bar->options.frame) - NSMaxX(bar->timer.frame), 2.0, 0.01));
     CGFloat wt = bar->width.to;
     assert(wt > w0);
@@ -187,10 +187,10 @@ static void test_picker_bar_options_and_drag(void) {
     [bar drop];
     [bar place];
     assert(!bar->timer.hidden && bar->timer->on && bar->timer.state == NSControlStateValueOn);
-    assert(bar->options->lone && !bar->options->on && near_d(bar->width.to, wt, 0.01));
+    assert(bar->options->minor && !bar->options->on && near_d(bar->width.to, wt, 0.01));
     for (uint64_t m = 3; m <= 4; m++) {
         [bar showMode:m mic:YES audio:NO];
-        assert(bar->timer.hidden && bar->options->lone && !bar->options->on);
+        assert(bar->timer.hidden && bar->options->minor && !bar->options->on);
     }
     [bar showMode:0 mic:YES audio:NO];
     assert(!bar->timer.hidden && bar->timer->on && [bar->timer.title isEqualToString:@"2s"]);

@@ -1,6 +1,7 @@
 // The screen picker's toolbar: one pill of the shared glass (hex_glass_kit.h) with what to capture, a pencil, what a
 // recording listens to, and a way out. The mode in use sits on a lighter pill that slides to the next one.
-//   - Buttons are real NSButtons, so VoiceOver and keyboard access find them; only their drawing is ours.
+//   - Every control is an icon alone. Buttons are real NSButtons whose names VoiceOver reads and tooltips show; only
+//     their drawing is ours.
 //   - The modes and the pencil never move. What recording adds comes in at the right and the glass springs out to hold it.
 #ifndef HEX_SCREEN_PICKER_TOOLBAR_H
 #define HEX_SCREEN_PICKER_TOOLBAR_H
@@ -8,8 +9,9 @@
 #import "hex_glass_kit.h"
 #import "screen_picker_geom.h"
 
-static const CGFloat HEX_PK_GRIP_W = 14.0;
+static const CGFloat HEX_PK_GRIP_W = 10.0;
 static const CGFloat HEX_PK_DRAG_SLOP = 3.0;
+static const CGFloat HEX_PK_GAP = 2.0, HEX_PK_SEAM = 9.0; // between two buttons, and where a hairline parts them
 
 @class HexPickerBar;
 
@@ -25,7 +27,7 @@ static const CGFloat HEX_PK_DRAG_SLOP = 3.0;
 @public
     NSString *symbol, *offSymbol; // `offSymbol` while `on` is NO, for a switch
     int kind;
-    BOOL on, lone, holds, over, down; // lone: a symbol with no words; holds: shows `on` by itself, with no pill under it
+    BOOL on, minor, holds, over, down; // minor: a quieter symbol, for what is not a mode or a switch; holds: shows `on` by itself, with no pill under it
     NSTrackingArea *area;
 }
 @end
@@ -33,11 +35,6 @@ static const CGFloat HEX_PK_DRAG_SLOP = 3.0;
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
 - (BOOL)allowsVibrancy { return NO; } // or the glass recolours the red button and the text
 - (void)resetCursorRects { [self addCursorRect:self.bounds cursor:[NSCursor arrowCursor]]; }
-// A symbol sits on the centre of the capsule's end cap, so it is as far from the curve as from the top and bottom.
-// The words start a symbol's half-width and a 7 pt gap past it, and end 14 pt from the far end: 10.5 of padding
-// and the 3.5 the curve takes back (r x (1 - pi/4)), so both ends look equally roomy.
-static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X + 9.0 + 7.0, HEX_PK_TRAIL = 14.0;
-- (CGFloat)fit { return lone ? HG_BTN : HEX_PK_TEXT_X + hg_text_w(self.title, HG_F_BODY) + HEX_PK_TRAIL; }
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
     if (area) [self removeTrackingArea:area];
@@ -57,13 +54,11 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
     (void)dirty;
     CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
     NSRect r = self.bounds;
-    CGFloat mid = NSMidY(r);
     HgTouch at = { over ? 1.0 : 0.0, down ? 1.0 : 0.0, holds && on ? 1.0 : 0.0 };
     BOOL off = offSymbol != nil && !on;
     if (kind != HG_QUIET || !on || holds) hg_draw_control(ctx, r, HG_BTN * 0.5, kind, at, YES); // the sliding pill is under the one in use
-    NSColor *ink = hg_control_ink(kind, (HgTouch){ at.hover, at.press, on ? 1.0 : 0.0 }, off || lone, YES);
-    hg_draw_symbol(ctx, off ? offSymbol : symbol, lone ? 11.5 : 13.0, lone ? NSFontWeightSemibold : NSFontWeightMedium, lone ? NSMidX(r) : HEX_PK_ICON_X, mid, ink);
-    if (!lone) hg_text(ctx, self.title, HG_F_BODY, HEX_PK_TEXT_X, mid, NSWidth(r) - HEX_PK_TEXT_X, -1, ink);
+    NSColor *ink = hg_control_ink(kind, (HgTouch){ at.hover, at.press, on ? 1.0 : 0.0 }, off || minor, YES);
+    hg_draw_symbol(ctx, off ? offSymbol : symbol, minor ? 12.0 : 14.0, minor ? NSFontWeightSemibold : NSFontWeightMedium, NSMidX(r), NSMidY(r), ink);
 }
 @end
 
@@ -142,14 +137,14 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
     go->kind = HG_STOP;
     extras = @[ m, a, go ];
     pencil = [self button:@"Draw" symbol:@"pencil" target:nil action:NULL tag:0];
-    pencil->lone = pencil->holds = YES;
+    pencil->minor = pencil->holds = YES;
     timer = [self button:@"2s" symbol:@"timer" target:nil action:NULL tag:0];
     timer.hidden = YES;
     options = [self button:@"Options" symbol:@"slider.horizontal.3" target:nil action:NULL tag:0];
-    options->lone = YES;
+    options->minor = YES;
     options.hidden = YES;
     cancel = [self button:@"Cancel" symbol:@"xmark" target:t action:stop tag:0];
-    cancel->lone = YES;
+    cancel->minor = YES;
     posKind = HEX_PICKER_POS_TOP;
     posX = 0.5;
     posY = 0.5;
@@ -168,12 +163,11 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
 }
 - (CGFloat)run:(NSArray<HexPickerButton *> *)row from:(CGFloat)x {
     for (HexPickerButton *b in row) {
-        CGFloat w = [b fit];
-        NSRect r = NSMakeRect(x, HG_INSET, w, HG_BTN);
+        NSRect r = NSMakeRect(x, HG_INSET, HG_BTN, HG_BTN);
         if (!NSEqualRects(b.frame, r)) b.frame = r;
-        x += w + 2.0;
+        x += HG_BTN + HEX_PK_GAP;
     }
-    return x - 2.0;
+    return x - HEX_PK_GAP;
 }
 - (void)seam:(NSUInteger)i at:(CGFloat)x shown:(BOOL)on {
     seams[i].frame = CGRectMake(x, (HG_PILL_H - 18.0) * 0.5, 0.5, 18.0);
@@ -182,9 +176,9 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
 - (CGFloat)leadX { return HG_INSET + (showGrip ? HEX_PK_GRIP_W : 0.0); }
 - (BOOL)timerVisible { return showTimer && defaultTimer > 0 && shown <= 2; }
 - (CGFloat)trailWidth {
-    CGFloat tmr = [self timerVisible] ? ([timer fit] + 2.0) : 0.0;
-    CGFloat opt = showOptions ? ([options fit] + 2.0) : 0.0;
-    return 13.0 + tmr + opt + HG_BTN + HG_INSET;
+    CGFloat tmr = [self timerVisible] ? (HG_BTN + HEX_PK_GAP) : 0.0;
+    CGFloat opt = showOptions ? (HG_BTN + HEX_PK_GAP) : 0.0;
+    return HEX_PK_SEAM + tmr + opt + HG_BTN + HG_INSET;
 }
 - (NSRect)effectiveVisibleRect {
     NSRect hb = glass.view.superview.bounds;
@@ -195,15 +189,15 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
 // Lays out everything left of the trailing buttons for the mode in use, and returns where it ends.
 - (CGFloat)runLead {
     BOOL rec = shown == 3, draws = shown != 4;
-    CGFloat x = [self run:modes from:[self leadX]], next = [self run:@[ pencil ] from:x + 13.0];
-    [self run:extras from:next + 2.0];
-    [self seam:0 at:x + 6.0 shown:draws];
+    CGFloat x = [self run:modes from:[self leadX]], next = [self run:@[ pencil ] from:x + HEX_PK_SEAM];
+    [self run:extras from:next + HEX_PK_GAP];
+    [self seam:0 at:x + (HEX_PK_SEAM - 0.5) * 0.5 shown:draws];
     return rec ? NSMaxX(extras.lastObject.frame) : draws ? next : x;
 }
 - (void)place {
     NSRect hb = glass.view.superview.bounds;
     NSRect vis = [self effectiveVisibleRect];
-    CGFloat still = [self run:modes from:[self leadX]] + 13.0 + HG_BTN + [self trailWidth]; // centred as if nothing were added
+    CGFloat still = [self run:modes from:[self leadX]] + HEX_PK_SEAM + HG_BTN + [self trailWidth]; // centred as if nothing were added
     double ox = 0.0, oy = 0.0;
     CGFloat clampW = MAX(width.x, width.to);
     hex_picker_bar_resolve(posKind, posX, posY, still, clampW, HG_PILL_H, NSHeight(hb),
@@ -216,16 +210,14 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
         self->cancel.frame = NSMakeRect(NSWidth(r) - HG_INSET - HG_BTN, HG_INSET, HG_BTN, HG_BTN);
         CGFloat seamRight = NSMinX(self->cancel.frame);
         if (self->showOptions) {
-            CGFloat ow = [self->options fit];
-            self->options.frame = NSMakeRect(seamRight - 2.0 - ow, HG_INSET, ow, HG_BTN);
+            self->options.frame = NSMakeRect(seamRight - HEX_PK_GAP - HG_BTN, HG_INSET, HG_BTN, HG_BTN);
             seamRight = NSMinX(self->options.frame);
         }
         if ([self timerVisible]) {
-            CGFloat tw = [self->timer fit];
-            self->timer.frame = NSMakeRect(seamRight - 2.0 - tw, HG_INSET, tw, HG_BTN);
+            self->timer.frame = NSMakeRect(seamRight - HEX_PK_GAP - HG_BTN, HG_INSET, HG_BTN, HG_BTN);
             seamRight = NSMinX(self->timer.frame);
         }
-        [self seam:1 at:seamRight - 7.0 shown:YES];
+        [self seam:1 at:seamRight - (HEX_PK_SEAM + 0.5) * 0.5 shown:YES];
     });
 }
 - (void)relayoutWidth:(BOOL)instant {
@@ -256,7 +248,6 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
             ? [NSString stringWithFormat:@"Timer: %llu s (this shot)", (unsigned long long)disp]
             : [NSString stringWithFormat:@"Arm %llu s timer (this shot)", (unsigned long long)disp];
         timer.state = armed ? NSControlStateValueOn : NSControlStateValueOff;
-        timer->lone = NO;
         timer->kind = armed ? HG_SOFT : HG_QUIET;
         timer->on = armed;
         timer.needsDisplay = YES;
@@ -267,7 +258,7 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
         options.title = @"Options";
         options.accessibilityLabel = @"Options";
         options.toolTip = @"Options";
-        options->lone = YES;
+        options->minor = YES;
         options->kind = HG_QUIET;
         options->on = NO;
     } else {
@@ -276,7 +267,7 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
         options.title = lbl;
         options.accessibilityLabel = [NSString stringWithFormat:@"Options, timer %llu seconds", (unsigned long long)shotTimer];
         options.toolTip = [NSString stringWithFormat:@"Timer: %llu s (this shot)", (unsigned long long)shotTimer];
-        options->lone = NO;
+        options->minor = NO;
         options->kind = HG_SOFT;
         options->on = YES;
     }
@@ -411,7 +402,7 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
     CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
     if (!ctx) return;
     CGFloat midY = NSMidY(self.bounds);
-    CGFloat x0 = HG_INSET + 4.0;
+    CGFloat x0 = HG_INSET;
     CGContextSetFillColorWithColor(ctx, hg_white(0.32).CGColor);
     for (int col = 0; col < 2; col++) {
         for (int row = -1; row <= 1; row++) {
